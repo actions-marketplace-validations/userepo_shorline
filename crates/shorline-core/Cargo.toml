@@ -1,0 +1,17 @@
+[package]
+name = "shorline-core"
+description = "The finding model, policy and file walker shared by Shorline's analyzers and writers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ignore.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

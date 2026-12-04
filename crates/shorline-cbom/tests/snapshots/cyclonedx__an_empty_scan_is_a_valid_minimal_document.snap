@@ -1,0 +1,30 @@
+---
+source: crates/shorline-cbom/tests/cyclonedx.rs
+expression: "render(&[], &BomOptions::default())"
+---
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "shorline",
+          "version": "[version]"
+        }
+      ]
+    },
+    "component": {
+      "type": "application",
+      "bom-ref": "root-component",
+      "name": "application"
+    }
+  },
+  "dependencies": [
+    {
+      "ref": "root-component"
+    }
+  ]
+}

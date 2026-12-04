@@ -1,0 +1,83 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/shorline-core",
+    "crates/shorline-java",
+    "crates/shorline-cbom",
+    "crates/shorline",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+authors = ["Ivan Petrouchtchak"]
+license = "Apache-2.0"
+repository = "https://github.com/userepo/shorline"
+# Nothing is published until launch; this guards against an accidental
+# `cargo publish` of a half-built crate.
+publish = false
+
+[workspace.dependencies]
+shorline-core = { path = "crates/shorline-core" }
+shorline-cbom = { path = "crates/shorline-cbom" }
+
+# shorline-core: the file walker and the error derives.
+ignore = "0.4.35"
+thiserror = "2.0.21"
+
+# shorline-cbom: the CycloneDX model, its validation, and its JSON writer;
+# the document timestamp.
+cyclonedx-bom = "0.9.0"
+time = { version = "0.3.55", features = ["formatting"] }
+
+# shorline: the CLI.
+clap = { version = "4.6.10", features = ["derive"] }
+anyhow = "1.0.105"
+
+# Tests: snapshots of the written documents, and reading them back.
+insta = "1.49.0"
+jsonschema = { version = "0.64.1", default-features = false }
+serde_json = "1.0.154"
+
+[workspace.lints.rust]
+ambiguous_negative_literals = "warn"
+missing_debug_implementations = "warn"
+# Every public item carries a doc comment.
+missing_docs = "warn"
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+unused_lifetimes = "warn"
+# No crate needs `unsafe`.
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+cargo = { level = "warn", priority = -1 }
+# Duplicate versions come from the dependencies' own requirements, so
+# they cannot be resolved from here; deny.toml reports them instead.
+multiple_crate_versions = "allow"
+complexity = { level = "warn", priority = -1 }
+correctness = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+
+# Panic hygiene: a scan must never panic on the code it reads, so a
+# panic site in production code must carry a written justification.
+# `unwrap` is banned while `expect` (with its reason string) stays
+# allowed; tests keep `unwrap` and indexing via clippy.toml.
+unwrap_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+panic_in_result_fn = "deny"
+string_slice = "deny"
+indexing_slicing = "deny"
+exit = "deny"
+
+# No crate contains `unsafe`; the lint stays for the day one opts out.
+undocumented_unsafe_blocks = "deny"

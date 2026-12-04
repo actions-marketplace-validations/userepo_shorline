@@ -1,0 +1,22 @@
+[package]
+name = "shorline"
+description = "Finds quantum-vulnerable cryptography in code and outputs a CycloneDX CBOM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+shorline-core.workspace = true
+shorline-cbom.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

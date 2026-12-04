@@ -3,3 +3,6 @@
 .DS_Store
 .idea/
 .vscode/
+
+# insta: a snapshot that did not match, awaiting review
+*.snap.new
