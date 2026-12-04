@@ -1,0 +1,30 @@
+# cargo-deny policy. Run `cargo deny check`.
+#
+# Shorline is Apache-2.0 and meant to run inside other organizations'
+# builds, so dependencies stay permissive: any license not listed here
+# fails the check for deliberate review.
+
+[licenses]
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+]
+# Our own crates are unpublished and carry the workspace license.
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+
+[advisories]
+yanked = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
