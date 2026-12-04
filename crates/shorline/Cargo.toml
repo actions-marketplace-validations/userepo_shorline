@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 shorline-core.workspace = true
+shorline-java.workspace = true
 shorline-cbom.workspace = true
 clap.workspace = true
 anyhow.workspace = true

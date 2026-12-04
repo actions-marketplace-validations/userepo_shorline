@@ -1,10 +1,13 @@
 //! Findings: one use of cryptography, where it is, and how sure the analyzer is.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
-/// Identifies the rule that produced a finding, such as `java/jca/signature-get-instance`.
+use crate::algorithm::{Algorithm, Function, Parameters, Primitive};
+
+/// Identifies the rule that produced a finding, such as `java/jca/signature`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RuleId(String);
 
@@ -96,132 +99,6 @@ impl fmt::Display for Location {
     }
 }
 
-/// A family of cryptographic algorithms an analyzer can recognize.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[non_exhaustive]
-pub enum Algorithm {
-    /// RSA encryption and signatures.
-    Rsa,
-    /// The Digital Signature Algorithm.
-    Dsa,
-    /// The Elliptic Curve Digital Signature Algorithm.
-    Ecdsa,
-    /// The Edwards-curve Digital Signature Algorithm.
-    EdDsa,
-    /// Finite-field Diffie-Hellman key agreement.
-    Dh,
-    /// Elliptic-curve Diffie-Hellman key agreement, X25519 and X448 included.
-    Ecdh,
-    /// The MD5 hash.
-    Md5,
-    /// The SHA-1 hash.
-    Sha1,
-    /// The SHA-2 hash family.
-    Sha2,
-    /// The SHA-3 hash family.
-    Sha3,
-    /// The Advanced Encryption Standard.
-    Aes,
-    /// Triple DES.
-    TripleDes,
-    /// The Data Encryption Standard.
-    Des,
-    /// The RC4 stream cipher.
-    Rc4,
-    /// The ChaCha20 stream cipher.
-    ChaCha20,
-    /// A keyed-hash message authentication code.
-    Hmac,
-    /// The Module-Lattice-Based Key-Encapsulation Mechanism (FIPS 203).
-    MlKem,
-    /// The Module-Lattice-Based Digital Signature Algorithm (FIPS 204).
-    MlDsa,
-    /// The Stateless Hash-Based Digital Signature Algorithm (FIPS 205).
-    SlhDsa,
-    /// An algorithm this model has no family for, by the name the source gave it.
-    Other(String),
-}
-
-impl Algorithm {
-    /// The family's name narrowed by `parameters`, such as `RSA-2048` or `ECDSA-secp256r1`.
-    ///
-    /// SHA-2 and SHA-3 take the names their standards give each digest
-    /// length: `SHA-256`, `SHA3-256`. Every parameter that is set appears
-    /// in the name, so two variants of one family never share a name.
-    #[must_use]
-    pub fn variant_name(&self, parameters: &Parameters) -> String {
-        let mut name = match (self, parameters.key_size) {
-            (Self::Sha2, Some(_)) => "SHA".to_owned(),
-            (Self::Sha3, Some(_)) => "SHA3".to_owned(),
-            _ => self.to_string(),
-        };
-        if let Some(curve) = &parameters.curve {
-            name.push('-');
-            name.push_str(curve);
-        }
-        if let Some(bits) = parameters.key_size {
-            name.push('-');
-            name.push_str(&bits.to_string());
-        }
-        name
-    }
-}
-
-impl fmt::Display for Algorithm {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = match self {
-            Self::Rsa => "RSA",
-            Self::Dsa => "DSA",
-            Self::Ecdsa => "ECDSA",
-            Self::EdDsa => "EdDSA",
-            Self::Dh => "DH",
-            Self::Ecdh => "ECDH",
-            Self::Md5 => "MD5",
-            Self::Sha1 => "SHA-1",
-            Self::Sha2 => "SHA-2",
-            Self::Sha3 => "SHA-3",
-            Self::Aes => "AES",
-            Self::TripleDes => "3DES",
-            Self::Des => "DES",
-            Self::Rc4 => "RC4",
-            Self::ChaCha20 => "ChaCha20",
-            Self::Hmac => "HMAC",
-            Self::MlKem => "ML-KEM",
-            Self::MlDsa => "ML-DSA",
-            Self::SlhDsa => "SLH-DSA",
-            Self::Other(name) => name,
-        };
-        f.write_str(name)
-    }
-}
-
-/// The details of a call site that decide a finding's verdict.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[non_exhaustive]
-pub struct Parameters {
-    /// Key size in bits: the modulus for RSA and DH, the key length for
-    /// symmetric ciphers, the digest length for hashes.
-    pub key_size: Option<u32>,
-    /// The named curve, such as `secp256r1` or `X25519`.
-    pub curve: Option<String>,
-}
-
-impl Parameters {
-    /// The same parameters with a key size in bits.
-    #[must_use]
-    pub fn with_key_size(mut self, bits: u32) -> Self {
-        self.key_size = Some(bits);
-        self
-    }
-
-    /// The same parameters with a named curve.
-    #[must_use]
-    pub fn with_curve(mut self, curve: impl Into<String>) -> Self {
-        self.curve = Some(curve.into());
-        self
-    }
-}
-
 /// What an analyzer saw: a call that selects an algorithm in source, or a
 /// library that implements one in a build file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -243,6 +120,8 @@ impl fmt::Display for FindingKind {
 }
 
 /// How sure an analyzer is that a finding names the algorithm really in use.
+///
+/// The order runs from least to most sure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Confidence {
@@ -276,6 +155,16 @@ pub struct Finding {
     pub algorithm: Option<Algorithm>,
     /// The details of the call site.
     pub parameters: Parameters,
+    /// What the call does with the algorithm, when the call itself says so.
+    ///
+    /// `Signature.getInstance` signs whatever the algorithm; a call that
+    /// only makes or loads a key says nothing. See
+    /// [`Finding::resolved_primitive`] for the value reports should show.
+    pub primitive: Option<Primitive>,
+    /// What the call can do with the algorithm, such as sign and verify.
+    pub functions: BTreeSet<Function>,
+    /// The API the call went through, such as `Signature.getInstance`.
+    pub api: Option<String>,
     /// Where the use sits.
     pub location: Location,
     /// How sure the analyzer is.
@@ -298,6 +187,9 @@ impl Finding {
             kind,
             algorithm: None,
             parameters: Parameters::default(),
+            primitive: None,
+            functions: BTreeSet::new(),
+            api: None,
             location,
             confidence,
             snippet: None,
@@ -318,6 +210,27 @@ impl Finding {
         self
     }
 
+    /// The same finding, saying what the call does with the algorithm.
+    #[must_use]
+    pub fn with_primitive(mut self, primitive: Primitive) -> Self {
+        self.primitive = Some(primitive);
+        self
+    }
+
+    /// The same finding, listing what the call can do with the algorithm.
+    #[must_use]
+    pub fn with_functions(mut self, functions: impl IntoIterator<Item = Function>) -> Self {
+        self.functions = functions.into_iter().collect();
+        self
+    }
+
+    /// The same finding, naming the API the call went through.
+    #[must_use]
+    pub fn with_api(mut self, api: impl Into<String>) -> Self {
+        self.api = Some(api.into());
+        self
+    }
+
     /// The same finding, carrying the matched source text.
     #[must_use]
     pub fn with_snippet(mut self, snippet: impl Into<String>) -> Self {
@@ -334,11 +247,33 @@ impl Finding {
             |algorithm| algorithm.variant_name(&self.parameters),
         )
     }
+
+    /// What the call does: what it says itself, or else the algorithm's default.
+    ///
+    /// `None` when neither says, as for an unresolved algorithm or a bare
+    /// elliptic-curve key.
+    #[must_use]
+    pub fn resolved_primitive(&self) -> Option<Primitive> {
+        self.primitive.or_else(|| {
+            self.algorithm
+                .as_ref()
+                .and_then(|algorithm| algorithm.default_primitive(&self.parameters))
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn finding() -> Finding {
+        Finding::new(
+            RuleId::new("r"),
+            FindingKind::SourceCall,
+            Location::new("A.java"),
+            Confidence::High,
+        )
+    }
 
     #[test]
     fn a_location_displays_with_forward_slashes_and_its_line() {
@@ -354,44 +289,33 @@ mod tests {
 
     #[test]
     fn a_variant_name_carries_the_key_size_or_the_curve() {
-        let location = Location::new("A.java");
-        let finding = Finding::new(
-            RuleId::new("r"),
-            FindingKind::SourceCall,
-            location,
-            Confidence::High,
-        );
-        assert_eq!(finding.variant_name(), "unknown");
+        assert_eq!(finding().variant_name(), "unknown");
 
-        let rsa = finding
-            .clone()
+        let rsa = finding()
             .with_algorithm(Algorithm::Rsa)
             .with_parameters(Parameters::default().with_key_size(2048));
         assert_eq!(rsa.variant_name(), "RSA-2048");
 
-        let ecdsa = finding
+        let ecdsa = finding()
             .with_algorithm(Algorithm::Ecdsa)
             .with_parameters(Parameters::default().with_curve("secp256r1"));
         assert_eq!(ecdsa.variant_name(), "ECDSA-secp256r1");
     }
 
     #[test]
-    fn hash_variants_take_their_standard_names() {
-        let bits = |bits| Parameters::default().with_key_size(bits);
-        assert_eq!(Algorithm::Sha2.variant_name(&bits(256)), "SHA-256");
-        assert_eq!(Algorithm::Sha3.variant_name(&bits(512)), "SHA3-512");
-        assert_eq!(
-            Algorithm::Sha2.variant_name(&Parameters::default()),
-            "SHA-2"
-        );
-        assert_eq!(Algorithm::Aes.variant_name(&bits(128)), "AES-128");
+    fn what_the_call_says_wins_over_the_algorithms_default() {
+        let rsa = finding().with_algorithm(Algorithm::Rsa);
+        assert_eq!(rsa.resolved_primitive(), Some(Primitive::Pke));
+
+        let signing = rsa.with_primitive(Primitive::Signature);
+        assert_eq!(signing.resolved_primitive(), Some(Primitive::Signature));
+
+        assert_eq!(finding().resolved_primitive(), None);
     }
 
     #[test]
-    fn a_variant_name_carries_every_parameter_that_is_set() {
-        let both = Parameters::default()
-            .with_curve("secp256r1")
-            .with_key_size(256);
-        assert_eq!(Algorithm::Ecdsa.variant_name(&both), "ECDSA-secp256r1-256");
+    fn confidence_orders_from_least_to_most_sure() {
+        assert!(Confidence::Low < Confidence::Medium);
+        assert!(Confidence::Medium < Confidence::High);
     }
 }

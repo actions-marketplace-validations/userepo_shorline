@@ -4,11 +4,16 @@
 
 #![allow(clippy::unwrap_used, reason = "test crate")]
 
+use std::fs;
+use std::path::Path;
+
 use serde_json::Value;
 use shorline_cbom::{BomOptions, write_cyclonedx_json};
 use shorline_core::{
-    Algorithm, Confidence, Finding, FindingKind, LineNumber, Location, Parameters, RuleId,
+    Algorithm, Confidence, Digest, Finding, FindingKind, Function, LineNumber, Location, Mode,
+    Padding, Parameters, Primitive, RuleId, walk,
 };
+use shorline_java::Analyzer;
 
 fn parse(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
@@ -64,6 +69,8 @@ fn finding(line: u32, algorithm: Algorithm, parameters: Parameters) -> Finding {
 }
 
 /// One finding for every algorithm family, at parameters that exercise each field the writer sets.
+///
+/// 22 assets: the 20 families, a free-form name, and a call with no algorithm.
 fn every_family() -> Vec<Finding> {
     let plain = Parameters::default;
     let bits = |bits| Parameters::default().with_key_size(bits);
@@ -89,6 +96,7 @@ fn every_family() -> Vec<Finding> {
         finding(18, Algorithm::MlDsa, plain()),
         finding(19, Algorithm::SlhDsa, plain()),
         finding(20, Algorithm::Other("Blowfish".to_owned()), plain()),
+        finding(21, Algorithm::Ec, curve("secp384r1")),
     ];
     let unresolved = Finding::new(
         RuleId::new("java/jca/get-instance"),
@@ -101,12 +109,59 @@ fn every_family() -> Vec<Finding> {
     findings
 }
 
+/// One finding for every value of every enumeration the writer maps to CycloneDX's.
+///
+/// 25 assets: 9 primitives, 8 modes, 7 paddings and a signature over SHA-1.
+fn every_value() -> Vec<Finding> {
+    let mut line = 0;
+    let mut aes = |parameters: Parameters| {
+        line += 1;
+        finding(line, Algorithm::Aes, parameters)
+    };
+    let mut findings = Vec::new();
+    for primitive in Primitive::ALL {
+        findings.push(
+            aes(Parameters::default())
+                .with_primitive(primitive)
+                .with_functions(Function::ALL)
+                .with_api("Cipher.getInstance"),
+        );
+    }
+    for mode in [
+        Mode::Cbc,
+        Mode::Ecb,
+        Mode::Ccm,
+        Mode::Gcm,
+        Mode::Cfb,
+        Mode::Ofb,
+        Mode::Ctr,
+        Mode::Other("CTS".to_owned()),
+    ] {
+        findings.push(aes(Parameters::default().with_mode(mode)));
+    }
+    for padding in [
+        Padding::NoPadding,
+        Padding::Pkcs1,
+        Padding::Oaep,
+        Padding::Pkcs5,
+        Padding::Pkcs7,
+        Padding::Pss,
+        Padding::Other("ISO10126Padding".to_owned()),
+    ] {
+        findings.push(aes(Parameters::default().with_padding(padding)));
+    }
+    let sha1 = Parameters::default().with_digest(Digest::new(Algorithm::Sha1));
+    findings.push(finding(90, Algorithm::Rsa, sha1).with_primitive(Primitive::Signature));
+    findings
+}
+
 fn full_options() -> BomOptions {
     BomOptions {
         component_name: "payments-service".to_owned(),
         component_version: Some("4.2.0".to_owned()),
         serial_number: Some("urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79".to_owned()),
         timestamp: Some("2026-12-03T10:00:00Z".to_owned()),
+        ..BomOptions::default()
     }
 }
 
@@ -121,8 +176,51 @@ fn an_empty_document_passes_the_official_schema() {
 fn a_document_with_every_family_passes_the_official_schema() {
     let document = document(&every_family(), &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 21);
+    assert_eq!(document["components"].as_array().unwrap().len(), 22);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
+}
+
+#[test]
+fn a_document_with_every_value_the_writer_maps_passes_the_official_schema() {
+    let document = document(&every_value(), &full_options());
+
+    assert_eq!(document["components"].as_array().unwrap().len(), 25);
+    assert_eq!(schema_errors(&document), Vec::<String>::new());
+}
+
+/// The whole path: Java source, the rules, the writer, the official schema.
+#[test]
+fn the_document_for_the_java_fixtures_passes_the_official_schema() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../shorline-java/tests/fixtures");
+    let analyzer = Analyzer::new().unwrap();
+    let mut findings = Vec::new();
+    for file in walk(&root).unwrap().files {
+        let source = fs::read(root.join(&file)).unwrap();
+        findings.extend(analyzer.scan(&file, &source).unwrap().findings);
+    }
+    for rule in analyzer.rule_ids() {
+        assert!(
+            findings.iter().any(|finding| &finding.rule_id == rule),
+            "no fixture exercises {rule}"
+        );
+    }
+
+    let document = document(&findings, &full_options());
+
+    assert_eq!(schema_errors(&document), Vec::<String>::new());
+    let components = document["components"].as_array().unwrap();
+    for name in [
+        "SHA256withRSA",
+        "AES-GCM",
+        "RSA-OAEP",
+        "HMAC-SHA256",
+        "unknown",
+    ] {
+        assert!(
+            components.iter().any(|component| component["name"] == name),
+            "no component named {name}"
+        );
+    }
 }
 
 #[test]

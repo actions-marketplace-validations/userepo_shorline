@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::finding::{Algorithm, Parameters};
+use crate::algorithm::{Algorithm, Parameters};
 
 /// Whether a use of cryptography needs attention, and how soon.
 ///
@@ -65,11 +65,24 @@ impl Default for Policy {
 
 impl Policy {
     /// Classifies a use of `algorithm` configured with `parameters`.
+    ///
+    /// A scheme built on MD5 or SHA-1, such as an RSA signature over a
+    /// SHA-1 digest, is [`Verdict::WeakNow`] whatever the algorithm. An
+    /// HMAC is not: it stays sound over a hash that has collisions.
     #[must_use]
     pub fn verdict(&self, algorithm: Option<&Algorithm>, parameters: &Parameters) -> Verdict {
         let Some(algorithm) = algorithm else {
             return Verdict::Unknown;
         };
+        // A signature is only as strong as the hash it signs. An HMAC is the
+        // exception: it does not rely on its hash resisting collisions.
+        let on_broken_hash = parameters
+            .digest
+            .as_ref()
+            .is_some_and(|digest| matches!(digest.algorithm, Algorithm::Md5 | Algorithm::Sha1));
+        if on_broken_hash && *algorithm != Algorithm::Hmac {
+            return Verdict::WeakNow;
+        }
         match algorithm {
             Algorithm::Md5
             | Algorithm::Sha1
@@ -80,7 +93,9 @@ impl Policy {
                 Some(bits) if bits < self.min_modulus_bits => Verdict::WeakNow,
                 _ => Verdict::QuantumVulnerable,
             },
-            Algorithm::Ecdsa | Algorithm::EdDsa | Algorithm::Ecdh => Verdict::QuantumVulnerable,
+            Algorithm::Ec | Algorithm::Ecdsa | Algorithm::EdDsa | Algorithm::Ecdh => {
+                Verdict::QuantumVulnerable
+            }
             Algorithm::Sha2
             | Algorithm::Sha3
             | Algorithm::Aes
@@ -97,6 +112,7 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::algorithm::Digest;
 
     #[test]
     fn classical_public_key_algorithms_are_quantum_vulnerable_at_any_size() {
@@ -120,6 +136,42 @@ mod tests {
             policy.verdict(Some(&Algorithm::Rsa), &short),
             Verdict::WeakNow
         );
+    }
+
+    #[test]
+    fn an_elliptic_curve_key_of_unknown_use_is_quantum_vulnerable() {
+        let policy = Policy::default();
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Ec), &Parameters::default()),
+            Verdict::QuantumVulnerable
+        );
+    }
+
+    #[test]
+    fn a_signature_over_md5_or_sha1_is_weak_now() {
+        let policy = Policy::default();
+        let sha1 = Parameters::default().with_digest(Digest::new(Algorithm::Sha1));
+        let md5 = Parameters::default().with_digest(Digest::new(Algorithm::Md5));
+        let sha256 = Parameters::default().with_digest(Digest::new(Algorithm::Sha2).with_bits(256));
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Rsa), &sha1),
+            Verdict::WeakNow
+        );
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Ecdsa), &md5),
+            Verdict::WeakNow
+        );
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Rsa), &sha256),
+            Verdict::QuantumVulnerable
+        );
+    }
+
+    #[test]
+    fn an_hmac_over_sha1_is_not_weak() {
+        let policy = Policy::default();
+        let sha1 = Parameters::default().with_digest(Digest::new(Algorithm::Sha1));
+        assert_eq!(policy.verdict(Some(&Algorithm::Hmac), &sha1), Verdict::Fine);
     }
 
     #[test]

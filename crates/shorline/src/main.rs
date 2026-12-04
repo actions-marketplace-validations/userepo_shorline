@@ -1,9 +1,8 @@
 //! `shorline`: finds quantum-vulnerable cryptography in code and writes a CycloneDX CBOM.
 //!
-//! This crate parses the arguments, walks the tree, hands the findings to
-//! the writer, and turns the outcome into the exit code. No analyzer
-//! produces findings yet, so a scan writes a document with no
-//! cryptographic assets.
+//! This crate parses the arguments, walks the tree, runs the Java analyzer
+//! over each `.java` file, hands the findings to the writer, and turns the
+//! outcome into the exit code.
 
 use std::fs;
 use std::io::{self, Write};
@@ -14,6 +13,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use shorline_cbom::{BomOptions, write_cyclonedx_json};
 use shorline_core::Finding;
+use shorline_java::Analyzer;
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
@@ -54,9 +54,7 @@ fn run_scan(path: &Path, output: Option<&Path>) -> anyhow::Result<()> {
     for skipped in &listing.skipped {
         eprintln!("warning: skipped {skipped}");
     }
-    let files = without_output(listing.files, path, output);
-    // No analyzers exist yet, so the files are counted and nothing is reported.
-    let findings: Vec<Finding> = Vec::new();
+    let (scanned, findings) = scan_java(path, &listing.files)?;
 
     // The document is complete before the output is opened, so a scan that
     // fails leaves the CBOM of an earlier run as it was.
@@ -73,39 +71,46 @@ fn run_scan(path: &Path, output: Option<&Path>) -> anyhow::Result<()> {
             .context("writing the CBOM")?,
     }
 
-    eprintln!(
-        "files scanned: {}, findings: {}",
-        files.len(),
-        findings.len()
-    );
+    eprintln!("files scanned: {scanned}, findings: {}", findings.len());
     Ok(())
 }
 
-/// `files` without the output file of an earlier run, when that file sits in the scanned tree.
+/// Runs the Java analyzer over the `.java` files among `files`, which are
+/// relative to `root`. Returns how many it read, and what it found in them.
 ///
-/// A CBOM is a report about the tree, not part of it, so scanning twice
-/// into the same place must see the same files both times.
-fn without_output(files: Vec<PathBuf>, root: &Path, output: Option<&Path>) -> Vec<PathBuf> {
-    let Some(output) = output.and_then(|file| file.canonicalize().ok()) else {
-        return files;
-    };
-    let Some(output_name) = output.file_name() else {
-        return files;
-    };
-    files
-        .into_iter()
-        .filter(|file| {
-            // Resolving a path costs a system call, so only same-named files are resolved.
-            let same_name = file
-                .file_name()
-                .is_some_and(|name| name.eq_ignore_ascii_case(output_name));
-            !(same_name
-                && root
-                    .join(file)
-                    .canonicalize()
-                    .is_ok_and(|full| full == output))
-        })
-        .collect()
+/// A file that cannot be read is skipped with a warning, as the walk does
+/// for a directory it cannot enter. So is the part of a file that does not
+/// parse: the rest is still scanned.
+fn scan_java(root: &Path, files: &[PathBuf]) -> anyhow::Result<(usize, Vec<Finding>)> {
+    let analyzer = Analyzer::new().context("loading the Java rules")?;
+    let mut scanned = 0_usize;
+    let mut findings = Vec::new();
+    for file in files.iter().filter(|file| is_java(file)) {
+        let source = match fs::read(root.join(file)) {
+            Ok(source) => source,
+            Err(error) => {
+                eprintln!("warning: skipped {}: {error}", file.display());
+                continue;
+            }
+        };
+        let scan = analyzer
+            .scan(file, &source)
+            .with_context(|| format!("scanning {}", file.display()))?;
+        if scan.syntax_errors {
+            eprintln!(
+                "warning: {} has syntax errors; findings in it may be incomplete",
+                file.display()
+            );
+        }
+        scanned = scanned.saturating_add(1);
+        findings.extend(scan.findings);
+    }
+    Ok((scanned, findings))
+}
+
+fn is_java(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("java"))
 }
 
 /// The scanned directory's own name, which names the application in the document.

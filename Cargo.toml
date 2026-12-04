@@ -20,11 +20,18 @@ publish = false
 
 [workspace.dependencies]
 shorline-core = { path = "crates/shorline-core" }
+shorline-java = { path = "crates/shorline-java" }
 shorline-cbom = { path = "crates/shorline-cbom" }
 
 # shorline-core: the file walker and the error derives.
 ignore = "0.4.35"
 thiserror = "2.0.21"
+
+# shorline-java: the Java parser and its grammar; the rule and name tables.
+tree-sitter = "0.27.2"
+tree-sitter-java = "0.23.5"
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
 
 # shorline-cbom: the CycloneDX model, its validation, and its JSON writer;
 # the document timestamp.
