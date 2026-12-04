@@ -1,0 +1,259 @@
+# Algorithm names as Java code writes them, and what each one means.
+#
+# Each [[algorithm]] maps one or more names to a family:
+#
+#   names      the spellings, matched without regard to case
+#   family     the family, by the name Shorline reports it under
+#   key_size   the key size, digest length or parameter set the name fixes
+#   curve      the curve the name fixes
+#   mode       the mode the name fixes
+#   padding    the padding the name fixes
+#   primitive  what the name does, when the family alone does not say
+#
+# `Hmac` followed by a hash name needs no entry: the hash is looked up here.
+# A name with no entry is reported as written, in upper case, with a verdict
+# of unknown.
+
+# Public-key algorithms.
+
+[[algorithm]]
+names = ["RSA", "RSAEncryption"]
+family = "RSA"
+
+[[algorithm]]
+names = ["RSASSA-PSS"]
+family = "RSA"
+padding = "PSS"
+primitive = "signature"
+
+[[algorithm]]
+names = ["DSA"]
+family = "DSA"
+
+[[algorithm]]
+names = ["EC"]
+family = "EC"
+
+[[algorithm]]
+names = ["ECDSA"]
+family = "ECDSA"
+
+[[algorithm]]
+names = ["EdDSA"]
+family = "EdDSA"
+
+[[algorithm]]
+names = ["Ed25519"]
+family = "EdDSA"
+curve = "Ed25519"
+
+[[algorithm]]
+names = ["Ed448"]
+family = "EdDSA"
+curve = "Ed448"
+
+[[algorithm]]
+names = ["DH", "DiffieHellman"]
+family = "DH"
+
+[[algorithm]]
+names = ["ECDH", "XDH"]
+family = "ECDH"
+
+[[algorithm]]
+names = ["X25519"]
+family = "ECDH"
+curve = "X25519"
+
+[[algorithm]]
+names = ["X448"]
+family = "ECDH"
+curve = "X448"
+
+# Post-quantum algorithms.
+
+[[algorithm]]
+names = ["ML-KEM"]
+family = "ML-KEM"
+
+[[algorithm]]
+names = ["ML-KEM-512"]
+family = "ML-KEM"
+key_size = 512
+
+[[algorithm]]
+names = ["ML-KEM-768"]
+family = "ML-KEM"
+key_size = 768
+
+[[algorithm]]
+names = ["ML-KEM-1024"]
+family = "ML-KEM"
+key_size = 1024
+
+[[algorithm]]
+names = ["ML-DSA"]
+family = "ML-DSA"
+
+[[algorithm]]
+names = ["ML-DSA-44"]
+family = "ML-DSA"
+key_size = 44
+
+[[algorithm]]
+names = ["ML-DSA-65"]
+family = "ML-DSA"
+key_size = 65
+
+[[algorithm]]
+names = ["ML-DSA-87"]
+family = "ML-DSA"
+key_size = 87
+
+[[algorithm]]
+names = ["SLH-DSA"]
+family = "SLH-DSA"
+
+# Hashes.
+
+[[algorithm]]
+names = ["MD5"]
+family = "MD5"
+
+[[algorithm]]
+names = ["SHA-1", "SHA1", "SHA"]
+family = "SHA-1"
+
+[[algorithm]]
+names = ["SHA-224", "SHA224"]
+family = "SHA-2"
+key_size = 224
+
+[[algorithm]]
+names = ["SHA-256", "SHA256"]
+family = "SHA-2"
+key_size = 256
+
+[[algorithm]]
+names = ["SHA-384", "SHA384"]
+family = "SHA-2"
+key_size = 384
+
+[[algorithm]]
+names = ["SHA-512", "SHA512"]
+family = "SHA-2"
+key_size = 512
+
+# The truncated variants are SHA-2 at a length the family's plain names
+# would confuse with SHA-224 and SHA-256, so no length is recorded.
+[[algorithm]]
+names = ["SHA-512/224", "SHA512/224", "SHA-512/256", "SHA512/256"]
+family = "SHA-2"
+
+[[algorithm]]
+names = ["SHA3-224"]
+family = "SHA-3"
+key_size = 224
+
+[[algorithm]]
+names = ["SHA3-256"]
+family = "SHA-3"
+key_size = 256
+
+[[algorithm]]
+names = ["SHA3-384"]
+family = "SHA-3"
+key_size = 384
+
+[[algorithm]]
+names = ["SHA3-512"]
+family = "SHA-3"
+key_size = 512
+
+# Symmetric ciphers.
+
+[[algorithm]]
+names = ["AES"]
+family = "AES"
+
+[[algorithm]]
+names = ["AES_128"]
+family = "AES"
+key_size = 128
+
+[[algorithm]]
+names = ["AES_192"]
+family = "AES"
+key_size = 192
+
+[[algorithm]]
+names = ["AES_256"]
+family = "AES"
+key_size = 256
+
+[[algorithm]]
+names = ["AESWrap"]
+family = "AES"
+mode = "KW"
+
+[[algorithm]]
+names = ["AESWrap_128"]
+family = "AES"
+key_size = 128
+mode = "KW"
+
+[[algorithm]]
+names = ["AESWrap_192"]
+family = "AES"
+key_size = 192
+mode = "KW"
+
+[[algorithm]]
+names = ["AESWrap_256"]
+family = "AES"
+key_size = 256
+mode = "KW"
+
+[[algorithm]]
+names = ["AESWrapPad"]
+family = "AES"
+mode = "KWP"
+
+[[algorithm]]
+names = ["AESWrapPad_128"]
+family = "AES"
+key_size = 128
+mode = "KWP"
+
+[[algorithm]]
+names = ["AESWrapPad_192"]
+family = "AES"
+key_size = 192
+mode = "KWP"
+
+[[algorithm]]
+names = ["AESWrapPad_256"]
+family = "AES"
+key_size = 256
+mode = "KWP"
+
+[[algorithm]]
+names = ["DESede", "TripleDES", "3DES"]
+family = "3DES"
+
+[[algorithm]]
+names = ["DES"]
+family = "DES"
+
+[[algorithm]]
+names = ["RC4", "ARCFOUR"]
+family = "RC4"
+
+[[algorithm]]
+names = ["ChaCha20"]
+family = "ChaCha20"
+
+[[algorithm]]
+names = ["ChaCha20-Poly1305"]
+family = "ChaCha20"
+mode = "Poly1305"

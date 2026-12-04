@@ -7,14 +7,17 @@
 //!
 //! [`walk`] lists the files of a tree, honoring `.gitignore`.
 
+mod algorithm;
 mod finding;
 mod policy;
 mod walk;
 
 #[doc(inline)]
-pub use finding::{
-    Algorithm, Confidence, Finding, FindingKind, LineNumber, Location, Parameters, RuleId,
+pub use algorithm::{
+    Algorithm, Digest, Function, Mode, Padding, Parameters, Primitive, UnknownName,
 };
+#[doc(inline)]
+pub use finding::{Confidence, Finding, FindingKind, LineNumber, Location, RuleId};
 #[doc(inline)]
 pub use policy::{Policy, Verdict};
 #[doc(inline)]

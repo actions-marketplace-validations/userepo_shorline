@@ -1,0 +1,343 @@
+---
+source: crates/shorline-cbom/tests/cyclonedx.rs
+expression: "render(&findings, &options)"
+---
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "serialNumber": "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79",
+  "metadata": {
+    "timestamp": "2026-12-03T10:00:00Z",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "shorline",
+          "version": "[version]"
+        }
+      ]
+    },
+    "component": {
+      "type": "application",
+      "bom-ref": "root-component",
+      "name": "payments-service",
+      "version": "4.2.0"
+    }
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/aes-256-gcm",
+      "name": "AES-256-GCM",
+      "properties": [
+        {
+          "name": "shorline:verdict",
+          "value": "fine"
+        },
+        {
+          "name": "shorline:confidence",
+          "value": "high"
+        },
+        {
+          "name": "shorline:rule",
+          "value": "java/jca/cipher"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "src/Crypt.java",
+            "line": 8,
+            "symbol": "Cipher.getInstance",
+            "additionalContext": "Cipher.getInstance(\"AES_256/GCM/NoPadding\")"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "ae",
+          "parameterSetIdentifier": "256",
+          "mode": "gcm",
+          "cryptoFunctions": [
+            "encrypt",
+            "decrypt"
+          ],
+          "nistQuantumSecurityLevel": 5
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/blowfish-cbc-pkcs5padding",
+      "name": "Blowfish/CBC/PKCS5Padding",
+      "properties": [
+        {
+          "name": "shorline:verdict",
+          "value": "unknown"
+        },
+        {
+          "name": "shorline:confidence",
+          "value": "high"
+        },
+        {
+          "name": "shorline:rule",
+          "value": "java/jca/cipher"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "src/Legacy.java",
+            "line": 3,
+            "symbol": "Cipher.getInstance",
+            "additionalContext": "Cipher.getInstance(\"Blowfish/CBC/PKCS5Padding\")"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "unknown",
+          "cryptoFunctions": [
+            "encrypt",
+            "decrypt"
+          ]
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/rsa",
+      "name": "RSA",
+      "properties": [
+        {
+          "name": "shorline:verdict",
+          "value": "quantum-vulnerable"
+        },
+        {
+          "name": "shorline:nist-transition",
+          "value": "deprecated after 2030, disallowed after 2035 (NIST IR 8547)"
+        },
+        {
+          "name": "shorline:confidence",
+          "value": "high"
+        },
+        {
+          "name": "shorline:rule",
+          "value": "java/jca/key-factory"
+        },
+        {
+          "name": "shorline:rule",
+          "value": "java/jca/key-pair-generator"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "src/Keys.java",
+            "line": 30,
+            "symbol": "KeyPairGenerator.getInstance",
+            "additionalContext": "KeyPairGenerator.getInstance(\"RSA\")"
+          },
+          {
+            "location": "src/Keys.java",
+            "line": 41,
+            "symbol": "KeyFactory.getInstance",
+            "additionalContext": "KeyFactory.getInstance(\"RSA\")"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "pke",
+          "cryptoFunctions": [
+            "keygen"
+          ],
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/rsa-signature",
+      "name": "RSA",
+      "properties": [
+        {
+          "name": "shorline:verdict",
+          "value": "quantum-vulnerable"
+        },
+        {
+          "name": "shorline:nist-transition",
+          "value": "deprecated after 2030, disallowed after 2035 (NIST IR 8547)"
+        },
+        {
+          "name": "shorline:confidence",
+          "value": "high"
+        },
+        {
+          "name": "shorline:rule",
+          "value": "java/jca/signature"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "src/Sign.java",
+            "line": 20,
+            "symbol": "Signature.getInstance",
+            "additionalContext": "Signature.getInstance(\"NONEwithRSA\")"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha-1",
+      "name": "SHA-1",
+      "properties": [
+        {
+          "name": "shorline:verdict",
+          "value": "weak-now"
+        },
+        {
+          "name": "shorline:confidence",
+          "value": "high"
+        },
+        {
+          "name": "shorline:rule",
+          "value": "java/jca/message-digest"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "src/Hash.java",
+            "line": 5,
+            "symbol": "MessageDigest.getInstance",
+            "additionalContext": "MessageDigest.getInstance(\"SHA-1\")"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "cryptoFunctions": [
+            "digest"
+          ]
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha256withecdsa",
+      "name": "SHA256withECDSA",
+      "properties": [
+        {
+          "name": "shorline:verdict",
+          "value": "quantum-vulnerable"
+        },
+        {
+          "name": "shorline:nist-transition",
+          "value": "deprecated after 2030, disallowed after 2035 (NIST IR 8547)"
+        },
+        {
+          "name": "shorline:confidence",
+          "value": "high"
+        },
+        {
+          "name": "shorline:rule",
+          "value": "java/jca/signature"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "src/Sign.java",
+            "line": 12,
+            "symbol": "Signature.getInstance",
+            "additionalContext": "Signature.getInstance(\"SHA256withECDSA\")"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/unknown",
+      "name": "unknown",
+      "properties": [
+        {
+          "name": "shorline:verdict",
+          "value": "unknown"
+        },
+        {
+          "name": "shorline:confidence",
+          "value": "medium"
+        },
+        {
+          "name": "shorline:rule",
+          "value": "java/jca/cipher"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "src/Dynamic.java",
+            "line": 44,
+            "symbol": "Cipher.getInstance",
+            "additionalContext": "Cipher.getInstance(transformation)"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "unknown",
+          "cryptoFunctions": [
+            "encrypt",
+            "decrypt"
+          ]
+        }
+      }
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "root-component",
+      "dependsOn": [
+        "crypto/algorithm/aes-256-gcm",
+        "crypto/algorithm/blowfish-cbc-pkcs5padding",
+        "crypto/algorithm/rsa",
+        "crypto/algorithm/rsa-signature",
+        "crypto/algorithm/sha-1",
+        "crypto/algorithm/sha256withecdsa",
+        "crypto/algorithm/unknown"
+      ]
+    }
+  ]
+}

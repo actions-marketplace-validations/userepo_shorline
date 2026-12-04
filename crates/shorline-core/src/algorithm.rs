@@ -1,0 +1,701 @@
+//! Algorithms, and the parameters and roles that narrow them.
+
+use std::fmt;
+use std::str::FromStr;
+
+/// A name that is not one of the values a type can be read from.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown {what} `{name}`")]
+pub struct UnknownName {
+    what: &'static str,
+    name: String,
+}
+
+impl UnknownName {
+    fn new(what: &'static str, name: &str) -> Self {
+        Self {
+            what,
+            name: name.to_owned(),
+        }
+    }
+}
+
+/// A family of cryptographic algorithms an analyzer can recognize.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Algorithm {
+    /// RSA encryption and signatures.
+    Rsa,
+    /// The Digital Signature Algorithm.
+    Dsa,
+    /// An elliptic-curve key whose use, signing or key agreement, is not known.
+    Ec,
+    /// The Elliptic Curve Digital Signature Algorithm.
+    Ecdsa,
+    /// The Edwards-curve Digital Signature Algorithm.
+    EdDsa,
+    /// Finite-field Diffie-Hellman key agreement.
+    Dh,
+    /// Elliptic-curve Diffie-Hellman key agreement, X25519 and X448 included.
+    Ecdh,
+    /// The MD5 hash.
+    Md5,
+    /// The SHA-1 hash.
+    Sha1,
+    /// The SHA-2 hash family.
+    Sha2,
+    /// The SHA-3 hash family.
+    Sha3,
+    /// The Advanced Encryption Standard.
+    Aes,
+    /// Triple DES.
+    TripleDes,
+    /// The Data Encryption Standard.
+    Des,
+    /// The RC4 stream cipher.
+    Rc4,
+    /// The ChaCha20 stream cipher.
+    ChaCha20,
+    /// A keyed-hash message authentication code.
+    Hmac,
+    /// The Module-Lattice-Based Key-Encapsulation Mechanism (FIPS 203).
+    MlKem,
+    /// The Module-Lattice-Based Digital Signature Algorithm (FIPS 204).
+    MlDsa,
+    /// The Stateless Hash-Based Digital Signature Algorithm (FIPS 205).
+    SlhDsa,
+    /// An algorithm this model has no family for, by the name the source gave it.
+    Other(String),
+}
+
+impl Algorithm {
+    /// Every family this model knows, which is every variant but [`Algorithm::Other`].
+    fn families() -> [Self; 20] {
+        [
+            Self::Rsa,
+            Self::Dsa,
+            Self::Ec,
+            Self::Ecdsa,
+            Self::EdDsa,
+            Self::Dh,
+            Self::Ecdh,
+            Self::Md5,
+            Self::Sha1,
+            Self::Sha2,
+            Self::Sha3,
+            Self::Aes,
+            Self::TripleDes,
+            Self::Des,
+            Self::Rc4,
+            Self::ChaCha20,
+            Self::Hmac,
+            Self::MlKem,
+            Self::MlDsa,
+            Self::SlhDsa,
+        ]
+    }
+
+    /// The family's name narrowed by `parameters`, such as `RSA-2048` or `AES-256-GCM`.
+    ///
+    /// The parts appear in a fixed order: family, curve, key size, mode, padding.
+    ///
+    /// - SHA-2 and SHA-3 take the names their standards give each digest
+    ///   length: `SHA-256`, `SHA3-256`.
+    /// - A signature scheme with a digest is named digest first, as Java
+    ///   does: `SHA256withECDSA`. An HMAC is named `HMAC-SHA256`.
+    /// - A padding of none is a part like any other: `RSA-NoPadding`.
+    ///
+    /// Parameters that differ give names that differ, but for free-form
+    /// text: a curve, or a mode or padding this model has no value for, is
+    /// shown as it is spelled, and can spell what another value also shows.
+    #[must_use]
+    pub fn variant_name(&self, parameters: &Parameters) -> String {
+        let family = match (self, parameters.key_size) {
+            (Self::Sha2, Some(_)) => "SHA".to_owned(),
+            (Self::Sha3, Some(_)) => "SHA3".to_owned(),
+            _ => self.to_string(),
+        };
+        let mut name = match (&parameters.digest, self) {
+            (Some(digest), Self::Hmac) => format!("{family}-{}", digest.compact_name()),
+            (Some(digest), _) => format!("{}with{family}", digest.compact_name()),
+            (None, _) => family,
+        };
+        let mut push = |part: &str| {
+            name.push('-');
+            name.push_str(part);
+        };
+        if let Some(curve) = &parameters.curve {
+            push(curve);
+        }
+        if let Some(bits) = parameters.key_size {
+            push(&bits.to_string());
+        }
+        if let Some(mode) = &parameters.mode {
+            push(&mode.to_string());
+        }
+        if let Some(padding) = &parameters.padding {
+            push(&padding.to_string());
+        }
+        name
+    }
+
+    /// What the family does at `parameters` when a call site does not say;
+    /// `None` when the family can do several things.
+    ///
+    /// - RSA encrypts, unless the parameters name a digest or PSS padding,
+    ///   which only a signature has. A call that signs with RSA and names
+    ///   neither says so through [`Finding::primitive`](crate::Finding::primitive).
+    /// - A block cipher in an authenticated mode, GCM or CCM, is
+    ///   authenticated encryption. So is ChaCha20 with Poly1305.
+    #[must_use]
+    pub fn default_primitive(&self, parameters: &Parameters) -> Option<Primitive> {
+        match self {
+            Self::Rsa
+                if parameters.digest.is_some() || parameters.padding == Some(Padding::Pss) =>
+            {
+                Some(Primitive::Signature)
+            }
+            Self::Aes | Self::TripleDes | Self::Des
+                if matches!(parameters.mode, Some(Mode::Gcm | Mode::Ccm)) =>
+            {
+                Some(Primitive::Ae)
+            }
+            Self::ChaCha20 if parameters.mode.as_ref().is_some_and(is_poly1305) => {
+                Some(Primitive::Ae)
+            }
+            Self::Rsa => Some(Primitive::Pke),
+            Self::Dsa | Self::Ecdsa | Self::EdDsa | Self::MlDsa | Self::SlhDsa => {
+                Some(Primitive::Signature)
+            }
+            Self::Dh | Self::Ecdh => Some(Primitive::KeyAgree),
+            Self::Md5 | Self::Sha1 | Self::Sha2 | Self::Sha3 => Some(Primitive::Hash),
+            Self::Aes | Self::TripleDes | Self::Des => Some(Primitive::BlockCipher),
+            Self::Rc4 | Self::ChaCha20 => Some(Primitive::StreamCipher),
+            Self::Hmac => Some(Primitive::Mac),
+            Self::MlKem => Some(Primitive::Kem),
+            Self::Ec | Self::Other(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for Algorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::Rsa => "RSA",
+            Self::Dsa => "DSA",
+            Self::Ec => "EC",
+            Self::Ecdsa => "ECDSA",
+            Self::EdDsa => "EdDSA",
+            Self::Dh => "DH",
+            Self::Ecdh => "ECDH",
+            Self::Md5 => "MD5",
+            Self::Sha1 => "SHA-1",
+            Self::Sha2 => "SHA-2",
+            Self::Sha3 => "SHA-3",
+            Self::Aes => "AES",
+            Self::TripleDes => "3DES",
+            Self::Des => "DES",
+            Self::Rc4 => "RC4",
+            Self::ChaCha20 => "ChaCha20",
+            Self::Hmac => "HMAC",
+            Self::MlKem => "ML-KEM",
+            Self::MlDsa => "ML-DSA",
+            Self::SlhDsa => "SLH-DSA",
+            Self::Other(name) => name,
+        };
+        f.write_str(name)
+    }
+}
+
+/// Reads a family from the name its `Display` writes, such as `RSA` or `SHA-2`.
+///
+/// A name that is no family is an error, not [`Algorithm::Other`]: tables
+/// that name families should fail on a typo.
+impl FromStr for Algorithm {
+    type Err = UnknownName;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::families()
+            .into_iter()
+            .find(|family| family.to_string() == name)
+            .ok_or_else(|| UnknownName::new("algorithm family", name))
+    }
+}
+
+/// Whether `mode` is Poly1305, which this model knows only by name.
+fn is_poly1305(mode: &Mode) -> bool {
+    matches!(mode, Mode::Other(name) if name.eq_ignore_ascii_case("Poly1305"))
+}
+
+/// A hash function at a digest length, such as SHA-256, used inside another scheme.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub struct Digest {
+    /// The hash family.
+    pub algorithm: Algorithm,
+    /// The digest length in bits, when the name gives one.
+    pub bits: Option<u32>,
+}
+
+impl Digest {
+    /// A digest of the family `algorithm`, at no stated length.
+    #[must_use]
+    pub fn new(algorithm: Algorithm) -> Self {
+        Self {
+            algorithm,
+            bits: None,
+        }
+    }
+
+    /// The same digest at a length in bits.
+    #[must_use]
+    pub fn with_bits(mut self, bits: u32) -> Self {
+        self.bits = Some(bits);
+        self
+    }
+
+    /// The name without the hyphen Java leaves out: `SHA256`, `SHA1`, `SHA3-256`.
+    fn compact_name(&self) -> String {
+        match (&self.algorithm, self.bits) {
+            (Algorithm::Sha1, _) => "SHA1".to_owned(),
+            (Algorithm::Sha2, Some(bits)) => format!("SHA{bits}"),
+            (Algorithm::Sha2, None) => "SHA2".to_owned(),
+            (Algorithm::Sha3, Some(bits)) => format!("SHA3-{bits}"),
+            (algorithm, _) => algorithm.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for Digest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let length = Parameters {
+            key_size: self.bits,
+            ..Parameters::default()
+        };
+        f.write_str(&self.algorithm.variant_name(&length))
+    }
+}
+
+/// How a block cipher is chained over a message.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Mode {
+    /// Cipher block chaining.
+    Cbc,
+    /// Electronic codebook.
+    Ecb,
+    /// Counter with CBC-MAC.
+    Ccm,
+    /// Galois/counter mode.
+    Gcm,
+    /// Cipher feedback.
+    Cfb,
+    /// Output feedback.
+    Ofb,
+    /// Counter mode.
+    Ctr,
+    /// A mode this model has no name for, by the name the source gave it.
+    Other(String),
+}
+
+impl fmt::Display for Mode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Cbc => "CBC",
+            Self::Ecb => "ECB",
+            Self::Ccm => "CCM",
+            Self::Gcm => "GCM",
+            Self::Cfb => "CFB",
+            Self::Ofb => "OFB",
+            Self::Ctr => "CTR",
+            Self::Other(name) => name,
+        })
+    }
+}
+
+/// How a message is padded before a cipher or signature scheme processes it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Padding {
+    /// The call asks for no padding.
+    NoPadding,
+    /// PKCS #1 v1.5.
+    Pkcs1,
+    /// Optimal asymmetric encryption padding.
+    Oaep,
+    /// PKCS #5.
+    Pkcs5,
+    /// PKCS #7.
+    Pkcs7,
+    /// The probabilistic signature scheme.
+    Pss,
+    /// A padding this model has no name for, by the name the source gave it.
+    Other(String),
+}
+
+impl fmt::Display for Padding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoPadding => "NoPadding",
+            Self::Pkcs1 => "PKCS1",
+            Self::Oaep => "OAEP",
+            Self::Pkcs5 => "PKCS5",
+            Self::Pkcs7 => "PKCS7",
+            Self::Pss => "PSS",
+            Self::Other(name) => name,
+        })
+    }
+}
+
+/// The details of a call site that decide a finding's verdict.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub struct Parameters {
+    /// Key size in bits: the modulus for RSA and DH, the key length for
+    /// symmetric ciphers, the digest length for hashes. For ML-KEM and
+    /// ML-DSA, the number in the parameter set's name, as in ML-KEM-768.
+    pub key_size: Option<u32>,
+    /// The named curve, such as `secp256r1` or `X25519`.
+    pub curve: Option<String>,
+    /// The chaining mode of a block cipher.
+    pub mode: Option<Mode>,
+    /// The padding scheme.
+    pub padding: Option<Padding>,
+    /// The hash a signature scheme or an HMAC is built on.
+    pub digest: Option<Digest>,
+}
+
+impl Parameters {
+    /// The same parameters with a key size in bits.
+    #[must_use]
+    pub fn with_key_size(mut self, bits: u32) -> Self {
+        self.key_size = Some(bits);
+        self
+    }
+
+    /// The same parameters with a named curve.
+    #[must_use]
+    pub fn with_curve(mut self, curve: impl Into<String>) -> Self {
+        self.curve = Some(curve.into());
+        self
+    }
+
+    /// The same parameters with a chaining mode.
+    #[must_use]
+    pub fn with_mode(mut self, mode: Mode) -> Self {
+        self.mode = Some(mode);
+        self
+    }
+
+    /// The same parameters with a padding scheme.
+    #[must_use]
+    pub fn with_padding(mut self, padding: Padding) -> Self {
+        self.padding = Some(padding);
+        self
+    }
+
+    /// The same parameters with the hash the scheme is built on.
+    #[must_use]
+    pub fn with_digest(mut self, digest: Digest) -> Self {
+        self.digest = Some(digest);
+        self
+    }
+}
+
+/// What kind of cryptography a call performs, in CycloneDX's terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Primitive {
+    /// A digital signature.
+    Signature,
+    /// Public-key encryption.
+    Pke,
+    /// Key agreement.
+    KeyAgree,
+    /// A hash function.
+    Hash,
+    /// A message authentication code.
+    Mac,
+    /// A block cipher.
+    BlockCipher,
+    /// A stream cipher.
+    StreamCipher,
+    /// A key-encapsulation mechanism.
+    Kem,
+    /// Authenticated encryption.
+    Ae,
+}
+
+impl Primitive {
+    /// Every primitive.
+    pub const ALL: [Self; 9] = [
+        Self::Signature,
+        Self::Pke,
+        Self::KeyAgree,
+        Self::Hash,
+        Self::Mac,
+        Self::BlockCipher,
+        Self::StreamCipher,
+        Self::Kem,
+        Self::Ae,
+    ];
+
+    /// The name CycloneDX gives the primitive, such as `key-agree`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Signature => "signature",
+            Self::Pke => "pke",
+            Self::KeyAgree => "key-agree",
+            Self::Hash => "hash",
+            Self::Mac => "mac",
+            Self::BlockCipher => "block-cipher",
+            Self::StreamCipher => "stream-cipher",
+            Self::Kem => "kem",
+            Self::Ae => "ae",
+        }
+    }
+}
+
+impl fmt::Display for Primitive {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Primitive {
+    type Err = UnknownName;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|primitive| primitive.as_str() == name)
+            .ok_or_else(|| UnknownName::new("primitive", name))
+    }
+}
+
+/// One thing a call can do with an algorithm, in CycloneDX's terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Function {
+    /// Generates a key or a key pair.
+    Keygen,
+    /// Encrypts.
+    Encrypt,
+    /// Decrypts.
+    Decrypt,
+    /// Computes a digest.
+    Digest,
+    /// Computes an authentication tag.
+    Tag,
+    /// Signs.
+    Sign,
+    /// Verifies a signature.
+    Verify,
+    /// Encapsulates a key.
+    Encapsulate,
+    /// Decapsulates a key.
+    Decapsulate,
+}
+
+impl Function {
+    /// Every function.
+    pub const ALL: [Self; 9] = [
+        Self::Keygen,
+        Self::Encrypt,
+        Self::Decrypt,
+        Self::Digest,
+        Self::Tag,
+        Self::Sign,
+        Self::Verify,
+        Self::Encapsulate,
+        Self::Decapsulate,
+    ];
+
+    /// The name CycloneDX gives the function, such as `keygen`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Keygen => "keygen",
+            Self::Encrypt => "encrypt",
+            Self::Decrypt => "decrypt",
+            Self::Digest => "digest",
+            Self::Tag => "tag",
+            Self::Sign => "sign",
+            Self::Verify => "verify",
+            Self::Encapsulate => "encapsulate",
+            Self::Decapsulate => "decapsulate",
+        }
+    }
+}
+
+impl fmt::Display for Function {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Function {
+    type Err = UnknownName;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|function| function.as_str() == name)
+            .ok_or_else(|| UnknownName::new("function", name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bits(bits: u32) -> Parameters {
+        Parameters::default().with_key_size(bits)
+    }
+
+    #[test]
+    fn hash_variants_take_their_standard_names() {
+        assert_eq!(Algorithm::Sha2.variant_name(&bits(256)), "SHA-256");
+        assert_eq!(Algorithm::Sha3.variant_name(&bits(512)), "SHA3-512");
+        assert_eq!(
+            Algorithm::Sha2.variant_name(&Parameters::default()),
+            "SHA-2"
+        );
+        assert_eq!(Algorithm::Aes.variant_name(&bits(128)), "AES-128");
+    }
+
+    #[test]
+    fn a_variant_name_carries_every_parameter_in_a_fixed_order() {
+        let curve_and_size = Parameters::default()
+            .with_curve("secp256r1")
+            .with_key_size(256);
+        assert_eq!(
+            Algorithm::Ecdsa.variant_name(&curve_and_size),
+            "ECDSA-secp256r1-256"
+        );
+
+        let cipher = bits(256).with_mode(Mode::Cbc).with_padding(Padding::Pkcs5);
+        assert_eq!(Algorithm::Aes.variant_name(&cipher), "AES-256-CBC-PKCS5");
+    }
+
+    #[test]
+    fn a_padding_of_none_is_named_so_it_differs_from_no_stated_padding() {
+        let unpadded = Parameters::default().with_padding(Padding::NoPadding);
+        assert_eq!(Algorithm::Rsa.variant_name(&unpadded), "RSA-NoPadding");
+        assert_eq!(Algorithm::Rsa.variant_name(&Parameters::default()), "RSA");
+    }
+
+    #[test]
+    fn a_scheme_with_a_digest_is_named_as_java_names_it() {
+        let sha256 = Digest::new(Algorithm::Sha2).with_bits(256);
+        let with_sha256 = Parameters::default().with_digest(sha256);
+        assert_eq!(
+            Algorithm::Ecdsa.variant_name(&with_sha256),
+            "SHA256withECDSA"
+        );
+        assert_eq!(Algorithm::Hmac.variant_name(&with_sha256), "HMAC-SHA256");
+
+        let with_sha1 = Parameters::default().with_digest(Digest::new(Algorithm::Sha1));
+        assert_eq!(Algorithm::Rsa.variant_name(&with_sha1), "SHA1withRSA");
+
+        let sha3 = Digest::new(Algorithm::Sha3).with_bits(384);
+        let with_sha3 = Parameters::default().with_digest(sha3);
+        assert_eq!(Algorithm::Rsa.variant_name(&with_sha3), "SHA3-384withRSA");
+    }
+
+    #[test]
+    fn a_digest_displays_under_its_standard_name() {
+        let sha256 = Digest::new(Algorithm::Sha2).with_bits(256);
+        assert_eq!(sha256.to_string(), "SHA-256");
+        assert_eq!(Digest::new(Algorithm::Md5).to_string(), "MD5");
+    }
+
+    #[test]
+    fn every_family_reads_back_from_its_own_name() {
+        for family in Algorithm::families() {
+            assert_eq!(family.to_string().parse::<Algorithm>(), Ok(family));
+        }
+        let error = "Blowfish".parse::<Algorithm>().unwrap_err();
+        assert_eq!(error.to_string(), "unknown algorithm family `Blowfish`");
+    }
+
+    #[test]
+    fn primitives_and_functions_read_back_from_their_names() {
+        for primitive in Primitive::ALL {
+            assert_eq!(primitive.to_string().parse::<Primitive>(), Ok(primitive));
+        }
+        for function in Function::ALL {
+            assert_eq!(function.to_string().parse::<Function>(), Ok(function));
+        }
+        assert!("signing".parse::<Primitive>().is_err());
+        assert!("hashing".parse::<Function>().is_err());
+    }
+
+    #[test]
+    fn rsa_defaults_to_encryption_unless_its_parameters_are_a_signatures() {
+        let plain = Parameters::default();
+        assert_eq!(
+            Algorithm::Rsa.default_primitive(&plain),
+            Some(Primitive::Pke)
+        );
+        let sha256 = Parameters::default().with_digest(Digest::new(Algorithm::Sha2).with_bits(256));
+        assert_eq!(
+            Algorithm::Rsa.default_primitive(&sha256),
+            Some(Primitive::Signature)
+        );
+        let pss = Parameters::default().with_padding(Padding::Pss);
+        assert_eq!(
+            Algorithm::Rsa.default_primitive(&pss),
+            Some(Primitive::Signature)
+        );
+        let oaep = Parameters::default().with_padding(Padding::Oaep);
+        assert_eq!(
+            Algorithm::Rsa.default_primitive(&oaep),
+            Some(Primitive::Pke)
+        );
+        assert_eq!(Algorithm::Ec.default_primitive(&plain), None);
+        assert_eq!(
+            Algorithm::Other("Blowfish".to_owned()).default_primitive(&plain),
+            None
+        );
+    }
+
+    #[test]
+    fn a_block_cipher_in_an_authenticated_mode_is_authenticated_encryption() {
+        let cbc = Parameters::default().with_mode(Mode::Cbc);
+        let gcm = Parameters::default().with_mode(Mode::Gcm);
+        assert_eq!(
+            Algorithm::Aes.default_primitive(&cbc),
+            Some(Primitive::BlockCipher)
+        );
+        assert_eq!(Algorithm::Aes.default_primitive(&gcm), Some(Primitive::Ae));
+        let ccm = Parameters::default().with_mode(Mode::Ccm);
+        assert_eq!(Algorithm::Aes.default_primitive(&ccm), Some(Primitive::Ae));
+        assert_eq!(Algorithm::Rsa.default_primitive(&gcm), Some(Primitive::Pke));
+    }
+
+    #[test]
+    fn chacha20_with_poly1305_is_authenticated_encryption() {
+        let poly1305 = |name: &str| Parameters::default().with_mode(Mode::Other(name.to_owned()));
+        for name in ["Poly1305", "POLY1305"] {
+            assert_eq!(
+                Algorithm::ChaCha20.default_primitive(&poly1305(name)),
+                Some(Primitive::Ae),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            Algorithm::ChaCha20.default_primitive(&Parameters::default()),
+            Some(Primitive::StreamCipher)
+        );
+        assert_eq!(
+            Algorithm::ChaCha20.default_primitive(&poly1305("GCM-SIV")),
+            Some(Primitive::StreamCipher)
+        );
+        assert_eq!(
+            Algorithm::Aes.default_primitive(&poly1305("Poly1305")),
+            Some(Primitive::BlockCipher)
+        );
+    }
+}

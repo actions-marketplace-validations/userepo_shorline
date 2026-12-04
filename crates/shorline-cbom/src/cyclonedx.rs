@@ -11,13 +11,18 @@ use cyclonedx_bom::models::component::{
     Classification, Component, ComponentEvidence, Components, Occurrence, Occurrences,
 };
 use cyclonedx_bom::models::crypto_properties::{
-    AlgorithmProperties, CryptoAssetType, CryptoPrimitive, CryptoProperties,
+    AlgorithmProperties, CryptoAssetType, CryptoFunction, CryptoMode, CryptoPadding,
+    CryptoPrimitive, CryptoProperties,
 };
 use cyclonedx_bom::models::dependency::{Dependencies, Dependency};
 use cyclonedx_bom::models::metadata::Metadata;
+use cyclonedx_bom::models::property::{Properties, Property};
 use cyclonedx_bom::models::tool::Tools;
 use cyclonedx_bom::validation::Validate;
-use shorline_core::{Algorithm, Finding, FindingKind, LineNumber, Parameters};
+use shorline_core::{
+    Algorithm, Confidence, Finding, FindingKind, Function, LineNumber, Mode, Padding, Parameters,
+    Policy, Primitive, RuleId, Verdict,
+};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -38,6 +43,8 @@ pub struct BomOptions {
     pub serial_number: Option<String>,
     /// Creation time of the document, in RFC 3339. Omitted when `None`.
     pub timestamp: Option<String>,
+    /// The policy that gives each asset the verdict the document records.
+    pub policy: Policy,
 }
 
 impl Default for BomOptions {
@@ -47,12 +54,14 @@ impl Default for BomOptions {
             component_version: None,
             serial_number: None,
             timestamp: None,
+            policy: Policy::default(),
         }
     }
 }
 
 impl BomOptions {
-    /// Options for a one-off document: a random serial number and the current time.
+    /// Options for a one-off document: a random serial number, the current
+    /// time, and the default policy.
     ///
     /// The time is in UTC, to the second.
     ///
@@ -70,6 +79,7 @@ impl BomOptions {
             component_version: None,
             serial_number: Some(UrnUuid::generate().to_string()),
             timestamp: Some(timestamp),
+            policy: Policy::default(),
         })
     }
 }
@@ -107,10 +117,21 @@ pub enum WriteError {
 
 /// Writes `findings` as a CycloneDX 1.6 CBOM in JSON.
 ///
-/// Findings that name the same algorithm with the same parameters become
-/// one component, with every place they were seen listed as evidence.
-/// Components, dependencies and occurrences are sorted, so the same
-/// findings always produce the same document.
+/// Findings that name the same algorithm with the same parameters, put to
+/// the same kind of use, become one component. Every place they were seen
+/// is listed as evidence, with the API that was called and the matched
+/// source text.
+///
+/// Each component carries these properties:
+///
+/// - `shorline:verdict`: what [`BomOptions::policy`] says about the asset.
+/// - `shorline:nist-transition`: the NIST transition dates, on
+///   quantum-vulnerable assets only.
+/// - `shorline:confidence`: the lowest confidence among the findings.
+/// - `shorline:rule`: one per rule that reported the asset.
+///
+/// Components, dependencies, properties and occurrences are sorted, so the
+/// same findings always produce the same document.
 ///
 /// # Errors
 ///
@@ -136,7 +157,7 @@ pub fn write_cyclonedx_json(
 }
 
 fn build(findings: &[Finding], options: &BomOptions) -> Result<Bom, WriteError> {
-    let assets = collect_assets(findings)?;
+    let assets = collect_assets(findings, &options.policy)?;
     let (asset_refs, components): (Vec<String>, Vec<Component>) = assets.into_iter().unzip();
 
     let mut root = Component::new(
@@ -173,18 +194,49 @@ fn build(findings: &[Finding], options: &BomOptions) -> Result<Bom, WriteError> 
     })
 }
 
-/// What makes two findings the same asset: the algorithm and its parameters.
-type AssetKey<'a> = (Option<&'a Algorithm>, &'a Parameters);
+/// What makes two findings the same asset: the algorithm, its parameters,
+/// and the kind of use it is put to.
+type AssetKey<'a> = (Option<&'a Algorithm>, &'a Parameters, Option<Primitive>);
 
-/// A place a finding was seen: path, line, and the matched source text.
-type OccurrenceKey = (String, Option<u32>, Option<String>);
+/// A place a finding was seen: path, line, the API called, and the matched source text.
+type OccurrenceKey = (String, Option<u32>, Option<String>, Option<String>);
 
-/// Groups findings into one component per algorithm variant, sorted by bom-ref.
+/// What the findings of one asset say together.
+#[derive(Default)]
+struct Sightings<'a> {
+    occurrences: BTreeSet<OccurrenceKey>,
+    functions: BTreeSet<Function>,
+    rules: BTreeSet<&'a RuleId>,
+    /// The lowest confidence among the findings.
+    confidence: Option<Confidence>,
+}
+
+impl<'a> Sightings<'a> {
+    fn add(&mut self, finding: &'a Finding) {
+        self.occurrences.insert((
+            finding.location.path_string(),
+            finding.location.line.map(LineNumber::get),
+            finding.api.clone(),
+            finding.snippet.clone(),
+        ));
+        self.functions.extend(&finding.functions);
+        self.rules.insert(&finding.rule_id);
+        self.confidence = Some(
+            self.confidence
+                .map_or(finding.confidence, |lowest| lowest.min(finding.confidence)),
+        );
+    }
+}
+
+/// Groups findings into one component per asset, sorted by bom-ref.
 ///
 /// Grouping and sorting go through ordered collections, so the document's
 /// order does not depend on the order the scan reported its findings in.
-fn collect_assets(findings: &[Finding]) -> Result<Vec<(String, Component)>, WriteError> {
-    let mut groups: BTreeMap<AssetKey<'_>, BTreeSet<OccurrenceKey>> = BTreeMap::new();
+fn collect_assets(
+    findings: &[Finding],
+    policy: &Policy,
+) -> Result<Vec<(String, Component)>, WriteError> {
+    let mut groups: BTreeMap<AssetKey<'_>, Sightings<'_>> = BTreeMap::new();
     for finding in findings {
         if finding.kind != FindingKind::SourceCall {
             return Err(WriteError::UnsupportedFinding {
@@ -193,30 +245,48 @@ fn collect_assets(findings: &[Finding]) -> Result<Vec<(String, Component)>, Writ
             });
         }
         groups
-            .entry((finding.algorithm.as_ref(), &finding.parameters))
+            .entry((
+                finding.algorithm.as_ref(),
+                &finding.parameters,
+                finding.resolved_primitive(),
+            ))
             .or_default()
-            .insert((
-                finding.location.path_string(),
-                finding.location.line.map(LineNumber::get),
-                finding.snippet.clone(),
-            ));
+            .add(finding);
     }
 
     let mut used_refs = BTreeSet::new();
     let mut assets: Vec<(String, Component)> = groups
         .into_iter()
-        .map(|((algorithm, parameters), occurrences)| {
+        .map(|((algorithm, parameters, primitive), sightings)| {
             let name = algorithm.map_or_else(
                 || "unknown".to_owned(),
                 |algorithm| algorithm.variant_name(parameters),
             );
-            let bom_ref = unique_ref(&name, &mut used_refs);
-            let component = asset_component(
+            // A use that is not the algorithm's usual one goes into the
+            // reference, so the reference of an asset does not depend on
+            // which other assets the scan found.
+            let usual = algorithm.and_then(|algorithm| algorithm.default_primitive(parameters));
+            let ref_name = match primitive {
+                Some(primitive) if Some(primitive) != usual => format!("{name}-{primitive}"),
+                _ => name.clone(),
+            };
+            let bom_ref = unique_ref(&ref_name, &mut used_refs);
+            let verdict = policy.verdict(algorithm, parameters);
+            let mut component = Component::new(
+                Classification::CryptographicAsset,
                 &name,
-                bom_ref.clone(),
-                crypto_properties(algorithm, parameters),
-                occurrences,
+                "",
+                Some(bom_ref.clone()),
             );
+            component.version = None;
+            component.crypto_properties = Some(crypto_properties(
+                algorithm,
+                parameters,
+                primitive,
+                &sightings.functions,
+            ));
+            component.properties = Some(properties(verdict, &sightings));
+            component.evidence = Some(evidence(sightings.occurrences));
             (bom_ref, component)
         })
         .collect();
@@ -226,9 +296,11 @@ fn collect_assets(findings: &[Finding]) -> Result<Vec<(String, Component)>, Writ
 
 /// A bom-ref for the asset called `name` that no earlier asset holds.
 ///
-/// Two variants can share a name when an analyzer reports a family this
-/// model knows under a free-form name; a duplicate bom-ref would make the
-/// document invalid, so later ones take a numeric suffix.
+/// Two assets can still come to one reference: an analyzer may report a
+/// family, mode or padding this model has a value for as free-form text
+/// instead, and names that differ only in punctuation or case shorten to
+/// the same text. A duplicate bom-ref would make the document invalid, so
+/// later ones take a numeric suffix.
 fn unique_ref(name: &str, used: &mut BTreeSet<String>) -> String {
     let base = format!("crypto/algorithm/{}", slug(name));
     let mut candidate = base.clone();
@@ -240,16 +312,26 @@ fn unique_ref(name: &str, used: &mut BTreeSet<String>) -> String {
     candidate
 }
 
-fn asset_component(
-    name: &str,
-    bom_ref: String,
-    properties: CryptoProperties,
-    occurrences: BTreeSet<OccurrenceKey>,
-) -> Component {
-    let mut component = Component::new(Classification::CryptographicAsset, name, "", Some(bom_ref));
-    component.version = None;
-    component.crypto_properties = Some(properties);
-    component.evidence = Some(ComponentEvidence {
+/// What Shorline concluded about an asset, as name and value pairs.
+fn properties(verdict: Verdict, sightings: &Sightings<'_>) -> Properties {
+    let mut properties = vec![Property::new("shorline:verdict", &verdict.to_string())];
+    if let Some(deadline) = verdict.deadline() {
+        properties.push(Property::new("shorline:nist-transition", deadline));
+    }
+    if let Some(confidence) = sightings.confidence {
+        properties.push(Property::new(
+            "shorline:confidence",
+            &confidence.to_string(),
+        ));
+    }
+    for rule in &sightings.rules {
+        properties.push(Property::new("shorline:rule", rule.as_str()));
+    }
+    Properties(properties)
+}
+
+fn evidence(occurrences: BTreeSet<OccurrenceKey>) -> ComponentEvidence {
+    ComponentEvidence {
         licenses: None,
         copyright: None,
         occurrences: Some(Occurrences(
@@ -257,13 +339,13 @@ fn asset_component(
         )),
         callstack: None,
         identity: None,
-    });
-    component
+    }
 }
 
-fn occurrence((location, line, snippet): OccurrenceKey) -> Occurrence {
+fn occurrence((location, line, api, snippet): OccurrenceKey) -> Occurrence {
     let mut occurrence = Occurrence::new(&location);
     occurrence.line = line;
+    occurrence.symbol = api;
     occurrence.additional_context = snippet;
     occurrence
 }
@@ -307,13 +389,29 @@ fn parse_timestamp(options: &BomOptions) -> Result<Option<DateTime>, WriteError>
         .transpose()
 }
 
-fn crypto_properties(algorithm: Option<&Algorithm>, parameters: &Parameters) -> CryptoProperties {
+fn crypto_properties(
+    algorithm: Option<&Algorithm>,
+    parameters: &Parameters,
+    primitive: Option<Primitive>,
+    functions: &BTreeSet<Function>,
+) -> CryptoProperties {
+    // The core names for primitives and functions are CycloneDX's own.
+    let primitive = primitive.map_or(CryptoPrimitive::Unknown, |primitive| {
+        CryptoPrimitive::new_unchecked(primitive.as_str())
+    });
+    let functions: Vec<CryptoFunction> = functions
+        .iter()
+        .map(|function| CryptoFunction::new_unchecked(function.as_str()))
+        .collect();
     CryptoProperties {
         asset_type: CryptoAssetType::Algorithm,
         algorithm_properties: Some(AlgorithmProperties {
-            primitive: Some(primitive(algorithm)),
+            primitive: Some(primitive),
             parameter_set_identifier: parameters.key_size.map(|bits| bits.to_string()),
             curve: parameters.curve.clone(),
+            mode: parameters.mode.as_ref().map(mode),
+            padding: parameters.padding.as_ref().map(padding),
+            crypto_functions: (!functions.is_empty()).then_some(functions),
             nist_quantum_security_level: nist_quantum_security_level(algorithm, parameters),
             ..AlgorithmProperties::default()
         }),
@@ -324,37 +422,38 @@ fn crypto_properties(algorithm: Option<&Algorithm>, parameters: &Parameters) -> 
     }
 }
 
-/// The kind of cryptography an algorithm family performs.
-fn primitive(algorithm: Option<&Algorithm>) -> CryptoPrimitive {
-    match algorithm {
-        // RSA both encrypts and signs; a family alone cannot say which a call does.
-        Some(Algorithm::Rsa) => CryptoPrimitive::Pke,
-        Some(
-            Algorithm::Dsa
-            | Algorithm::Ecdsa
-            | Algorithm::EdDsa
-            | Algorithm::MlDsa
-            | Algorithm::SlhDsa,
-        ) => CryptoPrimitive::Signature,
-        Some(Algorithm::Dh | Algorithm::Ecdh) => CryptoPrimitive::KeyAgree,
-        Some(Algorithm::Md5 | Algorithm::Sha1 | Algorithm::Sha2 | Algorithm::Sha3) => {
-            CryptoPrimitive::Hash
-        }
-        Some(Algorithm::Aes | Algorithm::TripleDes | Algorithm::Des) => {
-            CryptoPrimitive::BlockCipher
-        }
-        Some(Algorithm::Rc4 | Algorithm::ChaCha20) => CryptoPrimitive::StreamCipher,
-        Some(Algorithm::Hmac) => CryptoPrimitive::Mac,
-        Some(Algorithm::MlKem) => CryptoPrimitive::Kem,
-        // An unresolved algorithm, a free-form name, or a family added after this writer.
-        _ => CryptoPrimitive::Unknown,
+fn mode(mode: &Mode) -> CryptoMode {
+    match mode {
+        Mode::Cbc => CryptoMode::Cbc,
+        Mode::Ecb => CryptoMode::Ecb,
+        Mode::Ccm => CryptoMode::Ccm,
+        Mode::Gcm => CryptoMode::Gcm,
+        Mode::Cfb => CryptoMode::Cfb,
+        Mode::Ofb => CryptoMode::Ofb,
+        Mode::Ctr => CryptoMode::Ctr,
+        // A free-form name, or a mode added after this writer.
+        _ => CryptoMode::Other,
+    }
+}
+
+fn padding(padding: &Padding) -> CryptoPadding {
+    match padding {
+        Padding::NoPadding => CryptoPadding::Raw,
+        Padding::Pkcs1 => CryptoPadding::Pkcs1v15,
+        Padding::Oaep => CryptoPadding::Oaep,
+        Padding::Pkcs5 => CryptoPadding::Pkcs5,
+        Padding::Pkcs7 => CryptoPadding::Pkcs7,
+        // PSS, which CycloneDX has no value for, a free-form name, or a
+        // padding added after this writer.
+        _ => CryptoPadding::Other,
     }
 }
 
 /// The NIST quantum security category of an algorithm at its parameters.
 ///
 /// 0 means a quantum computer breaks the algorithm outright. 1 to 5 are the
-/// categories NIST defines against AES and SHA-2 at their standard sizes.
+/// categories NIST defines against AES and SHA-2 at their standard sizes,
+/// and assigns to each ML-KEM and ML-DSA parameter set.
 /// `None` means this writer makes no claim: the size is unknown or
 /// non-standard, or the family has no category this model can derive.
 fn nist_quantum_security_level(
@@ -364,6 +463,7 @@ fn nist_quantum_security_level(
     match algorithm? {
         Algorithm::Rsa
         | Algorithm::Dsa
+        | Algorithm::Ec
         | Algorithm::Ecdsa
         | Algorithm::EdDsa
         | Algorithm::Dh
@@ -378,6 +478,18 @@ fn nist_quantum_security_level(
             256 => Some(2),
             384 => Some(4),
             512 => Some(5),
+            _ => None,
+        },
+        Algorithm::MlKem => match parameters.key_size? {
+            512 => Some(1),
+            768 => Some(3),
+            1024 => Some(5),
+            _ => None,
+        },
+        Algorithm::MlDsa => match parameters.key_size? {
+            44 => Some(2),
+            65 => Some(3),
+            87 => Some(5),
             _ => None,
         },
         _ => None,
@@ -425,12 +537,16 @@ mod tests {
             nist_quantum_security_level(Some(&algorithm), parameters)
         };
         assert_eq!(level(Algorithm::Rsa, &bits(4096)), Some(0));
+        assert_eq!(level(Algorithm::Ec, &Parameters::default()), Some(0));
         assert_eq!(level(Algorithm::Aes, &bits(128)), Some(1));
         assert_eq!(level(Algorithm::Aes, &bits(256)), Some(5));
         assert_eq!(level(Algorithm::Aes, &bits(100)), None);
         assert_eq!(level(Algorithm::Aes, &Parameters::default()), None);
         assert_eq!(level(Algorithm::Sha2, &bits(384)), Some(4));
         assert_eq!(level(Algorithm::Sha1, &bits(160)), None);
+        assert_eq!(level(Algorithm::MlKem, &bits(768)), Some(3));
+        assert_eq!(level(Algorithm::MlDsa, &bits(87)), Some(5));
+        assert_eq!(level(Algorithm::MlDsa, &Parameters::default()), None);
         assert_eq!(nist_quantum_security_level(None, &bits(256)), None);
     }
 }

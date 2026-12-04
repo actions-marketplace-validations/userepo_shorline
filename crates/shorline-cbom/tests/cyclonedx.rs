@@ -2,9 +2,13 @@
 
 #![allow(clippy::unwrap_used, reason = "test crate")]
 
+use std::collections::BTreeSet;
+
+use serde_json::{Value, json};
 use shorline_cbom::{BomOptions, WriteError, write_cyclonedx_json};
 use shorline_core::{
-    Algorithm, Confidence, Finding, FindingKind, LineNumber, Location, Parameters, RuleId,
+    Algorithm, Confidence, Digest, Finding, FindingKind, Function, LineNumber, Location, Mode,
+    Padding, Parameters, Policy, Primitive, RuleId,
 };
 
 fn finding(rule: &str, path: &str, line: u32, algorithm: Option<Algorithm>) -> Finding {
@@ -31,75 +35,420 @@ fn render(findings: &[Finding], options: &BomOptions) -> String {
         .replace(env!("CARGO_PKG_VERSION"), "[version]")
 }
 
+/// The components of the document written for `findings`.
+fn components(findings: &[Finding], options: &BomOptions) -> Vec<Value> {
+    let document: Value = serde_json::from_str(&render(findings, options)).unwrap();
+    document
+        .get("components")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The one component written for `findings`.
+fn component(findings: &[Finding]) -> Value {
+    let mut components = components(findings, &BomOptions::default());
+    assert_eq!(components.len(), 1, "{components:?}");
+    components.remove(0)
+}
+
+/// The values of every property called `name`, in document order.
+fn property(component: &Value, name: &str) -> Vec<String> {
+    let text = |property: &Value, field: &str| {
+        property
+            .get(field)
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_owned()
+    };
+    component
+        .get("properties")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .filter(|property| text(property, "name") == name)
+        .map(|property| text(property, "value"))
+        .collect()
+}
+
+fn sha256() -> Digest {
+    Digest::new(Algorithm::Sha2).with_bits(256)
+}
+
 #[test]
 fn an_empty_scan_is_a_valid_minimal_document() {
     insta::assert_snapshot!(render(&[], &BomOptions::default()));
 }
 
 #[test]
-fn findings_group_by_algorithm_variant() {
-    let rsa = Parameters::default().with_key_size(2048);
-    let p256 = Parameters::default().with_curve("secp256r1");
+fn findings_group_into_one_component_per_asset() {
+    let signing = [Function::Sign, Function::Verify];
+    let ciphering = [Function::Encrypt, Function::Decrypt];
+    let aes_256_gcm = || {
+        finding("java/jca/cipher", "src/Crypt.java", 8, Some(Algorithm::Aes))
+            .with_parameters(
+                Parameters::default()
+                    .with_key_size(256)
+                    .with_mode(Mode::Gcm),
+            )
+            .with_functions(ciphering)
+            .with_api("Cipher.getInstance")
+            .with_snippet("Cipher.getInstance(\"AES_256/GCM/NoPadding\")")
+    };
     let findings = [
         finding(
-            "java/jca/signature-get-instance",
+            "java/jca/signature",
             "src/Sign.java",
             12,
             Some(Algorithm::Ecdsa),
         )
-        .with_parameters(p256),
+        .with_parameters(Parameters::default().with_digest(sha256()))
+        .with_primitive(Primitive::Signature)
+        .with_functions(signing)
+        .with_api("Signature.getInstance")
+        .with_snippet("Signature.getInstance(\"SHA256withECDSA\")"),
         finding(
-            "java/jca/key-pair-generator-get-instance",
+            "java/jca/key-pair-generator",
             "src/Keys.java",
             30,
             Some(Algorithm::Rsa),
         )
-        .with_parameters(rsa.clone()),
+        .with_functions([Function::Keygen])
+        .with_api("KeyPairGenerator.getInstance")
+        .with_snippet("KeyPairGenerator.getInstance(\"RSA\")"),
+        // The same asset as the key pair above, seen through another rule.
         finding(
-            "java/jca/cipher-get-instance",
-            "src/Crypt.java",
-            8,
+            "java/jca/key-factory",
+            "src/Keys.java",
+            41,
             Some(Algorithm::Rsa),
         )
-        .with_parameters(rsa.clone()),
+        .with_api("KeyFactory.getInstance")
+        .with_snippet("KeyFactory.getInstance(\"RSA\")"),
+        // RSA again, put to another use: a component of its own.
+        finding(
+            "java/jca/signature",
+            "src/Sign.java",
+            20,
+            Some(Algorithm::Rsa),
+        )
+        .with_primitive(Primitive::Signature)
+        .with_functions(signing)
+        .with_api("Signature.getInstance")
+        .with_snippet("Signature.getInstance(\"NONEwithRSA\")"),
+        aes_256_gcm(),
         // Seen twice at the same place: one occurrence.
+        aes_256_gcm(),
         finding(
-            "java/jca/cipher-get-instance",
-            "src/Crypt.java",
-            8,
-            Some(Algorithm::Rsa),
-        )
-        .with_parameters(rsa),
-        finding(
-            "java/jca/message-digest-get-instance",
+            "java/jca/message-digest",
             "src/Hash.java",
             5,
             Some(Algorithm::Sha1),
-        ),
-        finding(
-            "java/jca/cipher-get-instance",
-            "src/Crypt.java",
-            21,
-            Some(Algorithm::Aes),
         )
-        .with_parameters(Parameters::default().with_key_size(256)),
-        finding("java/jca/cipher-get-instance", "src/Dynamic.java", 44, None)
-            .with_snippet("Cipher.getInstance(transformation)"),
+        .with_primitive(Primitive::Hash)
+        .with_functions([Function::Digest])
+        .with_api("MessageDigest.getInstance")
+        .with_snippet("MessageDigest.getInstance(\"SHA-1\")"),
+        Finding::new(
+            RuleId::new("java/jca/cipher"),
+            FindingKind::SourceCall,
+            Location::new("src/Dynamic.java").with_line(LineNumber::new(44).unwrap()),
+            Confidence::Medium,
+        )
+        .with_functions(ciphering)
+        .with_api("Cipher.getInstance")
+        .with_snippet("Cipher.getInstance(transformation)"),
         finding(
-            "java/jca/cipher-get-instance",
+            "java/jca/cipher",
             "src/Legacy.java",
             3,
-            Some(Algorithm::Other("Blowfish".to_owned())),
-        ),
+            Some(Algorithm::Other("Blowfish/CBC/PKCS5Padding".to_owned())),
+        )
+        .with_functions(ciphering)
+        .with_api("Cipher.getInstance")
+        .with_snippet("Cipher.getInstance(\"Blowfish/CBC/PKCS5Padding\")"),
     ];
     let options = BomOptions {
         component_name: "payments-service".to_owned(),
         component_version: Some("4.2.0".to_owned()),
         serial_number: Some("urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79".to_owned()),
         timestamp: Some("2026-12-03T10:00:00Z".to_owned()),
+        ..BomOptions::default()
     };
 
     insta::assert_snapshot!(render(&findings, &options));
+}
+
+#[test]
+fn a_quantum_vulnerable_asset_carries_its_verdict_and_the_transition_dates() {
+    let rsa = finding("java/jca/cipher", "A.java", 1, Some(Algorithm::Rsa));
+
+    let component = component(&[rsa]);
+
+    assert_eq!(
+        component["properties"],
+        json!([
+            { "name": "shorline:verdict", "value": "quantum-vulnerable" },
+            {
+                "name": "shorline:nist-transition",
+                "value": "deprecated after 2030, disallowed after 2035 (NIST IR 8547)"
+            },
+            { "name": "shorline:confidence", "value": "high" },
+            { "name": "shorline:rule", "value": "java/jca/cipher" },
+        ])
+    );
+}
+
+#[test]
+fn only_a_quantum_vulnerable_asset_carries_transition_dates() {
+    for (algorithm, verdict) in [
+        (Some(Algorithm::Aes), "fine"),
+        (Some(Algorithm::Md5), "weak-now"),
+        (None, "unknown"),
+    ] {
+        let component = component(&[finding("r", "A.java", 1, algorithm)]);
+        assert_eq!(property(&component, "shorline:verdict"), [verdict]);
+        assert_eq!(
+            property(&component, "shorline:nist-transition"),
+            Vec::<String>::new(),
+            "{verdict}"
+        );
+    }
+}
+
+#[test]
+fn the_verdict_follows_the_policy_in_the_options() {
+    let rsa = finding("r", "A.java", 1, Some(Algorithm::Rsa))
+        .with_parameters(Parameters::default().with_key_size(2048));
+    let strict = BomOptions {
+        policy: Policy {
+            min_modulus_bits: 3072,
+        },
+        ..BomOptions::default()
+    };
+
+    let by_default = components(std::slice::from_ref(&rsa), &BomOptions::default());
+    let strictly = components(&[rsa], &strict);
+
+    assert_eq!(
+        property(&by_default[0], "shorline:verdict"),
+        ["quantum-vulnerable"]
+    );
+    assert_eq!(property(&strictly[0], "shorline:verdict"), ["weak-now"]);
+}
+
+#[test]
+fn a_signature_over_a_broken_hash_is_weak_now() {
+    let sha1_with_rsa = finding("r", "A.java", 1, Some(Algorithm::Rsa))
+        .with_parameters(Parameters::default().with_digest(Digest::new(Algorithm::Sha1)))
+        .with_primitive(Primitive::Signature);
+
+    let component = component(&[sha1_with_rsa]);
+
+    assert_eq!(component["name"], "SHA1withRSA");
+    assert_eq!(property(&component, "shorline:verdict"), ["weak-now"]);
+}
+
+#[test]
+fn an_asset_records_its_lowest_confidence_and_each_rule_once() {
+    let mut unsure = finding("java/jca/mac", "B.java", 2, Some(Algorithm::Aes));
+    unsure.confidence = Confidence::Medium;
+    let findings = [
+        finding("java/jca/key-generator", "A.java", 1, Some(Algorithm::Aes)),
+        unsure,
+        finding("java/jca/cipher", "C.java", 3, Some(Algorithm::Aes)),
+        finding("java/jca/cipher", "D.java", 4, Some(Algorithm::Aes)),
+    ];
+
+    let component = component(&findings);
+
+    assert_eq!(property(&component, "shorline:confidence"), ["medium"]);
+    assert_eq!(
+        property(&component, "shorline:rule"),
+        ["java/jca/cipher", "java/jca/key-generator", "java/jca/mac"]
+    );
+    assert_eq!(
+        component["evidence"]["occurrences"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+}
+
+#[test]
+fn an_asset_lists_what_any_of_its_findings_can_do() {
+    let aes = |line, functions: &[Function]| {
+        finding("r", "A.java", line, Some(Algorithm::Aes)).with_functions(functions.to_vec())
+    };
+    let findings = [
+        aes(1, &[Function::Keygen]),
+        aes(2, &[Function::Encrypt, Function::Decrypt]),
+        aes(3, &[Function::Encrypt]),
+        aes(4, &[]),
+    ];
+
+    let component = component(&findings);
+
+    assert_eq!(
+        component["cryptoProperties"]["algorithmProperties"]["cryptoFunctions"],
+        json!(["keygen", "encrypt", "decrypt"])
+    );
+}
+
+#[test]
+fn an_asset_with_nothing_more_known_leaves_the_optional_fields_out() {
+    let component = component(&[finding("r", "A.java", 1, Some(Algorithm::Aes))]);
+
+    let properties = &component["cryptoProperties"]["algorithmProperties"];
+    assert_eq!(properties["cryptoFunctions"], Value::Null);
+    assert_eq!(properties["mode"], Value::Null);
+    assert_eq!(properties["padding"], Value::Null);
+    let occurrence = &component["evidence"]["occurrences"][0];
+    assert_eq!(occurrence["symbol"], Value::Null);
+    assert_eq!(occurrence["additionalContext"], Value::Null);
+}
+
+#[test]
+fn the_same_algorithm_put_to_two_uses_is_two_assets() {
+    let findings = [
+        finding(
+            "java/jca/key-pair-generator",
+            "A.java",
+            1,
+            Some(Algorithm::Rsa),
+        ),
+        finding("java/jca/signature", "A.java", 2, Some(Algorithm::Rsa))
+            .with_primitive(Primitive::Signature),
+    ];
+
+    let components = components(&findings, &BomOptions::default());
+
+    let summary: Vec<(&str, &str, &str)> = components
+        .iter()
+        .map(|component| {
+            (
+                component["bom-ref"].as_str().unwrap(),
+                component["name"].as_str().unwrap(),
+                component["cryptoProperties"]["algorithmProperties"]["primitive"]
+                    .as_str()
+                    .unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("crypto/algorithm/rsa", "RSA", "pke"),
+            ("crypto/algorithm/rsa-signature", "RSA", "signature"),
+        ]
+    );
+}
+
+#[test]
+fn a_reference_does_not_depend_on_what_else_was_found() {
+    let signing = finding("java/jca/signature", "A.java", 2, Some(Algorithm::Rsa))
+        .with_primitive(Primitive::Signature);
+    let unresolved_mac = finding("java/jca/mac", "A.java", 3, None).with_primitive(Primitive::Mac);
+    let sha256_with_rsa = finding("java/jca/signature", "A.java", 4, Some(Algorithm::Rsa))
+        .with_parameters(Parameters::default().with_digest(sha256()))
+        .with_primitive(Primitive::Signature);
+
+    // Each alone, with no other asset to tell it apart from.
+    let alone = |finding: Finding| {
+        component(&[finding])["bom-ref"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    assert_eq!(alone(signing), "crypto/algorithm/rsa-signature");
+    assert_eq!(alone(unresolved_mac), "crypto/algorithm/unknown-mac");
+    // A use the name already says takes no suffix.
+    assert_eq!(alone(sha256_with_rsa), "crypto/algorithm/sha256withrsa");
+}
+
+#[test]
+fn a_primitive_no_one_named_is_unknown() {
+    let ec = component(&[finding("r", "A.java", 1, Some(Algorithm::Ec))]);
+    let unresolved = component(&[finding("r", "A.java", 1, None)]);
+
+    for component in [ec, unresolved] {
+        assert_eq!(
+            component["cryptoProperties"]["algorithmProperties"]["primitive"],
+            "unknown"
+        );
+    }
+}
+
+#[test]
+fn mode_and_padding_take_the_values_cyclonedx_has_for_them() {
+    let cipher = |mode: Mode, padding: Padding| {
+        let parameters = Parameters::default().with_mode(mode).with_padding(padding);
+        let component = component(&[
+            finding("r", "A.java", 1, Some(Algorithm::Aes)).with_parameters(parameters)
+        ]);
+        let properties = &component["cryptoProperties"]["algorithmProperties"];
+        (
+            properties["mode"].as_str().unwrap().to_owned(),
+            properties["padding"].as_str().unwrap().to_owned(),
+        )
+    };
+    let pair = |mode: &str, padding: &str| (mode.to_owned(), padding.to_owned());
+
+    assert_eq!(cipher(Mode::Cbc, Padding::Pkcs5), pair("cbc", "pkcs5"));
+    assert_eq!(cipher(Mode::Ecb, Padding::Pkcs7), pair("ecb", "pkcs7"));
+    assert_eq!(cipher(Mode::Gcm, Padding::NoPadding), pair("gcm", "raw"));
+    assert_eq!(cipher(Mode::Ccm, Padding::Pkcs1), pair("ccm", "pkcs1v15"));
+    assert_eq!(cipher(Mode::Cfb, Padding::Oaep), pair("cfb", "oaep"));
+    assert_eq!(cipher(Mode::Ofb, Padding::Pss), pair("ofb", "other"));
+    assert_eq!(
+        cipher(Mode::Ctr, Padding::Other("ISO10126Padding".to_owned())),
+        pair("ctr", "other")
+    );
+    assert_eq!(
+        cipher(Mode::Other("CTS".to_owned()), Padding::NoPadding),
+        pair("other", "raw")
+    );
+}
+
+#[test]
+fn an_occurrence_names_the_api_and_carries_the_source_text() {
+    let signature = finding("r", "src/Sign.java", 12, Some(Algorithm::Ecdsa))
+        .with_api("Signature.getInstance")
+        .with_snippet("Signature.getInstance(\"SHA256withECDSA\")");
+
+    let component = component(&[signature]);
+
+    assert_eq!(
+        component["evidence"]["occurrences"],
+        json!([{
+            "location": "src/Sign.java",
+            "line": 12,
+            "symbol": "Signature.getInstance",
+            "additionalContext": "Signature.getInstance(\"SHA256withECDSA\")",
+        }])
+    );
+}
+
+#[test]
+fn every_primitive_and_function_is_written_under_its_own_name() {
+    for primitive in Primitive::ALL {
+        let component =
+            component(&[finding("r", "A.java", 1, Some(Algorithm::Aes)).with_primitive(primitive)]);
+        assert_eq!(
+            component["cryptoProperties"]["algorithmProperties"]["primitive"],
+            primitive.as_str()
+        );
+    }
+    let all: BTreeSet<Function> = Function::ALL.into_iter().collect();
+    let component =
+        component(&[finding("r", "A.java", 1, Some(Algorithm::Aes)).with_functions(all.clone())]);
+    let written: Vec<&str> = all.iter().map(|function| function.as_str()).collect();
+    assert_eq!(
+        component["cryptoProperties"]["algorithmProperties"]["cryptoFunctions"],
+        json!(written)
+    );
 }
 
 #[test]

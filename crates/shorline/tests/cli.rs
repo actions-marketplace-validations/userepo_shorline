@@ -41,6 +41,79 @@ fn scan_writes_a_cbom_to_standard_output() {
 }
 
 #[test]
+fn scan_reports_the_cryptography_in_java_files_and_reads_no_others() {
+    let root = fresh_tree("cli-findings");
+    let source = "package app;
+                  
+                  import java.security.Signature;
+                  
+                  class Signer {
+                      Signature signer() throws Exception {
+                          return Signature.getInstance(\"SHA256withRSA\");
+                      }
+                  }
+";
+    fs::create_dir_all(root.join("src/app")).unwrap();
+    fs::write(root.join("src/app/Signer.java"), source).unwrap();
+    // The same call in a file that is not Java is not a finding.
+    fs::write(root.join("src/app/Signer.java.txt"), source).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
+        .arg("scan")
+        .arg(&root)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    // `Main.java` and `Signer.java`.
+    assert!(stderr.contains("files scanned: 2, findings: 1"), "{stderr}");
+    let bom: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let components = bom["components"].as_array().unwrap();
+    assert_eq!(components.len(), 1, "{components:?}");
+    assert_eq!(components[0]["name"], "SHA256withRSA");
+    assert_eq!(
+        components[0]["evidence"]["occurrences"],
+        serde_json::json!([{
+            "location": "src/app/Signer.java",
+            "line": 7,
+            "symbol": "Signature.getInstance",
+            "additionalContext": "Signature.getInstance(\"SHA256withRSA\")",
+        }])
+    );
+    assert_eq!(
+        components[0]["properties"][0],
+        serde_json::json!({ "name": "shorline:verdict", "value": "quantum-vulnerable" })
+    );
+}
+
+#[test]
+fn a_java_file_that_does_not_parse_is_scanned_with_a_warning() {
+    let root = fresh_tree("cli-syntax-error");
+    let source = "import javax.crypto.Cipher;
+                  class Broken {
+                      void a() throws Exception { Cipher.getInstance(\"AES\"); }
+                      void b( { }
+                  }
+";
+    fs::write(root.join("Broken.java"), source).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
+        .arg("scan")
+        .arg(&root)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("warning: Broken.java has syntax errors; findings in it may be incomplete"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("files scanned: 2, findings: 1"), "{stderr}");
+}
+
+#[test]
 fn scan_writes_a_cbom_to_the_file_given() {
     let root = fresh_tree("cli-file");
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-file.cdx.json");

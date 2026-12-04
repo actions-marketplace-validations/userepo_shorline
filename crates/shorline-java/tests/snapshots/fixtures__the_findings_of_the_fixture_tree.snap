@@ -1,0 +1,135 @@
+---
+source: crates/shorline-java/tests/fixtures.rs
+expression: report
+---
+app/src/main/java/org/harborline/token/TokenService.java
+   17  java/jca/key-pair-generator  RSA  primitive=pke  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("RSA")
+   23  java/jca/signature  SHA256withRSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       Signature.getInstance: Signature.getInstance("SHA256withRSA")
+   30  java/jca/signature  SHA256withRSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       Signature.getInstance: Signature.getInstance("SHA256withRSA")
+   37  java/jca/mac  unknown  primitive=mac  functions=[tag]  verdict=unknown  confidence=medium
+       Mac.getInstance: Mac.getInstance(SEAL)
+   43  java/jca/message-digest  SHA-256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       MessageDigest.getInstance: MessageDigest.getInstance("SHA-256")
+   48  java/jca/cipher  RSA-OAEP  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       Cipher.getInstance: Cipher.getInstance( "RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+rules/java/jca/cipher/Match.java
+    9  java/jca/cipher  AES-GCM  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       Cipher.getInstance: Cipher.getInstance("AES/GCM/NoPadding")
+   13  java/jca/cipher  AES-CBC-PKCS5  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       Cipher.getInstance: Cipher.getInstance("AES/CBC/PKCS5Padding")
+   17  java/jca/cipher  3DES-CBC-PKCS5  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=weak-now  confidence=high
+       Cipher.getInstance: Cipher.getInstance("DESede/CBC/PKCS5Padding", "SunJCE")
+   21  java/jca/cipher  RSA-OAEP  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       Cipher.getInstance: Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+   25  java/jca/cipher  RSA-PKCS1  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       Cipher.getInstance: Cipher.getInstance("RSA/ECB/PKCS1Padding")
+   29  java/jca/cipher  ChaCha20-Poly1305  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       Cipher.getInstance: Cipher.getInstance("ChaCha20-Poly1305")
+   33  java/jca/cipher  AES  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       Cipher.getInstance: Cipher.getInstance("AES")
+   37  java/jca/cipher  AES-256-GCM  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       Cipher.getInstance: Cipher.getInstance("AES_256/GCM/NoPadding")
+   41  java/jca/cipher  BLOWFISH/CBC/PKCS5PADDING  primitive=unknown  functions=[encrypt,decrypt]  verdict=unknown  confidence=high
+       Cipher.getInstance: Cipher.getInstance("Blowfish/CBC/PKCS5Padding")
+   45  java/jca/cipher  unknown  primitive=unknown  functions=[encrypt,decrypt]  verdict=unknown  confidence=medium
+       Cipher.getInstance: Cipher.getInstance(transformation)
+rules/java/jca/cipher/NoMatch.java
+rules/java/jca/key-agreement/Match.java
+    8  java/jca/key-agreement  ECDH-X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       KeyAgreement.getInstance: KeyAgreement.getInstance("X25519")
+   12  java/jca/key-agreement  ECDH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       KeyAgreement.getInstance: KeyAgreement.getInstance("ECDH")
+   16  java/jca/key-agreement  DH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       KeyAgreement.getInstance: KeyAgreement.getInstance("DH")
+   20  java/jca/key-agreement  ECDH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       KeyAgreement.getInstance: KeyAgreement.getInstance("XDH")
+rules/java/jca/key-agreement/NoMatch.java
+rules/java/jca/key-factory/Match.java
+   10  java/jca/key-factory  RSA  primitive=pke  functions=[]  verdict=quantum-vulnerable  confidence=high
+       KeyFactory.getInstance: java.security.KeyFactory.getInstance("RSA")
+   15  java/jca/key-factory  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       KeyFactory.getInstance: java.security.KeyFactory .getInstance("EC")
+   21  java/jca/key-factory  EdDSA  primitive=signature  functions=[]  verdict=quantum-vulnerable  confidence=high
+       KeyFactory.getInstance: java.security.KeyFactory.getInstance("EdDSA")
+rules/java/jca/key-factory/NoMatch.java
+rules/java/jca/key-generator/Match.java
+   10  java/jca/key-generator  AES  primitive=block-cipher  functions=[keygen]  verdict=fine  confidence=high
+       KeyGenerator.getInstance: KeyGenerator.getInstance("AES")
+   16  java/jca/key-generator  HMAC-SHA256  primitive=mac  functions=[keygen]  verdict=fine  confidence=high
+       KeyGenerator.getInstance: KeyGenerator.getInstance("HmacSHA256")
+   20  java/jca/key-generator  3DES  primitive=block-cipher  functions=[keygen]  verdict=weak-now  confidence=high
+       KeyGenerator.getInstance: KeyGenerator.getInstance("DESede")
+   24  java/jca/key-generator  ChaCha20  primitive=stream-cipher  functions=[keygen]  verdict=fine  confidence=high
+       KeyGenerator.getInstance: KeyGenerator.getInstance("ChaCha20")
+rules/java/jca/key-generator/NoMatch.java
+rules/java/jca/key-pair-generator/Match.java
+   10  java/jca/key-pair-generator  RSA  primitive=pke  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("RSA")
+   16  java/jca/key-pair-generator  EC  primitive=unknown  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("EC")
+   20  java/jca/key-pair-generator  EdDSA-Ed25519  primitive=signature  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("Ed25519")
+   24  java/jca/key-pair-generator  ECDH-X25519  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("X25519")
+   28  java/jca/key-pair-generator  DH  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("DiffieHellman")
+   32  java/jca/key-pair-generator  DSA  primitive=signature  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("DSA")
+   36  java/jca/key-pair-generator  ML-KEM-768  primitive=kem  functions=[keygen]  verdict=fine  confidence=high
+       KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("ML-KEM-768")
+rules/java/jca/key-pair-generator/NoMatch.java
+rules/java/jca/mac/Match.java
+    9  java/jca/mac  HMAC-SHA256  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       Mac.getInstance: Mac.getInstance("HmacSHA256")
+   13  java/jca/mac  HMAC-SHA512  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       Mac.getInstance: Mac.getInstance("HmacSHA512")
+   17  java/jca/mac  HMAC-SHA1  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       Mac.getInstance: Mac.getInstance("HmacSHA1")
+   21  java/jca/mac  AESCMAC  primitive=mac  functions=[tag]  verdict=unknown  confidence=high
+       Mac.getInstance: Mac.getInstance("AESCMAC")
+rules/java/jca/mac/NoMatch.java
+rules/java/jca/message-digest/Match.java
+    9  java/jca/message-digest  SHA-256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       MessageDigest.getInstance: MessageDigest.getInstance("SHA-256")
+   13  java/jca/message-digest  SHA-512  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       MessageDigest.getInstance: MessageDigest.getInstance("SHA-512")
+   17  java/jca/message-digest  SHA3-256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       MessageDigest.getInstance: MessageDigest.getInstance("SHA3-256")
+   21  java/jca/message-digest  SHA-2  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       MessageDigest.getInstance: MessageDigest.getInstance("SHA-512/256")
+   25  java/jca/message-digest  SHA-1  primitive=hash  functions=[digest]  verdict=weak-now  confidence=high
+       MessageDigest.getInstance: MessageDigest.getInstance("SHA-1")
+   29  java/jca/message-digest  MD5  primitive=hash  functions=[digest]  verdict=weak-now  confidence=high
+       MessageDigest.getInstance: MessageDigest.getInstance("MD5")
+   33  java/jca/message-digest  SHA-256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       MessageDigest.getInstance: MessageDigest.getInstance("sha-256")
+   37  java/jca/message-digest  RIPEMD160  primitive=hash  functions=[digest]  verdict=unknown  confidence=high
+       MessageDigest.getInstance: MessageDigest.getInstance("RIPEMD160")
+rules/java/jca/message-digest/NoMatch.java
+rules/java/jca/signature/Match.java
+    9  java/jca/signature  SHA256withECDSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       Signature.getInstance: Signature.getInstance("SHA256withECDSA")
+   13  java/jca/signature  SHA256withRSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       Signature.getInstance: Signature.getInstance("SHA256withRSA")
+   17  java/jca/signature  RSA-PSS  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       Signature.getInstance: Signature.getInstance("RSASSA-PSS")
+   21  java/jca/signature  SHA512withRSA-PSS  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       Signature.getInstance: Signature.getInstance("SHA512withRSAandMGF1")
+   25  java/jca/signature  EdDSA-Ed25519  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       Signature.getInstance: Signature.getInstance("Ed25519")
+   29  java/jca/signature  SHA384withECDSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       Signature.getInstance: Signature.getInstance("SHA384withECDSAinP1363Format")
+   33  java/jca/signature  SHA1withRSA  primitive=signature  functions=[sign,verify]  verdict=weak-now  confidence=high
+       Signature.getInstance: Signature.getInstance("SHA1withRSA")
+   37  java/jca/signature  MD5withRSA  primitive=signature  functions=[sign,verify]  verdict=weak-now  confidence=high
+       Signature.getInstance: Signature.getInstance("MD5withRSA")
+   41  java/jca/signature  SHA1withDSA  primitive=signature  functions=[sign,verify]  verdict=weak-now  confidence=high
+       Signature.getInstance: Signature.getInstance("SHA1withDSA")
+   45  java/jca/signature  ML-DSA-65  primitive=signature  functions=[sign,verify]  verdict=fine  confidence=high
+       Signature.getInstance: Signature.getInstance("ML-DSA-65")
+   49  java/jca/signature  SHA256WITHSM2  primitive=signature  functions=[sign,verify]  verdict=unknown  confidence=high
+       Signature.getInstance: Signature.getInstance("SHA256withSM2")
+rules/java/jca/signature/NoMatch.java

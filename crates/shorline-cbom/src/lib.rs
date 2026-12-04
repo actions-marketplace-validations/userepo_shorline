@@ -1,9 +1,10 @@
 //! Writers that turn Shorline findings into reports.
 //!
 //! [`write_cyclonedx_json`] writes a CycloneDX 1.6 CBOM: one
-//! `cryptographic-asset` component per distinct algorithm variant, with
-//! every place it was seen listed as evidence, and a root component that
-//! depends on each of them.
+//! `cryptographic-asset` component per distinct algorithm variant and use,
+//! with every place it was seen listed as evidence, and a root component
+//! that depends on each of them. Each asset carries Shorline's verdict as
+//! `shorline:` properties.
 //!
 //! The writer validates the document against the specification before it
 //! writes a byte, and sorts everything it emits, so the same findings
