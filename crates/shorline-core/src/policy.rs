@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::algorithm::{Algorithm, Parameters};
+use crate::algorithm::{Algorithm, KeyDerivation, Parameters};
 
 /// Whether a use of cryptography needs attention, and how soon.
 ///
@@ -67,20 +67,23 @@ impl Policy {
     /// Classifies a use of `algorithm` configured with `parameters`.
     ///
     /// A scheme built on MD5 or SHA-1, such as an RSA signature over a
-    /// SHA-1 digest, is [`Verdict::WeakNow`] whatever the algorithm. An
-    /// HMAC is not: it stays sound over a hash that has collisions.
+    /// SHA-1 digest or a key derived from a password with PBKDF1, is
+    /// [`Verdict::WeakNow`] whatever the algorithm. A scheme that uses the
+    /// hash through HMAC, an HMAC itself or PBKDF2, is not: HMAC stays
+    /// sound over a hash that has collisions.
     #[must_use]
     pub fn verdict(&self, algorithm: Option<&Algorithm>, parameters: &Parameters) -> Verdict {
         let Some(algorithm) = algorithm else {
             return Verdict::Unknown;
         };
-        // A signature is only as strong as the hash it signs. An HMAC is the
-        // exception: it does not rely on its hash resisting collisions.
+        // MD5 and SHA-1 are weak now, and so is anything that hashes with them directly.
         let on_broken_hash = parameters
             .digest
             .as_ref()
             .is_some_and(|digest| matches!(digest.algorithm, Algorithm::Md5 | Algorithm::Sha1));
-        if on_broken_hash && *algorithm != Algorithm::Hmac {
+        let through_hmac =
+            *algorithm == Algorithm::Hmac || parameters.derivation == Some(KeyDerivation::Pbkdf2);
+        if on_broken_hash && !through_hmac {
             return Verdict::WeakNow;
         }
         match algorithm {
@@ -88,6 +91,7 @@ impl Policy {
             | Algorithm::Sha1
             | Algorithm::Des
             | Algorithm::TripleDes
+            | Algorithm::Rc2
             | Algorithm::Rc4 => Verdict::WeakNow,
             Algorithm::Rsa | Algorithm::Dsa | Algorithm::Dh => match parameters.key_size {
                 Some(bits) if bits < self.min_modulus_bits => Verdict::WeakNow,
@@ -101,6 +105,7 @@ impl Policy {
             | Algorithm::Aes
             | Algorithm::ChaCha20
             | Algorithm::Hmac
+            | Algorithm::Poly1305
             | Algorithm::MlKem
             | Algorithm::MlDsa
             | Algorithm::SlhDsa => Verdict::Fine,
@@ -112,7 +117,7 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::algorithm::Digest;
+    use crate::algorithm::{Digest, Mode};
 
     #[test]
     fn classical_public_key_algorithms_are_quantum_vulnerable_at_any_size() {
@@ -172,6 +177,64 @@ mod tests {
         let policy = Policy::default();
         let sha1 = Parameters::default().with_digest(Digest::new(Algorithm::Sha1));
         assert_eq!(policy.verdict(Some(&Algorithm::Hmac), &sha1), Verdict::Fine);
+    }
+
+    #[test]
+    fn rc2_is_weak_now_and_poly1305_fine() {
+        let policy = Policy::default();
+        let plain = Parameters::default();
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Rc2), &plain),
+            Verdict::WeakNow
+        );
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Poly1305), &plain),
+            Verdict::Fine
+        );
+    }
+
+    #[test]
+    fn a_cipher_mac_takes_the_ciphers_verdict() {
+        let policy = Policy::default();
+        let cmac = Parameters::default().with_mode(Mode::Cmac);
+        assert_eq!(policy.verdict(Some(&Algorithm::Aes), &cmac), Verdict::Fine);
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::TripleDes), &cmac),
+            Verdict::WeakNow
+        );
+    }
+
+    #[test]
+    fn a_password_based_key_is_weak_when_its_digest_is_used_directly() {
+        let policy = Policy::default();
+        let pbe = |hash: Algorithm, derivation| {
+            Parameters::default()
+                .with_digest(Digest::new(hash))
+                .with_derivation(derivation)
+        };
+        // A broken hash used directly.
+        for derivation in [
+            KeyDerivation::Pbkdf1,
+            KeyDerivation::Pkcs12,
+            KeyDerivation::Other,
+        ] {
+            assert_eq!(
+                policy.verdict(Some(&Algorithm::Aes), &pbe(Algorithm::Sha1, derivation)),
+                Verdict::WeakNow,
+                "{derivation}"
+            );
+        }
+        // SHA-1 through HMAC is not.
+        let pbkdf2_sha1 = pbe(Algorithm::Sha1, KeyDerivation::Pbkdf2);
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Aes), &pbkdf2_sha1),
+            Verdict::Fine
+        );
+        // The cipher can still be weak.
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Des), &pbkdf2_sha1),
+            Verdict::WeakNow
+        );
     }
 
     #[test]

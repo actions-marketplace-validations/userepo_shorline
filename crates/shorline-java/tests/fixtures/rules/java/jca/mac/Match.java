@@ -17,7 +17,23 @@ final class WebhookSeal {
         return Mac.getInstance("HmacSHA1");
     }
 
+    Mac blockCipherTag() throws GeneralSecurityException {
+        return Mac.getInstance("AESCMAC", "BC");
+    }
+
+    Mac oldBlockCipherTag() throws GeneralSecurityException {
+        return Mac.getInstance("DESEDECMAC", "BC");
+    }
+
+    Mac galoisTag() throws GeneralSecurityException {
+        return Mac.getInstance("AES-GMAC", "BC");
+    }
+
+    Mac oneTimeTag() throws GeneralSecurityException {
+        return Mac.getInstance("POLY1305-AES", "BC");
+    }
+
     Mac unfamiliar() throws GeneralSecurityException {
-        return Mac.getInstance("AESCMAC");
+        return Mac.getInstance("SipHash-2-4", "BC");
     }
 }

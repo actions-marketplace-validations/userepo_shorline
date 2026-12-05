@@ -298,9 +298,10 @@ fn collect_assets(
 ///
 /// Two assets can still come to one reference: an analyzer may report a
 /// family, mode or padding this model has a value for as free-form text
-/// instead, and names that differ only in punctuation or case shorten to
-/// the same text. A duplicate bom-ref would make the document invalid, so
-/// later ones take a numeric suffix.
+/// instead, a password-based name implies its key derivation without
+/// stating it, and names that differ only in punctuation or case shorten
+/// to the same text. A duplicate bom-ref would make the document invalid,
+/// so later ones take a numeric suffix.
 fn unique_ref(name: &str, used: &mut BTreeSet<String>) -> String {
     let base = format!("crypto/algorithm/{}", slug(name));
     let mut candidate = base.clone();
@@ -431,7 +432,8 @@ fn mode(mode: &Mode) -> CryptoMode {
         Mode::Cfb => CryptoMode::Cfb,
         Mode::Ofb => CryptoMode::Ofb,
         Mode::Ctr => CryptoMode::Ctr,
-        // A free-form name, or a mode added after this writer.
+        // EAX, OCB, GCM-SIV, CMAC and GMAC, which CycloneDX has no value
+        // for, a free-form name, or a mode added after this writer.
         _ => CryptoMode::Other,
     }
 }
@@ -455,11 +457,15 @@ fn padding(padding: &Padding) -> CryptoPadding {
 /// categories NIST defines against AES and SHA-2 at their standard sizes,
 /// and assigns to each ML-KEM and ML-DSA parameter set.
 /// `None` means this writer makes no claim: the size is unknown or
-/// non-standard, or the family has no category this model can derive.
+/// non-standard, the family has no category this model can derive, or the
+/// key comes from a password, which can be weaker than any key size.
 fn nist_quantum_security_level(
     algorithm: Option<&Algorithm>,
     parameters: &Parameters,
 ) -> Option<u32> {
+    if parameters.derivation.is_some() {
+        return None;
+    }
     match algorithm? {
         Algorithm::Rsa
         | Algorithm::Dsa
@@ -511,6 +517,8 @@ fn slug(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use shorline_core::{Digest, KeyDerivation};
+
     use super::*;
 
     #[test]
@@ -548,5 +556,17 @@ mod tests {
         assert_eq!(level(Algorithm::MlDsa, &bits(87)), Some(5));
         assert_eq!(level(Algorithm::MlDsa, &Parameters::default()), None);
         assert_eq!(nist_quantum_security_level(None, &bits(256)), None);
+    }
+
+    #[test]
+    fn a_key_from_a_password_gets_no_quantum_security_level() {
+        let pbe = Parameters::default()
+            .with_key_size(256)
+            .with_digest(Digest::new(Algorithm::Sha2).with_bits(256))
+            .with_derivation(KeyDerivation::Pbkdf2);
+        assert_eq!(
+            nist_quantum_security_level(Some(&Algorithm::Aes), &pbe),
+            None
+        );
     }
 }

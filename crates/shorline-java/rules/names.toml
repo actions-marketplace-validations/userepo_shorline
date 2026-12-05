@@ -10,7 +10,13 @@
 #   padding    the padding the name fixes
 #   primitive  what the name does, when the family alone does not say
 #
-# `Hmac` followed by a hash name needs no entry: the hash is looked up here.
+# These names need no entry of their own: their parts are looked up here.
+#
+#   Hmac<hash>                 HmacSHA256
+#   <cipher>CMAC, <cipher>GMAC AESCMAC, DESEDECMAC, AES-GMAC
+#   POLY1305-<cipher>          POLY1305-AES
+#   PBEWith<hash>And<cipher>   PBEWithMD5AndDES, PBEWithHmacSHA256AndAES_256
+#
 # A name with no entry is reported as written, in upper case, with a verdict
 # of unknown.
 
@@ -246,6 +252,10 @@ names = ["DES"]
 family = "DES"
 
 [[algorithm]]
+names = ["RC2"]
+family = "RC2"
+
+[[algorithm]]
 names = ["RC4", "ARCFOUR"]
 family = "RC4"
 
@@ -257,3 +267,9 @@ family = "ChaCha20"
 names = ["ChaCha20-Poly1305"]
 family = "ChaCha20"
 mode = "Poly1305"
+
+# MACs.
+
+[[algorithm]]
+names = ["Poly1305"]
+family = "Poly1305"

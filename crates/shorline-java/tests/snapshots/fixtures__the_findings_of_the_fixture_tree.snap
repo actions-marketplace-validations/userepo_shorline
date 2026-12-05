@@ -24,17 +24,33 @@ rules/java/jca/cipher/Match.java
        Cipher.getInstance: Cipher.getInstance("DESede/CBC/PKCS5Padding", "SunJCE")
    21  java/jca/cipher  RSA-OAEP  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        Cipher.getInstance: Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
-   25  java/jca/cipher  RSA-PKCS1  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+   25  java/jca/cipher  RSA-OAEP  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       Cipher.getInstance: Cipher.getInstance("RSA/ECB/OAEPWithSHA-512/256AndMGF1Padding")
+   29  java/jca/cipher  RSA-PKCS1  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        Cipher.getInstance: Cipher.getInstance("RSA/ECB/PKCS1Padding")
-   29  java/jca/cipher  ChaCha20-Poly1305  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+   33  java/jca/cipher  ChaCha20-Poly1305  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        Cipher.getInstance: Cipher.getInstance("ChaCha20-Poly1305")
-   33  java/jca/cipher  AES  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+   37  java/jca/cipher  AES  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        Cipher.getInstance: Cipher.getInstance("AES")
-   37  java/jca/cipher  AES-256-GCM  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+   41  java/jca/cipher  AES-256-GCM  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        Cipher.getInstance: Cipher.getInstance("AES_256/GCM/NoPadding")
-   41  java/jca/cipher  BLOWFISH/CBC/PKCS5PADDING  primitive=unknown  functions=[encrypt,decrypt]  verdict=unknown  confidence=high
+   45  java/jca/cipher  PBEWithHmacSHA256AndAES_256  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       Cipher.getInstance: Cipher.getInstance("PBEWithHmacSHA256AndAES_256")
+   49  java/jca/cipher  PBEWithMD5AndDES  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=weak-now  confidence=high
+       Cipher.getInstance: Cipher.getInstance("PBEWithMD5AndDES")
+   53  java/jca/cipher  PBEWithSHA1AndRC2_40  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=weak-now  confidence=high
+       Cipher.getInstance: Cipher.getInstance("PBEWithSHA1AndRC2_40")
+   57  java/jca/cipher  AES-EAX  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       Cipher.getInstance: Cipher.getInstance("AES/EAX/NoPadding", "BC")
+   61  java/jca/cipher  AES-GCM-SIV  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       Cipher.getInstance: Cipher.getInstance("AES/GCM-SIV/NoPadding", "BC")
+   65  java/jca/cipher  AES-CTR  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       Cipher.getInstance: Cipher.getInstance("AES/SIC/NoPadding", "BC")
+   69  java/jca/cipher  BLOWFISH/CBC/PKCS5PADDING  primitive=unknown  functions=[encrypt,decrypt]  verdict=unknown  confidence=high
        Cipher.getInstance: Cipher.getInstance("Blowfish/CBC/PKCS5Padding")
-   45  java/jca/cipher  unknown  primitive=unknown  functions=[encrypt,decrypt]  verdict=unknown  confidence=medium
+   73  java/jca/cipher  PBEWITHSHA256AND256BITAES-CBC-BC  primitive=unknown  functions=[encrypt,decrypt]  verdict=unknown  confidence=high
+       Cipher.getInstance: Cipher.getInstance("PBEWithSHA256And256BitAES-CBC-BC", "BC")
+   77  java/jca/cipher  unknown  primitive=unknown  functions=[encrypt,decrypt]  verdict=unknown  confidence=medium
        Cipher.getInstance: Cipher.getInstance(transformation)
 rules/java/jca/cipher/NoMatch.java
 rules/java/jca/key-agreement/Match.java
@@ -88,8 +104,16 @@ rules/java/jca/mac/Match.java
        Mac.getInstance: Mac.getInstance("HmacSHA512")
    17  java/jca/mac  HMAC-SHA1  primitive=mac  functions=[tag]  verdict=fine  confidence=high
        Mac.getInstance: Mac.getInstance("HmacSHA1")
-   21  java/jca/mac  AESCMAC  primitive=mac  functions=[tag]  verdict=unknown  confidence=high
-       Mac.getInstance: Mac.getInstance("AESCMAC")
+   21  java/jca/mac  AES-CMAC  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       Mac.getInstance: Mac.getInstance("AESCMAC", "BC")
+   25  java/jca/mac  3DES-CMAC  primitive=mac  functions=[tag]  verdict=weak-now  confidence=high
+       Mac.getInstance: Mac.getInstance("DESEDECMAC", "BC")
+   29  java/jca/mac  AES-GMAC  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       Mac.getInstance: Mac.getInstance("AES-GMAC", "BC")
+   33  java/jca/mac  Poly1305  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       Mac.getInstance: Mac.getInstance("POLY1305-AES", "BC")
+   37  java/jca/mac  SIPHASH-2-4  primitive=mac  functions=[tag]  verdict=unknown  confidence=high
+       Mac.getInstance: Mac.getInstance("SipHash-2-4", "BC")
 rules/java/jca/mac/NoMatch.java
 rules/java/jca/message-digest/Match.java
     9  java/jca/message-digest  SHA-256  primitive=hash  functions=[digest]  verdict=fine  confidence=high

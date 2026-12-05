@@ -52,12 +52,16 @@ pub enum Algorithm {
     TripleDes,
     /// The Data Encryption Standard.
     Des,
+    /// The RC2 block cipher.
+    Rc2,
     /// The RC4 stream cipher.
     Rc4,
     /// The ChaCha20 stream cipher.
     ChaCha20,
     /// A keyed-hash message authentication code.
     Hmac,
+    /// The Poly1305 one-time authenticator, alone or keyed through a block cipher.
+    Poly1305,
     /// The Module-Lattice-Based Key-Encapsulation Mechanism (FIPS 203).
     MlKem,
     /// The Module-Lattice-Based Digital Signature Algorithm (FIPS 204).
@@ -70,7 +74,7 @@ pub enum Algorithm {
 
 impl Algorithm {
     /// Every family this model knows, which is every variant but [`Algorithm::Other`].
-    fn families() -> [Self; 20] {
+    fn families() -> [Self; 22] {
         [
             Self::Rsa,
             Self::Dsa,
@@ -86,9 +90,11 @@ impl Algorithm {
             Self::Aes,
             Self::TripleDes,
             Self::Des,
+            Self::Rc2,
             Self::Rc4,
             Self::ChaCha20,
             Self::Hmac,
+            Self::Poly1305,
             Self::MlKem,
             Self::MlDsa,
             Self::SlhDsa,
@@ -104,10 +110,17 @@ impl Algorithm {
     /// - A signature scheme with a digest is named digest first, as Java
     ///   does: `SHA256withECDSA`. An HMAC is named `HMAC-SHA256`.
     /// - A padding of none is a part like any other: `RSA-NoPadding`.
+    /// - A cipher keyed from a password takes Java's name for the scheme,
+    ///   key size included: `PBEWithHmacSHA256AndAES_256`.
     ///
-    /// Parameters that differ give names that differ, but for free-form
-    /// text: a curve, or a mode or padding this model has no value for, is
-    /// shown as it is spelled, and can spell what another value also shows.
+    /// Parameters that differ give names that differ, with two exceptions:
+    ///
+    /// - Free-form text, a curve or a mode or padding this model has no
+    ///   value for, is shown as it is spelled, and can spell what another
+    ///   value also shows.
+    /// - A password-based name leaves the derivation out, as Java's names
+    ///   do. Each Java name implies one derivation, so the same digest and
+    ///   cipher under another derivation get the same name.
     #[must_use]
     pub fn variant_name(&self, parameters: &Parameters) -> String {
         let family = match (self, parameters.key_size) {
@@ -115,10 +128,11 @@ impl Algorithm {
             (Self::Sha3, Some(_)) => "SHA3".to_owned(),
             _ => self.to_string(),
         };
-        let mut name = match (&parameters.digest, self) {
-            (Some(digest), Self::Hmac) => format!("{family}-{}", digest.compact_name()),
-            (Some(digest), _) => format!("{}with{family}", digest.compact_name()),
-            (None, _) => family,
+        let mut name = match (parameters.derivation, &parameters.digest, self) {
+            (Some(derivation), _, _) => self.password_based_name(derivation, parameters),
+            (None, Some(digest), Self::Hmac) => format!("{family}-{}", digest.compact_name()),
+            (None, Some(digest), _) => format!("{}with{family}", digest.compact_name()),
+            (None, None, _) => family,
         };
         let mut push = |part: &str| {
             name.push('-');
@@ -127,7 +141,10 @@ impl Algorithm {
         if let Some(curve) = &parameters.curve {
             push(curve);
         }
-        if let Some(bits) = parameters.key_size {
+        // A password-based name holds the key size already.
+        if let Some(bits) = parameters.key_size
+            && parameters.derivation.is_none()
+        {
             push(&bits.to_string());
         }
         if let Some(mode) = &parameters.mode {
@@ -139,39 +156,68 @@ impl Algorithm {
         name
     }
 
+    /// Java's name for this cipher keyed from a password: `PBEWith<digest>And<cipher>`.
+    ///
+    /// The digest is written as Java writes it, `Hmac` first when PBKDF2
+    /// uses it through HMAC. 3DES is `DESede`, as the PKCS #12 names have
+    /// it, but `TripleDES` in the JDK's own scheme, the one name that uses
+    /// that spelling. A key size follows the cipher: `AES_256`, `RC2_40`.
+    fn password_based_name(&self, derivation: KeyDerivation, parameters: &Parameters) -> String {
+        let mut cipher = match (self, derivation) {
+            (Self::TripleDes, KeyDerivation::Other) => "TripleDES".to_owned(),
+            (Self::TripleDes, _) => "DESede".to_owned(),
+            _ => self.to_string(),
+        };
+        if let Some(bits) = parameters.key_size {
+            cipher = format!("{cipher}_{bits}");
+        }
+        match &parameters.digest {
+            Some(digest) if derivation == KeyDerivation::Pbkdf2 => {
+                format!("PBEWithHmac{}And{cipher}", digest.compact_name())
+            }
+            Some(digest) => format!("PBEWith{}And{cipher}", digest.compact_name()),
+            None => format!("PBEWith{cipher}"),
+        }
+    }
+
     /// What the family does at `parameters` when a call site does not say;
     /// `None` when the family can do several things.
     ///
     /// - RSA encrypts, unless the parameters name a digest or PSS padding,
     ///   which only a signature has. A call that signs with RSA and names
     ///   neither says so through [`Finding::primitive`](crate::Finding::primitive).
-    /// - A block cipher in an authenticated mode, GCM or CCM, is
+    /// - A block cipher in an authenticated mode, such as GCM, is
     ///   authenticated encryption. So is ChaCha20 with Poly1305.
+    /// - A block cipher in CMAC or GMAC is a MAC.
     #[must_use]
     pub fn default_primitive(&self, parameters: &Parameters) -> Option<Primitive> {
+        let mode = parameters.mode.as_ref();
         match self {
             Self::Rsa
                 if parameters.digest.is_some() || parameters.padding == Some(Padding::Pss) =>
             {
                 Some(Primitive::Signature)
             }
-            Self::Aes | Self::TripleDes | Self::Des
-                if matches!(parameters.mode, Some(Mode::Gcm | Mode::Ccm)) =>
+            Self::Aes | Self::TripleDes | Self::Des | Self::Rc2
+                if mode.is_some_and(is_authenticated) =>
             {
                 Some(Primitive::Ae)
             }
-            Self::ChaCha20 if parameters.mode.as_ref().is_some_and(is_poly1305) => {
-                Some(Primitive::Ae)
+            Self::Aes | Self::TripleDes | Self::Des | Self::Rc2
+                if matches!(mode, Some(Mode::Cmac | Mode::Gmac)) =>
+            {
+                Some(Primitive::Mac)
             }
+            Self::ChaCha20 if mode.is_some_and(is_poly1305) => Some(Primitive::Ae),
             Self::Rsa => Some(Primitive::Pke),
             Self::Dsa | Self::Ecdsa | Self::EdDsa | Self::MlDsa | Self::SlhDsa => {
                 Some(Primitive::Signature)
             }
             Self::Dh | Self::Ecdh => Some(Primitive::KeyAgree),
             Self::Md5 | Self::Sha1 | Self::Sha2 | Self::Sha3 => Some(Primitive::Hash),
-            Self::Aes | Self::TripleDes | Self::Des => Some(Primitive::BlockCipher),
+            Self::Aes | Self::TripleDes | Self::Des | Self::Rc2 => Some(Primitive::BlockCipher),
             Self::Rc4 | Self::ChaCha20 => Some(Primitive::StreamCipher),
-            Self::Hmac => Some(Primitive::Mac),
+            Self::Hmac | Self::Poly1305 => Some(Primitive::Mac),
             Self::MlKem => Some(Primitive::Kem),
             Self::Ec | Self::Other(_) => None,
         }
@@ -195,9 +241,11 @@ impl fmt::Display for Algorithm {
             Self::Aes => "AES",
             Self::TripleDes => "3DES",
             Self::Des => "DES",
+            Self::Rc2 => "RC2",
             Self::Rc4 => "RC4",
             Self::ChaCha20 => "ChaCha20",
             Self::Hmac => "HMAC",
+            Self::Poly1305 => "Poly1305",
             Self::MlKem => "ML-KEM",
             Self::MlDsa => "ML-DSA",
             Self::SlhDsa => "SLH-DSA",
@@ -225,6 +273,14 @@ impl FromStr for Algorithm {
 /// Whether `mode` is Poly1305, which this model knows only by name.
 fn is_poly1305(mode: &Mode) -> bool {
     matches!(mode, Mode::Other(name) if name.eq_ignore_ascii_case("Poly1305"))
+}
+
+/// Whether a block cipher in `mode` authenticates what it encrypts.
+fn is_authenticated(mode: &Mode) -> bool {
+    matches!(
+        mode,
+        Mode::Gcm | Mode::Ccm | Mode::Eax | Mode::Ocb | Mode::GcmSiv
+    )
 }
 
 /// A hash function at a digest length, such as SHA-256, used inside another scheme.
@@ -294,6 +350,16 @@ pub enum Mode {
     Ofb,
     /// Counter mode.
     Ctr,
+    /// Counter mode with an OMAC tag, an authenticated mode.
+    Eax,
+    /// Offset codebook, an authenticated mode.
+    Ocb,
+    /// GCM that resists nonce reuse (RFC 8452), an authenticated mode.
+    GcmSiv,
+    /// Cipher-based MAC: the cipher computes a tag and encrypts nothing.
+    Cmac,
+    /// Galois MAC: GCM's tag over data it does not encrypt.
+    Gmac,
     /// A mode this model has no name for, by the name the source gave it.
     Other(String),
 }
@@ -308,7 +374,37 @@ impl fmt::Display for Mode {
             Self::Cfb => "CFB",
             Self::Ofb => "OFB",
             Self::Ctr => "CTR",
+            Self::Eax => "EAX",
+            Self::Ocb => "OCB",
+            Self::GcmSiv => "GCM-SIV",
+            Self::Cmac => "CMAC",
+            Self::Gmac => "GMAC",
             Self::Other(name) => name,
+        })
+    }
+}
+
+/// How a cipher's key is derived from a password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum KeyDerivation {
+    /// PBKDF1 from PKCS #5 v1.5, a plain hash applied over and over.
+    Pbkdf1,
+    /// The key derivation of PKCS #12, also over a plain hash.
+    Pkcs12,
+    /// PBKDF2 from PKCS #5 v2, which uses its hash through HMAC.
+    Pbkdf2,
+    /// A provider's own scheme, such as the JDK's for `PBEWithMD5AndTripleDES`.
+    Other,
+}
+
+impl fmt::Display for KeyDerivation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Pbkdf1 => "PBKDF1",
+            Self::Pkcs12 => "PKCS12",
+            Self::Pbkdf2 => "PBKDF2",
+            Self::Other => "other",
         })
     }
 }
@@ -361,8 +457,10 @@ pub struct Parameters {
     pub mode: Option<Mode>,
     /// The padding scheme.
     pub padding: Option<Padding>,
-    /// The hash a signature scheme or an HMAC is built on.
+    /// The hash a signature scheme, an HMAC or a password-based key is built on.
     pub digest: Option<Digest>,
+    /// How the key is derived from a password; `None` for a key that is not.
+    pub derivation: Option<KeyDerivation>,
 }
 
 impl Parameters {
@@ -398,6 +496,13 @@ impl Parameters {
     #[must_use]
     pub fn with_digest(mut self, digest: Digest) -> Self {
         self.digest = Some(digest);
+        self
+    }
+
+    /// The same parameters with a key derived from a password.
+    #[must_use]
+    pub fn with_derivation(mut self, derivation: KeyDerivation) -> Self {
+        self.derivation = Some(derivation);
         self
     }
 }
@@ -676,6 +781,140 @@ mod tests {
     }
 
     #[test]
+    fn a_block_cipher_in_a_mac_mode_is_a_mac() {
+        for mode in [Mode::Cmac, Mode::Gmac] {
+            let mac = Parameters::default().with_mode(mode.clone());
+            for cipher in [
+                Algorithm::Aes,
+                Algorithm::TripleDes,
+                Algorithm::Des,
+                Algorithm::Rc2,
+            ] {
+                assert_eq!(
+                    cipher.default_primitive(&mac),
+                    Some(Primitive::Mac),
+                    "{cipher} {mode}"
+                );
+            }
+        }
+        let cmac = Parameters::default().with_mode(Mode::Cmac);
+        assert_eq!(Algorithm::Aes.variant_name(&cmac), "AES-CMAC");
+        assert_eq!(Algorithm::TripleDes.variant_name(&cmac), "3DES-CMAC");
+        assert_eq!(
+            Algorithm::Rsa.default_primitive(&cmac),
+            Some(Primitive::Pke)
+        );
+        assert_eq!(
+            Algorithm::Poly1305.default_primitive(&Parameters::default()),
+            Some(Primitive::Mac)
+        );
+    }
+
+    #[test]
+    fn bouncycastle_authenticated_modes_are_authenticated_encryption() {
+        for mode in [Mode::Eax, Mode::Ocb, Mode::GcmSiv] {
+            let parameters = Parameters::default().with_mode(mode.clone());
+            for cipher in [
+                Algorithm::Aes,
+                Algorithm::TripleDes,
+                Algorithm::Des,
+                Algorithm::Rc2,
+            ] {
+                assert_eq!(
+                    cipher.default_primitive(&parameters),
+                    Some(Primitive::Ae),
+                    "{cipher} {mode}"
+                );
+            }
+        }
+        let gcm_siv = bits(256).with_mode(Mode::GcmSiv);
+        assert_eq!(Algorithm::Aes.variant_name(&gcm_siv), "AES-256-GCM-SIV");
+        let ofb = Parameters::default().with_mode(Mode::Ofb);
+        assert_eq!(
+            Algorithm::Rc2.default_primitive(&ofb),
+            Some(Primitive::BlockCipher)
+        );
+    }
+
+    #[test]
+    fn a_cipher_keyed_from_a_password_takes_javas_name() {
+        let md5 = Digest::new(Algorithm::Md5);
+        let sha1 = Digest::new(Algorithm::Sha1);
+        let sha256 = Digest::new(Algorithm::Sha2).with_bits(256);
+        let pbe = |digest: &Digest, derivation| {
+            Parameters::default()
+                .with_digest(digest.clone())
+                .with_derivation(derivation)
+        };
+        let cases = [
+            (
+                Algorithm::Des,
+                pbe(&md5, KeyDerivation::Pbkdf1),
+                "PBEWithMD5AndDES",
+            ),
+            (
+                Algorithm::TripleDes,
+                pbe(&md5, KeyDerivation::Other),
+                "PBEWithMD5AndTripleDES",
+            ),
+            (
+                Algorithm::TripleDes,
+                pbe(&sha1, KeyDerivation::Pkcs12),
+                "PBEWithSHA1AndDESede",
+            ),
+            (
+                Algorithm::Rc2,
+                pbe(&sha1, KeyDerivation::Pkcs12).with_key_size(40),
+                "PBEWithSHA1AndRC2_40",
+            ),
+            (
+                Algorithm::Aes,
+                pbe(&sha256, KeyDerivation::Pbkdf2).with_key_size(256),
+                "PBEWithHmacSHA256AndAES_256",
+            ),
+            (
+                Algorithm::Aes,
+                pbe(&sha256, KeyDerivation::Pbkdf2)
+                    .with_key_size(128)
+                    .with_mode(Mode::Cbc)
+                    .with_padding(Padding::Pkcs5),
+                "PBEWithHmacSHA256AndAES_128-CBC-PKCS5",
+            ),
+        ];
+        for (algorithm, parameters, name) in cases {
+            assert_eq!(algorithm.variant_name(&parameters), name);
+        }
+
+        // A password-derived key with no digest still differs from a plain key.
+        let no_digest = bits(256).with_derivation(KeyDerivation::Pbkdf2);
+        assert_eq!(Algorithm::Aes.variant_name(&no_digest), "PBEWithAES_256");
+
+        // The cipher decides the primitive, as for a key that is not derived.
+        let rc4 = pbe(&sha1, KeyDerivation::Pkcs12).with_key_size(128);
+        assert_eq!(
+            Algorithm::Rc4.default_primitive(&rc4),
+            Some(Primitive::StreamCipher)
+        );
+        assert_eq!(
+            Algorithm::Des.default_primitive(&pbe(&md5, KeyDerivation::Pbkdf1)),
+            Some(Primitive::BlockCipher)
+        );
+    }
+
+    #[test]
+    fn a_key_derivation_displays_under_its_standard_name() {
+        let names = [
+            (KeyDerivation::Pbkdf1, "PBKDF1"),
+            (KeyDerivation::Pkcs12, "PKCS12"),
+            (KeyDerivation::Pbkdf2, "PBKDF2"),
+            (KeyDerivation::Other, "other"),
+        ];
+        for (derivation, name) in names {
+            assert_eq!(derivation.to_string(), name);
+        }
+    }
+
+    #[test]
     fn chacha20_with_poly1305_is_authenticated_encryption() {
         let poly1305 = |name: &str| Parameters::default().with_mode(Mode::Other(name.to_owned()));
         for name in ["Poly1305", "POLY1305"] {
@@ -690,7 +929,7 @@ mod tests {
             Some(Primitive::StreamCipher)
         );
         assert_eq!(
-            Algorithm::ChaCha20.default_primitive(&poly1305("GCM-SIV")),
+            Algorithm::ChaCha20.default_primitive(&poly1305("Poly1305-AES")),
             Some(Primitive::StreamCipher)
         );
         assert_eq!(

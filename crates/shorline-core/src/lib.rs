@@ -14,7 +14,7 @@ mod walk;
 
 #[doc(inline)]
 pub use algorithm::{
-    Algorithm, Digest, Function, Mode, Padding, Parameters, Primitive, UnknownName,
+    Algorithm, Digest, Function, KeyDerivation, Mode, Padding, Parameters, Primitive, UnknownName,
 };
 #[doc(inline)]
 pub use finding::{Confidence, Finding, FindingKind, LineNumber, Location, RuleId};

@@ -57,7 +57,7 @@ Each algorithm is a component of type `cryptographic-asset`. Its `evidence` list
 | `shorline:confidence` | `high` when the call names the algorithm, `medium` when it does not |
 | `shorline:rule` | the rule that matched, once per rule |
 
-`weak-now` means broken or too weak today, quantum computers aside: MD5, SHA-1, DES, 3DES, RC4, and signatures over MD5 or SHA-1.
+`weak-now` means broken or too weak today, quantum computers aside: MD5, SHA-1, DES, 3DES, RC2, RC4, and signatures or password-based keys built on MD5 or SHA-1. HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBKDF2, which uses HMAC.
 
 ## License
 

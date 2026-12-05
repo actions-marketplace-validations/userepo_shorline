@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use serde::Deserialize;
-use shorline_core::{Algorithm, Digest, Mode, Padding, Parameters, Primitive};
+use shorline_core::{Algorithm, Digest, KeyDerivation, Mode, Padding, Parameters, Primitive};
 
 use crate::rules::{NameSyntax, RuleError};
 
@@ -106,6 +106,9 @@ impl NameTable {
             .get(&lower)
             .cloned()
             .or_else(|| self.hmac(&lower))
+            .or_else(|| self.cipher_mac(&lower))
+            .or_else(|| self.poly1305(&lower))
+            .or_else(|| self.password_based(&lower))
             .unwrap_or_else(|| Named::other(written))
     }
 
@@ -117,6 +120,124 @@ impl NameTable {
             parameters: Parameters::default().with_digest(self.digest(hash)?),
             primitive: None,
         })
+    }
+
+    /// A MAC computed with a block cipher: `AESCMAC`, `DESEDECMAC`, `AES-GMAC`,
+    /// and the same with or without the hyphen.
+    fn cipher_mac(&self, lower: &str) -> Option<Named> {
+        let (cipher, mode) = match lower.strip_suffix("cmac") {
+            Some(cipher) => (cipher, Mode::Cmac),
+            None => (lower.strip_suffix("gmac")?, Mode::Gmac),
+        };
+        let cipher = cipher.strip_suffix('-').unwrap_or(cipher);
+        let algorithm = self.bare_family(cipher)?;
+        // BouncyCastle offers CMAC over these three ciphers, and GMAC,
+        // which needs a 128-bit block, over AES alone.
+        let offered = if mode == Mode::Cmac {
+            matches!(
+                algorithm,
+                Algorithm::Aes | Algorithm::Des | Algorithm::TripleDes
+            )
+        } else {
+            *algorithm == Algorithm::Aes
+        };
+        offered.then(|| Named {
+            algorithm: algorithm.clone(),
+            parameters: Parameters::default().with_mode(mode),
+            primitive: None,
+        })
+    }
+
+    /// Poly1305 alone is a table name; keyed through AES it is
+    /// `POLY1305-AES`, or `POLY1305AES`.
+    fn poly1305(&self, lower: &str) -> Option<Named> {
+        let cipher = lower.strip_prefix("poly1305")?;
+        let cipher = cipher.strip_prefix('-').unwrap_or(cipher);
+        // Poly1305 needs a 128-bit block, as GMAC does.
+        (*self.bare_family(cipher)? == Algorithm::Aes).then(|| Named {
+            algorithm: Algorithm::Poly1305,
+            parameters: Parameters::default(),
+            primitive: None,
+        })
+    }
+
+    /// The family `lower` names when the name fixes nothing more, as
+    /// `AES` and `DESede` do and `AES_256` and `AESWrap` do not.
+    fn bare_family(&self, lower: &str) -> Option<&Algorithm> {
+        let named = self.by_name.get(lower)?;
+        (named.parameters == Parameters::default()).then_some(&named.algorithm)
+    }
+
+    /// `PBEWith<digest>And<cipher>`, a cipher keyed from a password, such
+    /// as `PBEWithMD5AndDES` or `PBEWithHmacSHA256AndAES_256`.
+    ///
+    /// The name does not state how the key is derived: the digest, cipher
+    /// and key size imply it. Names that no known scheme gives, and
+    /// BouncyCastle's longer forms such as
+    /// `PBEWithSHA256And256BitAES-CBC-BC`, are not read. Another spelling
+    /// the table knows for the digest or cipher, such as `SHA` for `SHA1`,
+    /// reads the same.
+    fn password_based(&self, lower: &str) -> Option<Named> {
+        let (hash, cipher) = lower.strip_prefix("pbewith")?.split_once("and")?;
+        let (through_hmac, hash) = hash
+            .strip_prefix("hmac")
+            .map_or((false, hash), |hash| (true, hash));
+        let digest = self.digest(hash)?;
+        let mut named = self.password_cipher(cipher)?;
+        let sized = named.parameters.key_size.is_some();
+        let derivation = match (&digest.algorithm, &named.algorithm) {
+            // PKCS #5 v2: `PBEWithHmacSHA256AndAES_256`, with AES at
+            // 128 or 256 bits.
+            (Algorithm::Sha1 | Algorithm::Sha2, Algorithm::Aes)
+                if through_hmac && matches!(named.parameters.key_size, Some(128 | 256)) =>
+            {
+                KeyDerivation::Pbkdf2
+            }
+            _ if through_hmac => return None,
+            // PKCS #5 v1.5: `PBEWithMD5AndDES`, `PBEWithSHA1AndRC2`.
+            (Algorithm::Md5 | Algorithm::Sha1, Algorithm::Des | Algorithm::Rc2) if !sized => {
+                KeyDerivation::Pbkdf1
+            }
+            // PKCS #12: `PBEWithSHA1AndRC2_40`, `PBEWithSHA1AndRC4_128`,
+            // `PBEWithSHA1AndDESede`.
+            (Algorithm::Sha1, Algorithm::Rc2 | Algorithm::Rc4) if sized => KeyDerivation::Pkcs12,
+            (Algorithm::Sha1, Algorithm::TripleDes) if cipher == "desede" => KeyDerivation::Pkcs12,
+            // The JDK's own scheme, the one name that spells 3DES this way.
+            (Algorithm::Md5, Algorithm::TripleDes) if cipher == "tripledes" => KeyDerivation::Other,
+            _ => return None,
+        };
+        named.parameters.digest = Some(digest);
+        named.parameters.derivation = Some(derivation);
+        Some(named)
+    }
+
+    /// The cipher of a password-based name: a table name with no mode of
+    /// its own, or RC2 or RC4 with a key size. Which family fits which
+    /// digest is for the caller to check.
+    fn password_cipher(&self, lower: &str) -> Option<Named> {
+        let named = self
+            .by_name
+            .get(lower)
+            .cloned()
+            .or_else(|| self.sized_rc_cipher(lower))?;
+        named.parameters.mode.is_none().then_some(named)
+    }
+
+    /// RC2 or RC4 at 40 or 128 bits, as in `RC2_40`: the sizes PKCS #12
+    /// gives them, written the one way only password-based names use.
+    fn sized_rc_cipher(&self, lower: &str) -> Option<Named> {
+        let (name, bits) = lower.rsplit_once('_')?;
+        let bits = match bits {
+            "40" => 40,
+            "128" => 128,
+            _ => return None,
+        };
+        let mut named = self.by_name.get(name)?.clone();
+        if !matches!(named.algorithm, Algorithm::Rc2 | Algorithm::Rc4) {
+            return None;
+        }
+        named.parameters.key_size = Some(bits);
+        Some(named)
     }
 
     /// The hash `lower` names, when it names one.
@@ -135,7 +256,7 @@ impl NameTable {
 
     /// `algorithm`, or `algorithm/mode/padding`.
     fn transformation(&self, written: &str) -> Named {
-        let mut parts = written.split('/').map(str::trim);
+        let mut parts = transformation_parts(written).map(str::trim);
         let (Some(name), mode_part, padding_part, None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         else {
@@ -259,6 +380,31 @@ fn read_entry(raw: &RawName) -> Result<Named, String> {
     })
 }
 
+/// The parts of a transformation, which its slashes separate.
+///
+/// The slash in a truncated SHA-2 is part of a name and separates nothing:
+/// `PBEWithHmacSHA512/224AndAES_128/CBC/PKCS5Padding`,
+/// `RSA/ECB/OAEPWithSHA-512/256AndMGF1Padding`. Java knows it by the `512`
+/// before the slash and the `2` after it, and so does this.
+fn transformation_parts(written: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(written);
+    std::iter::from_fn(move || {
+        let text = rest?;
+        let separator = text.match_indices('/').find_map(|(at, _)| {
+            let (before, after) = text.split_at_checked(at)?;
+            let after = after.strip_prefix('/')?;
+            let inside_a_name = before.ends_with("512") && after.starts_with('2');
+            (!inside_a_name).then_some((before, after))
+        });
+        let (part, after) = match separator {
+            Some((part, after)) => (part, Some(after)),
+            None => (text, None),
+        };
+        rest = after;
+        Some(part)
+    })
+}
+
 /// The mode a transformation names; `None` when it names none.
 ///
 /// A mode this reader has no value for is kept as written, in upper case.
@@ -276,7 +422,11 @@ fn mode(written: &str) -> Option<Mode> {
         "ecb" => Mode::Ecb,
         "ccm" => Mode::Ccm,
         "gcm" => Mode::Gcm,
-        "ctr" => Mode::Ctr,
+        // SIC, segmented integer counter, is BouncyCastle's name for CTR.
+        "ctr" | "sic" => Mode::Ctr,
+        "eax" => Mode::Eax,
+        "ocb" => Mode::Ocb,
+        "gcm-siv" => Mode::GcmSiv,
         _ if feedback("cfb") => Mode::Cfb,
         _ if feedback("ofb") => Mode::Ofb,
         _ => Mode::Other(written.to_ascii_uppercase()),
@@ -284,10 +434,18 @@ fn mode(written: &str) -> Option<Mode> {
 }
 
 /// Whether `mode` pads nothing unless told to: it turns the cipher into a
-/// stream, steals ciphertext, or wraps a key.
+/// stream, handles a short last block itself as OCB does, steals
+/// ciphertext, or wraps a key.
 fn pads_nothing(mode: &Mode) -> bool {
     match mode {
-        Mode::Gcm | Mode::Ccm | Mode::Ctr | Mode::Cfb | Mode::Ofb => true,
+        Mode::Gcm
+        | Mode::Ccm
+        | Mode::Eax
+        | Mode::Ocb
+        | Mode::GcmSiv
+        | Mode::Ctr
+        | Mode::Cfb
+        | Mode::Ofb => true,
         Mode::Other(name) => matches!(name.as_str(), "CTS" | "KW" | "KWP"),
         _ => false,
     }
@@ -488,6 +646,15 @@ mod tests {
             reported("RSA/ECB/OAEPWithSHA-256AndMGF1Padding"),
             "RSA-OAEP"
         );
+        // The slash in a truncated SHA-2 is part of the padding's name.
+        assert_eq!(
+            reported("RSA/ECB/OAEPWithSHA-512/224AndMGF1Padding"),
+            "RSA-OAEP"
+        );
+        assert_eq!(
+            reported(" RSA / ECB / OAEPWithSHA-512/256AndMGF1Padding "),
+            "RSA-OAEP"
+        );
     }
 
     #[test]
@@ -508,7 +675,14 @@ mod tests {
 
     #[test]
     fn a_transformation_of_an_unknown_cipher_is_kept_whole() {
-        for written in ["Blowfish/CBC/PKCS5Padding", "AES/GCM/NoPadding/Extra"] {
+        for written in [
+            "Blowfish/CBC/PKCS5Padding",
+            "AES/GCM/NoPadding/Extra",
+            "RSA/ECB/OAEPWithSHA-512/256AndMGF1Padding/Extra",
+            // Only a truncated SHA-2 has a slash of its own.
+            "RSA/ECB/OAEPWithSHA-256/512AndMGF1Padding",
+            "SHA512/224withRSA",
+        ] {
             assert_eq!(
                 table().resolve(NameSyntax::Transformation, written),
                 Named::other(written)
@@ -577,6 +751,315 @@ mod tests {
                 "{written}"
             );
         }
+    }
+
+    #[test]
+    fn bouncycastle_modes_read_as_the_model_names_them() {
+        let reported = |written| reported(NameSyntax::Transformation, written);
+        // Authenticated modes pad nothing, as GCM does.
+        assert_eq!(reported("AES/EAX/NoPadding"), "AES-EAX");
+        assert_eq!(reported("AES/OCB/NoPadding"), "AES-OCB");
+        assert_eq!(reported("AES/GCM-SIV/NoPadding"), "AES-GCM-SIV");
+        assert_eq!(reported("aes/gcm-siv/nopadding"), "AES-GCM-SIV");
+        // SIC is CTR under another name.
+        assert_eq!(reported("AES/SIC/NoPadding"), reported("AES/CTR/NoPadding"));
+
+        let table = table();
+        for (written, mode) in [
+            ("AES/EAX/NoPadding", Mode::Eax),
+            ("AES/OCB/NoPadding", Mode::Ocb),
+            ("AES/GCM-SIV/NoPadding", Mode::GcmSiv),
+        ] {
+            let named = table.resolve(NameSyntax::Transformation, written);
+            assert_eq!(named.parameters.mode, Some(mode), "{written}");
+            assert_eq!(
+                named.algorithm.default_primitive(&named.parameters),
+                Some(Primitive::Ae),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_block_cipher_mac_is_the_cipher_in_a_mac_mode() {
+        let reported = |written| reported(NameSyntax::Plain, written);
+        for written in ["AESCMAC", "AES-CMAC", "aescmac"] {
+            assert_eq!(reported(written), "AES-CMAC", "{written}");
+        }
+        assert_eq!(reported("DESEDECMAC"), "3DES-CMAC");
+        assert_eq!(reported("DESede-CMAC"), "3DES-CMAC");
+        assert_eq!(reported("DESCMAC"), "DES-CMAC");
+        for written in ["AES-GMAC", "AESGMAC"] {
+            assert_eq!(reported(written), "AES-GMAC", "{written}");
+        }
+
+        let named = table().resolve(NameSyntax::Plain, "AESCMAC");
+        assert_eq!(named.algorithm, Algorithm::Aes);
+        assert_eq!(named.parameters.mode, Some(Mode::Cmac));
+        assert_eq!(
+            named.algorithm.default_primitive(&named.parameters),
+            Some(Primitive::Mac)
+        );
+    }
+
+    #[test]
+    fn poly1305_is_a_family_alone_or_keyed_through_aes() {
+        let table = table();
+        for written in ["Poly1305", "POLY1305", "POLY1305-AES", "POLY1305AES"] {
+            let named = table.resolve(NameSyntax::Plain, written);
+            assert_eq!(named.algorithm, Algorithm::Poly1305, "{written}");
+            assert_eq!(named.parameters, Parameters::default(), "{written}");
+            assert_eq!(
+                named.algorithm.default_primitive(&named.parameters),
+                Some(Primitive::Mac)
+            );
+        }
+        assert_eq!(reported(NameSyntax::Plain, "RC2"), "RC2");
+    }
+
+    #[test]
+    fn a_mac_name_no_provider_offers_is_kept_whole() {
+        for written in [
+            "CMAC",
+            "-CMAC",
+            "GMAC",
+            "AES--CMAC",
+            "BlowfishCMAC",
+            "RSA-CMAC",
+            // A cipher no provider offers CMAC over.
+            "RC2CMAC",
+            "ARCFOUR-CMAC",
+            // A name that fixes more than the cipher.
+            "AESWrapCMAC",
+            "AES_256CMAC",
+            "AES_256-GMAC",
+            "POLY1305-AES_256",
+            // GMAC and Poly1305 need a 128-bit block.
+            "DESede-GMAC",
+            "POLY1305-DESede",
+            "POLY1305-",
+            "POLY1305-RSA",
+            // CBC-MAC and CCM-MAC are other MACs.
+            "DESEDEMAC",
+            "AESCCMMAC",
+        ] {
+            assert_eq!(
+                table().resolve(NameSyntax::Plain, written),
+                Named::other(written),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_password_based_name_gives_digest_cipher_and_derivation() {
+        let table = table();
+        let md5 = Digest::new(Algorithm::Md5);
+        let sha1 = Digest::new(Algorithm::Sha1);
+        let sha256 = Digest::new(Algorithm::Sha2).with_bits(256);
+        for (written, algorithm, digest, derivation, key_size) in [
+            (
+                "PBEWithMD5AndDES",
+                Algorithm::Des,
+                &md5,
+                KeyDerivation::Pbkdf1,
+                None,
+            ),
+            (
+                "PBEWithSHA1AndDES",
+                Algorithm::Des,
+                &sha1,
+                KeyDerivation::Pbkdf1,
+                None,
+            ),
+            (
+                "PBEWithMD5AndRC2",
+                Algorithm::Rc2,
+                &md5,
+                KeyDerivation::Pbkdf1,
+                None,
+            ),
+            (
+                "PBEWithMD5AndTripleDES",
+                Algorithm::TripleDes,
+                &md5,
+                KeyDerivation::Other,
+                None,
+            ),
+            (
+                "PBEWithSHA1AndDESede",
+                Algorithm::TripleDes,
+                &sha1,
+                KeyDerivation::Pkcs12,
+                None,
+            ),
+            (
+                "PBEWithSHA1AndRC2_40",
+                Algorithm::Rc2,
+                &sha1,
+                KeyDerivation::Pkcs12,
+                Some(40),
+            ),
+            (
+                "PBEWithSHA1AndRC4_128",
+                Algorithm::Rc4,
+                &sha1,
+                KeyDerivation::Pkcs12,
+                Some(128),
+            ),
+            (
+                "PBEWithHmacSHA1AndAES_128",
+                Algorithm::Aes,
+                &sha1,
+                KeyDerivation::Pbkdf2,
+                Some(128),
+            ),
+            (
+                "PBEWithHmacSHA256AndAES_256",
+                Algorithm::Aes,
+                &sha256,
+                KeyDerivation::Pbkdf2,
+                Some(256),
+            ),
+        ] {
+            let named = table.resolve(NameSyntax::Transformation, written);
+            assert_eq!(named.algorithm, algorithm, "{written}");
+            assert_eq!(named.parameters.digest.as_ref(), Some(digest), "{written}");
+            assert_eq!(named.parameters.derivation, Some(derivation), "{written}");
+            assert_eq!(named.parameters.key_size, key_size, "{written}");
+            assert_eq!(named.parameters.mode, None, "{written}");
+        }
+    }
+
+    #[test]
+    fn a_password_based_name_is_rebuilt_in_javas_form() {
+        let reported = |written| reported(NameSyntax::Transformation, written);
+        for written in [
+            "PBEWithMD5AndDES",
+            "PBEWithMD5AndTripleDES",
+            "PBEWithSHA1AndDESede",
+            "PBEWithSHA1AndRC2_40",
+            "PBEWithHmacSHA256AndAES_256",
+        ] {
+            assert_eq!(reported(written), written);
+        }
+        // Case and aliases settle.
+        assert_eq!(reported("pbewithmd5anddes"), "PBEWithMD5AndDES");
+        assert_eq!(reported("PBEWithSHAAndDES"), "PBEWithSHA1AndDES");
+        assert_eq!(
+            reported("PBEWithSHA1AndARCFOUR_128"),
+            "PBEWithSHA1AndRC4_128"
+        );
+        // A truncated SHA-2 keeps its slash, and loses its length as elsewhere.
+        assert_eq!(
+            reported("PBEWithHmacSHA512/224AndAES_128"),
+            "PBEWithHmacSHA2AndAES_128"
+        );
+        assert_eq!(
+            reported("PBEWithHmacSHA512/256AndAES_256/CBC/PKCS5Padding"),
+            "PBEWithHmacSHA2AndAES_256-CBC-PKCS5"
+        );
+        // A transformation adds its mode and padding, as for any cipher.
+        assert_eq!(
+            reported("PBEWithMD5AndDES/CBC/PKCS5Padding"),
+            "PBEWithMD5AndDES-CBC-PKCS5"
+        );
+        assert_eq!(
+            reported(" PBEWithSHA1AndRC4_40 / ECB / NoPadding "),
+            "PBEWithSHA1AndRC4_40"
+        );
+    }
+
+    #[test]
+    fn a_password_based_name_no_known_scheme_uses_is_kept_whole() {
+        for written in [
+            // BouncyCastle's longer forms.
+            "PBEWithSHA256And256BitAES-CBC-BC",
+            "PBEWithSHAAnd3-KeyTripleDES-CBC",
+            "PBEWithSHAAnd40BitRC2-CBC",
+            // A digest this reader does not know.
+            "PBEWithMD2AndDES",
+            // Pairs no scheme uses.
+            "PBEWithSHA256AndDES",
+            "PBEWithMD5AndAES_256",
+            "PBEWithSHA256AndAES_256",
+            "PBEWithSHA1AndAES_128",
+            "PBEWithSHA1AndRC4",
+            "PBEWithMD5AndRC2_40",
+            "PBEWithMD5AndDES_56",
+            "PBEWithSHA1AndTripleDES",
+            "PBEWithMD5AndDESede",
+            "PBEWithSHA1And3DES",
+            "PBEWithHmacSHA256AndDES",
+            "PBEWithHmacSHA1AndDES",
+            "PBEWithHmacSHA1AndRC4_128",
+            "PBEWithHmacMD5AndAES_128",
+            "PBEWithHmacSHA3-256AndAES_256",
+            "PBEWithSHA1AndChaCha20",
+            "PBEWithHmacSHA256AndAESWrap_256",
+            // Sizes no scheme gives the cipher.
+            "PBEWithHmacSHA256AndAES",
+            "PBEWithHmacSHA256AndAES_192",
+            "PBEWithSHA1AndRC2_0",
+            "PBEWithSHA1AndRC2_64",
+            "PBEWithSHA1AndRC4_256",
+            "PBEWithSHA1AndRC2_",
+            "PBEWithSHA1AndRC2_+40",
+            "PBEWithSHA1AndRC2_040",
+            "PBEWithSHA1AndRC2_99999999999",
+            "PBEWithSHA1AndAES_256_256",
+            "PBEWithSHA1AndRC2_40_40",
+            // Not the whole form.
+            "PBEWithMD5",
+            "PBEWithAndDES",
+            "PBEWithMD5AndDES/CBC/PKCS5Padding/Extra",
+        ] {
+            assert_eq!(
+                table().resolve(NameSyntax::Transformation, written),
+                Named::other(written),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_rc2_and_rc4_take_a_size_after_an_underscore() {
+        let table = table();
+        let size = |written| {
+            table
+                .sized_rc_cipher(written)
+                .map(|named| (named.algorithm, named.parameters.key_size))
+        };
+        assert_eq!(size("rc2_40"), Some((Algorithm::Rc2, Some(40))));
+        assert_eq!(size("arcfour_128"), Some((Algorithm::Rc4, Some(128))));
+        for written in ["aes_128", "des_40", "desede_128", "chacha20_128", "rc2"] {
+            assert_eq!(size(written), None, "{written}");
+        }
+    }
+
+    #[test]
+    fn the_slash_in_a_truncated_sha2_separates_nothing() {
+        let parts = |written| transformation_parts(written).collect::<Vec<_>>();
+        assert_eq!(parts("AES"), ["AES"]);
+        assert_eq!(parts(""), [""]);
+        assert_eq!(parts("AES/GCM/NoPadding"), ["AES", "GCM", "NoPadding"]);
+        assert_eq!(parts("AES//"), ["AES", "", ""]);
+        assert_eq!(parts("a/b/c/d"), ["a", "b", "c", "d"]);
+        assert_eq!(
+            parts("pbeWithHmacSHA512/224AndAES_128/CBC"),
+            ["pbeWithHmacSHA512/224AndAES_128", "CBC"]
+        );
+        assert_eq!(
+            parts("RSA/ECB/OAEPWithSHA-512/256AndMGF1Padding"),
+            ["RSA", "ECB", "OAEPWithSHA-512/256AndMGF1Padding"]
+        );
+        // It takes both: `512` before the slash and `2` after it.
+        assert_eq!(parts("SHA512/384"), ["SHA512", "384"]);
+        assert_eq!(parts("SHA256/224"), ["SHA256", "224"]);
+        assert_eq!(parts("SHA512/"), ["SHA512", ""]);
+        // The slash after such a name separates as any other.
+        assert_eq!(parts("512/2/512/2"), ["512/2", "512/2"]);
+        assert_eq!(parts("é/512/2ü/é"), ["é", "512/2ü", "é"]);
     }
 
     fn entry_fault(text: &str) -> String {
