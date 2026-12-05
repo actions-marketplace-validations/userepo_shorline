@@ -1,21 +1,27 @@
-# Calls into the Java Cryptography Architecture that select an algorithm by name.
+# Calls into the Java Cryptography Architecture that select an algorithm.
 #
-# Each [[call]] is one static factory method:
+# Each [[call]] is one static factory method, and each [[new]] one
+# constructor:
 #
 #   id                  the rule's identifier, unique across all rules
-#   class               the fully qualified class the method belongs to
-#   method              the method's name
+#   classes             the fully qualified classes it matches
+#   method              the method's name; [[call]] only
 #   algorithm_argument  which argument names the algorithm, counted from 0
 #   names               how that name is written: "plain" (RSA),
 #                       "transformation" (AES/GCM/NoPadding) or
 #                       "signature" (SHA256withRSA)
-#   primitive           what the call does whatever the algorithm; leave it
+#   algorithm           the algorithm, when the class itself fixes it; a
+#                       name from names.toml, in place of the two above
+#   curve_argument      which argument names the curve, counted from 0
+#   initializer         the method on the object made that sets its key
+#                       size or parameters, such as `initialize`
+#   primitive           what the code does whatever the algorithm; leave it
 #                       out when that depends on the algorithm
-#   functions           what the object the call returns can do
+#   functions           what the object made can do
 
 [[call]]
 id = "java/jca/cipher"
-class = "javax.crypto.Cipher"
+classes = ["javax.crypto.Cipher"]
 method = "getInstance"
 algorithm_argument = 0
 names = "transformation"
@@ -23,7 +29,7 @@ functions = ["encrypt", "decrypt"]
 
 [[call]]
 id = "java/jca/signature"
-class = "java.security.Signature"
+classes = ["java.security.Signature"]
 method = "getInstance"
 algorithm_argument = 0
 names = "signature"
@@ -32,15 +38,16 @@ functions = ["sign", "verify"]
 
 [[call]]
 id = "java/jca/key-pair-generator"
-class = "java.security.KeyPairGenerator"
+classes = ["java.security.KeyPairGenerator"]
 method = "getInstance"
 algorithm_argument = 0
 names = "plain"
+initializer = "initialize"
 functions = ["keygen"]
 
 [[call]]
 id = "java/jca/key-agreement"
-class = "javax.crypto.KeyAgreement"
+classes = ["javax.crypto.KeyAgreement"]
 method = "getInstance"
 algorithm_argument = 0
 names = "plain"
@@ -48,14 +55,14 @@ primitive = "key-agree"
 
 [[call]]
 id = "java/jca/key-factory"
-class = "java.security.KeyFactory"
+classes = ["java.security.KeyFactory"]
 method = "getInstance"
 algorithm_argument = 0
 names = "plain"
 
 [[call]]
 id = "java/jca/message-digest"
-class = "java.security.MessageDigest"
+classes = ["java.security.MessageDigest"]
 method = "getInstance"
 algorithm_argument = 0
 names = "plain"
@@ -64,7 +71,7 @@ functions = ["digest"]
 
 [[call]]
 id = "java/jca/mac"
-class = "javax.crypto.Mac"
+classes = ["javax.crypto.Mac"]
 method = "getInstance"
 algorithm_argument = 0
 names = "plain"
@@ -73,8 +80,19 @@ functions = ["tag"]
 
 [[call]]
 id = "java/jca/key-generator"
-class = "javax.crypto.KeyGenerator"
+classes = ["javax.crypto.KeyGenerator"]
 method = "getInstance"
 algorithm_argument = 0
 names = "plain"
+initializer = "init"
 functions = ["keygen"]
+
+# A curve picked by name, usually to pass to a KeyPairGenerator. Passed to
+# `initialize` on a generator tracked in the same method, it adds the
+# curve to the generator's finding instead of reporting on its own.
+
+[[new]]
+id = "java/jca/ec-gen-parameter-spec"
+classes = ["java.security.spec.ECGenParameterSpec"]
+algorithm = "EC"
+curve_argument = 0

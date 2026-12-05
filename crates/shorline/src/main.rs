@@ -54,7 +54,12 @@ fn run_scan(path: &Path, output: Option<&Path>) -> anyhow::Result<()> {
     for skipped in &listing.skipped {
         eprintln!("warning: skipped {skipped}");
     }
-    let (scanned, findings) = scan_java(path, &listing.files)?;
+    let JavaScan {
+        scanned,
+        unreadable,
+        findings,
+    } = scan_java(path, &listing.files)?;
+    let skipped = listing.skipped.len().saturating_add(unreadable);
 
     // The document is complete before the output is opened, so a scan that
     // fails leaves the CBOM of an earlier run as it was.
@@ -71,25 +76,41 @@ fn run_scan(path: &Path, output: Option<&Path>) -> anyhow::Result<()> {
             .context("writing the CBOM")?,
     }
 
-    eprintln!("files scanned: {scanned}, findings: {}", findings.len());
+    // Skipped entries are counted, not failed on: each already printed a
+    // warning, and the CBOM still covers everything that could be read.
+    eprintln!(
+        "files scanned: {scanned}, skipped: {skipped}, findings: {}",
+        findings.len()
+    );
     Ok(())
 }
 
+/// What the Java analyzer made of a tree's files.
+struct JavaScan {
+    /// The `.java` files read and scanned.
+    scanned: usize,
+    /// The `.java` files that could not be read.
+    unreadable: usize,
+    findings: Vec<Finding>,
+}
+
 /// Runs the Java analyzer over the `.java` files among `files`, which are
-/// relative to `root`. Returns how many it read, and what it found in them.
+/// relative to `root`.
 ///
 /// A file that cannot be read is skipped with a warning, as the walk does
 /// for a directory it cannot enter. So is the part of a file that does not
 /// parse: the rest is still scanned.
-fn scan_java(root: &Path, files: &[PathBuf]) -> anyhow::Result<(usize, Vec<Finding>)> {
+fn scan_java(root: &Path, files: &[PathBuf]) -> anyhow::Result<JavaScan> {
     let analyzer = Analyzer::new().context("loading the Java rules")?;
     let mut scanned = 0_usize;
+    let mut unreadable = 0_usize;
     let mut findings = Vec::new();
     for file in files.iter().filter(|file| is_java(file)) {
         let source = match fs::read(root.join(file)) {
             Ok(source) => source,
             Err(error) => {
                 eprintln!("warning: skipped {}: {error}", file.display());
+                unreadable = unreadable.saturating_add(1);
                 continue;
             }
         };
@@ -105,7 +126,11 @@ fn scan_java(root: &Path, files: &[PathBuf]) -> anyhow::Result<(usize, Vec<Findi
         scanned = scanned.saturating_add(1);
         findings.extend(scan.findings);
     }
-    Ok((scanned, findings))
+    Ok(JavaScan {
+        scanned,
+        unreadable,
+        findings,
+    })
 }
 
 fn is_java(file: &Path) -> bool {

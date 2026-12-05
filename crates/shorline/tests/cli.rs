@@ -37,7 +37,10 @@ fn scan_writes_a_cbom_to_standard_output() {
             .unwrap()
             .starts_with("urn:uuid:")
     );
-    assert!(stderr.contains("files scanned: 1, findings: 0"), "{stderr}");
+    assert!(
+        stderr.contains("files scanned: 1, skipped: 0, findings: 0"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -67,7 +70,10 @@ fn scan_reports_the_cryptography_in_java_files_and_reads_no_others() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     // `Main.java` and `Signer.java`.
-    assert!(stderr.contains("files scanned: 2, findings: 1"), "{stderr}");
+    assert!(
+        stderr.contains("files scanned: 2, skipped: 0, findings: 1"),
+        "{stderr}"
+    );
     let bom: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let components = bom["components"].as_array().unwrap();
     assert_eq!(components.len(), 1, "{components:?}");
@@ -110,7 +116,10 @@ fn a_java_file_that_does_not_parse_is_scanned_with_a_warning() {
         stderr.contains("warning: Broken.java has syntax errors; findings in it may be incomplete"),
         "{stderr}"
     );
-    assert!(stderr.contains("files scanned: 2, findings: 1"), "{stderr}");
+    assert!(
+        stderr.contains("files scanned: 2, skipped: 0, findings: 1"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -153,7 +162,10 @@ fn a_cbom_written_into_the_tree_is_not_scanned_by_the_next_run() {
 
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
-        assert!(stderr.contains("files scanned: 1, findings: 0"), "{stderr}");
+        assert!(
+            stderr.contains("files scanned: 1, skipped: 0, findings: 0"),
+            "{stderr}"
+        );
     }
 }
 
@@ -207,4 +219,38 @@ fn scan_of_a_missing_directory_fails_and_names_it() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn skipped_entries_are_counted_and_the_scan_still_succeeds() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = fresh_tree("cli-skipped");
+    fs::create_dir_all(root.join("locked")).unwrap();
+    fs::write(root.join("locked/Keys.java"), "class Keys {}\n").unwrap();
+    fs::write(root.join("Sealed.java"), "class Sealed {}\n").unwrap();
+    let lock = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    lock(&root.join("locked"), 0o000).unwrap();
+    lock(&root.join("Sealed.java"), 0o000).unwrap();
+    // A superuser reads both anyway, so there is nothing to observe.
+    let enforced = fs::read(root.join("Sealed.java")).is_err();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
+        .arg("scan")
+        .arg(&root)
+        .output()
+        .unwrap();
+    lock(&root.join("locked"), 0o755).unwrap();
+    lock(&root.join("Sealed.java"), 0o644).unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let _: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    if enforced {
+        assert!(
+            stderr.contains("files scanned: 1, skipped: 2, findings: 0"),
+            "{stderr}"
+        );
+    }
 }

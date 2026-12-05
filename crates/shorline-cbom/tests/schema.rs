@@ -127,7 +127,7 @@ fn every_value() -> Vec<Finding> {
             aes(Parameters::default())
                 .with_primitive(primitive)
                 .with_functions(Function::ALL)
-                .with_api("Cipher.getInstance"),
+                .with_symbol("Cipher.getInstance"),
         );
     }
     for mode in [
@@ -238,6 +238,9 @@ fn the_document_for_the_java_fixtures_passes_the_official_schema() {
         "AES-CMAC",
         "Poly1305",
         "SHA-512/256",
+        "RSA-3072",
+        "EC-secp256r1",
+        "RSA-PSS",
         "unknown",
     ] {
         assert!(

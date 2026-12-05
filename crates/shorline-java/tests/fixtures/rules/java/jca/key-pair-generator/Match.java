@@ -3,6 +3,8 @@ package org.harborline.identity;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.SecureRandom;
+import java.security.spec.ECGenParameterSpec;
 
 /** Key pairs issued to devices over the years. */
 final class DeviceKeys {
@@ -14,6 +16,20 @@ final class DeviceKeys {
 
     KeyPair ellipticCurve() throws GeneralSecurityException {
         return KeyPairGenerator.getInstance("EC").generateKeyPair();
+    }
+
+    KeyPair onTheStandardCurve() throws GeneralSecurityException {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(new ECGenParameterSpec("secp256r1"));
+        return generator.generateKeyPair();
+    }
+
+    KeyPair onANamedCurve() throws GeneralSecurityException {
+        ECGenParameterSpec curve = new ECGenParameterSpec("NIST P-384");
+        KeyPairGenerator generator;
+        generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(curve, new SecureRandom());
+        return generator.generateKeyPair();
     }
 
     KeyPair edwards() throws GeneralSecurityException {

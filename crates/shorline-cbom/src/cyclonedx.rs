@@ -119,15 +119,17 @@ pub enum WriteError {
 ///
 /// Findings that name the same algorithm with the same parameters, put to
 /// the same kind of use, become one component. Every place they were seen
-/// is listed as evidence, with the API that was called and the matched
-/// source text.
+/// is listed as evidence, with the finding's symbol, such as the API that
+/// was called, and the matched source text.
 ///
 /// Each component carries these properties:
 ///
 /// - `shorline:verdict`: what [`BomOptions::policy`] says about the asset.
 /// - `shorline:nist-transition`: the NIST transition dates, on
 ///   quantum-vulnerable assets only.
-/// - `shorline:confidence`: the lowest confidence among the findings.
+/// - `shorline:confidence`: the highest confidence among the findings. A
+///   component is as certain as its best evidence: one call that names the
+///   algorithm shows it is in use, whatever weaker sightings join it.
 /// - `shorline:rule`: one per rule that reported the asset.
 ///
 /// Components, dependencies, properties and occurrences are sorted, so the
@@ -198,7 +200,7 @@ fn build(findings: &[Finding], options: &BomOptions) -> Result<Bom, WriteError> 
 /// and the kind of use it is put to.
 type AssetKey<'a> = (Option<&'a Algorithm>, &'a Parameters, Option<Primitive>);
 
-/// A place a finding was seen: path, line, the API called, and the matched source text.
+/// A place a finding was seen: path, line, symbol, and the matched source text.
 type OccurrenceKey = (String, Option<u32>, Option<String>, Option<String>);
 
 /// What the findings of one asset say together.
@@ -207,7 +209,7 @@ struct Sightings<'a> {
     occurrences: BTreeSet<OccurrenceKey>,
     functions: BTreeSet<Function>,
     rules: BTreeSet<&'a RuleId>,
-    /// The lowest confidence among the findings.
+    /// The highest confidence among the findings.
     confidence: Option<Confidence>,
 }
 
@@ -216,15 +218,14 @@ impl<'a> Sightings<'a> {
         self.occurrences.insert((
             finding.location.path_string(),
             finding.location.line.map(LineNumber::get),
-            finding.api.clone(),
+            finding.symbol.clone(),
             finding.snippet.clone(),
         ));
         self.functions.extend(&finding.functions);
         self.rules.insert(&finding.rule_id);
-        self.confidence = Some(
-            self.confidence
-                .map_or(finding.confidence, |lowest| lowest.min(finding.confidence)),
-        );
+        self.confidence = Some(self.confidence.map_or(finding.confidence, |highest| {
+            highest.max(finding.confidence)
+        }));
     }
 }
 
@@ -238,7 +239,10 @@ fn collect_assets(
 ) -> Result<Vec<(String, Component)>, WriteError> {
     let mut groups: BTreeMap<AssetKey<'_>, Sightings<'_>> = BTreeMap::new();
     for finding in findings {
-        if finding.kind != FindingKind::SourceCall {
+        if !matches!(
+            finding.kind,
+            FindingKind::SourceCall | FindingKind::NameConstant
+        ) {
             return Err(WriteError::UnsupportedFinding {
                 rule_id: finding.rule_id.to_string(),
                 kind: finding.kind.to_string(),
@@ -343,10 +347,10 @@ fn evidence(occurrences: BTreeSet<OccurrenceKey>) -> ComponentEvidence {
     }
 }
 
-fn occurrence((location, line, api, snippet): OccurrenceKey) -> Occurrence {
+fn occurrence((location, line, symbol, snippet): OccurrenceKey) -> Occurrence {
     let mut occurrence = Occurrence::new(&location);
     occurrence.line = line;
-    occurrence.symbol = api;
+    occurrence.symbol = symbol;
     occurrence.additional_context = snippet;
     occurrence
 }

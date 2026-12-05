@@ -1,4 +1,5 @@
-//! Rules: which calls select an algorithm, and how to read the name they pass.
+//! Rules: which calls and constructors select an algorithm, and how to read
+//! what they are passed.
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -58,29 +59,71 @@ pub(crate) enum NameSyntax {
     Signature,
 }
 
-/// A static method that selects an algorithm by a name passed to it.
+/// What code a rule matches.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CallRule {
-    pub(crate) id: RuleId,
+pub(crate) enum Target {
+    /// A static method of the class: `Cipher.getInstance(…)`.
+    Call {
+        /// The method's name.
+        method: String,
+    },
+    /// A constructor of the class: `new ECGenParameterSpec(…)`.
+    New,
+}
+
+/// A class a rule matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClassName {
     /// The fully qualified class, such as `javax.crypto.Cipher`.
-    pub(crate) class: String,
+    pub(crate) full: String,
     /// The class's package, such as `javax.crypto`.
     pub(crate) package: String,
     /// The class's own name, such as `Cipher`.
-    pub(crate) simple_name: String,
-    pub(crate) method: String,
-    /// Which argument names the algorithm, counted from 0.
-    pub(crate) algorithm_argument: usize,
-    pub(crate) names: NameSyntax,
-    /// What the call does whatever the algorithm.
+    pub(crate) simple: String,
+}
+
+/// Where a rule finds its algorithm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AlgorithmSource {
+    /// An argument names it.
+    Argument {
+        /// Which argument, counted from 0.
+        index: usize,
+        /// How the name is written.
+        names: NameSyntax,
+    },
+    /// The class says it: `ECGenParameterSpec` is always EC. The text is
+    /// a name from the name table.
+    Fixed(String),
+}
+
+/// A static method or a constructor that selects an algorithm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Rule {
+    pub(crate) id: RuleId,
+    pub(crate) target: Target,
+    /// The classes the rule matches: one class under its different names,
+    /// such as before and after it moved packages.
+    pub(crate) classes: Vec<ClassName>,
+    pub(crate) algorithm: AlgorithmSource,
+    /// Which argument names the curve, counted from 0.
+    pub(crate) curve_argument: Option<usize>,
+    /// The method on the object made that sets its key size or parameters,
+    /// such as `initialize` on a `KeyPairGenerator`.
+    pub(crate) initializer: Option<String>,
+    /// What the code does whatever the algorithm.
     pub(crate) primitive: Option<Primitive>,
     pub(crate) functions: BTreeSet<Function>,
 }
 
-impl CallRule {
-    /// The API the rule matches, as reports name it: `Cipher.getInstance`.
-    pub(crate) fn api(&self) -> String {
-        format!("{}.{}", self.simple_name, self.method)
+impl Rule {
+    /// What the rule matches in `class`, as reports name it:
+    /// `Cipher.getInstance`, `new ECGenParameterSpec`.
+    pub(crate) fn symbol(&self, class: &ClassName) -> String {
+        match &self.target {
+            Target::Call { method } => format!("{}.{method}", class.simple),
+            Target::New => format!("new {}", class.simple),
+        }
     }
 }
 
@@ -88,32 +131,42 @@ impl CallRule {
 #[serde(deny_unknown_fields)]
 struct RuleFile {
     #[serde(default)]
-    call: Vec<RawCall>,
+    call: Vec<RawRule>,
+    #[serde(default)]
+    new: Vec<RawRule>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawCall {
+struct RawRule {
     id: String,
-    class: String,
-    method: String,
-    algorithm_argument: usize,
-    names: NameSyntax,
+    classes: Vec<String>,
+    method: Option<String>,
+    algorithm: Option<String>,
+    algorithm_argument: Option<usize>,
+    names: Option<NameSyntax>,
+    curve_argument: Option<usize>,
+    initializer: Option<String>,
     primitive: Option<String>,
     #[serde(default)]
     functions: Vec<String>,
 }
 
-/// Reads and checks a rule table.
-pub(crate) fn parse(text: &str) -> Result<Vec<CallRule>, RuleError> {
+/// Reads and checks a rule table: the `[[call]]` rules, then the `[[new]]` ones.
+pub(crate) fn parse(text: &str) -> Result<Vec<Rule>, RuleError> {
     let file: RuleFile = toml::from_str(text).map_err(|error| RuleError::Syntax {
         table: "rule table",
         source: Box::new(error),
     })?;
 
-    let mut rules: Vec<CallRule> = Vec::with_capacity(file.call.len());
-    for raw in file.call {
-        let rule = check(raw)?;
+    let raws = file
+        .call
+        .into_iter()
+        .map(|raw| (true, raw))
+        .chain(file.new.into_iter().map(|raw| (false, raw)));
+    let mut rules: Vec<Rule> = Vec::new();
+    for (is_call, raw) in raws {
+        let rule = check(raw, is_call)?;
         let fault = |reason: String| RuleError::Rule {
             rule: rule.id.to_string(),
             reason,
@@ -121,14 +174,20 @@ pub(crate) fn parse(text: &str) -> Result<Vec<CallRule>, RuleError> {
         if rules.iter().any(|earlier| earlier.id == rule.id) {
             return Err(fault("another rule has the same id".to_owned()));
         }
-        if let Some(earlier) = rules
-            .iter()
-            .find(|earlier| earlier.class == rule.class && earlier.method == rule.method)
-        {
-            return Err(fault(format!(
-                "rule `{}` already matches {}.{}",
-                earlier.id, rule.class, rule.method
-            )));
+        for class in &rule.classes {
+            if let Some(earlier) = rules.iter().find(|earlier| {
+                earlier.target == rule.target
+                    && earlier.classes.iter().any(|other| other.full == class.full)
+            }) {
+                let matched = match &rule.target {
+                    Target::Call { method } => format!("{}.{method}", class.full),
+                    Target::New => format!("new {}", class.full),
+                };
+                return Err(fault(format!(
+                    "rule `{}` already matches {matched}",
+                    earlier.id
+                )));
+            }
         }
         rules.push(rule);
     }
@@ -138,10 +197,10 @@ pub(crate) fn parse(text: &str) -> Result<Vec<CallRule>, RuleError> {
     Ok(rules)
 }
 
-fn check(raw: RawCall) -> Result<CallRule, RuleError> {
-    let fault = |reason: String| RuleError::Rule {
+fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
+    let fault = |reason: &str| RuleError::Rule {
         rule: raw.id.clone(),
-        reason,
+        reason: reason.to_owned(),
     };
 
     let id_is_plain = !raw.id.is_empty()
@@ -151,42 +210,91 @@ fn check(raw: RawCall) -> Result<CallRule, RuleError> {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '/' | '-'));
     if !id_is_plain {
         return Err(fault(
-            "the id must be lowercase letters, digits, `/` and `-`".to_owned(),
+            "the id must be lowercase letters, digits, `/` and `-`",
         ));
     }
-    let Some((package, simple_name)) = raw.class.rsplit_once('.') else {
-        return Err(fault(format!(
-            "class `{}` is not fully qualified",
-            raw.class
-        )));
+
+    if raw.classes.is_empty() {
+        return Err(fault("a rule needs at least one class"));
+    }
+    let mut classes: Vec<ClassName> = Vec::with_capacity(raw.classes.len());
+    for class in &raw.classes {
+        let Some((package, simple)) = class.rsplit_once('.') else {
+            return Err(fault(&format!("class `{class}` is not fully qualified")));
+        };
+        if !class.split('.').all(is_identifier) {
+            return Err(fault(&format!("`{class}` is not a class name")));
+        }
+        if classes.iter().any(|earlier| earlier.full == *class) {
+            return Err(fault(&format!("`{class}` is listed twice")));
+        }
+        classes.push(ClassName {
+            full: class.clone(),
+            package: package.to_owned(),
+            simple: simple.to_owned(),
+        });
+    }
+
+    let target = match (is_call, raw.method) {
+        (true, Some(method)) if is_identifier(&method) => Target::Call { method },
+        (true, Some(method)) => {
+            return Err(fault(&format!("`{method}` is not a method name")));
+        }
+        (true, None) => return Err(fault("a [[call]] rule needs a method")),
+        (false, None) => Target::New,
+        (false, Some(_)) => return Err(fault("a [[new]] rule takes no method")),
     };
-    if !raw.class.split('.').all(is_identifier) {
-        return Err(fault(format!("`{}` is not a class name", raw.class)));
+
+    let algorithm = match (raw.algorithm, raw.algorithm_argument, raw.names) {
+        (Some(name), None, None) => AlgorithmSource::Fixed(name),
+        (None, Some(index), Some(names)) => AlgorithmSource::Argument { index, names },
+        (Some(_), Some(_), _) => {
+            return Err(fault(
+                "a rule names its algorithm or the argument that holds it, not both",
+            ));
+        }
+        (None, None, _) => {
+            return Err(fault("a rule needs `algorithm` or `algorithm_argument`"));
+        }
+        (_, _, _) => {
+            return Err(fault(
+                "`names` goes with `algorithm_argument`, and only with it",
+            ));
+        }
+    };
+    if let (AlgorithmSource::Argument { index, .. }, Some(curve)) = (&algorithm, raw.curve_argument)
+        && *index == curve
+    {
+        return Err(fault(
+            "`curve_argument` and `algorithm_argument` name the same argument",
+        ));
     }
-    if !is_identifier(&raw.method) {
-        return Err(fault(format!("`{}` is not a method name", raw.method)));
+    if let Some(initializer) = &raw.initializer
+        && !is_identifier(initializer)
+    {
+        return Err(fault(&format!("`{initializer}` is not a method name")));
     }
+
     let primitive = raw
         .primitive
         .as_deref()
         .map(str::parse::<Primitive>)
         .transpose()
-        .map_err(|error| fault(error.to_string()))?;
+        .map_err(|error| fault(&error.to_string()))?;
     let functions = raw
         .functions
         .iter()
         .map(|name| name.parse::<Function>())
         .collect::<Result<BTreeSet<_>, _>>()
-        .map_err(|error| fault(error.to_string()))?;
+        .map_err(|error| fault(&error.to_string()))?;
 
-    Ok(CallRule {
+    Ok(Rule {
         id: RuleId::new(raw.id.as_str()),
-        package: package.to_owned(),
-        simple_name: simple_name.to_owned(),
-        class: raw.class,
-        method: raw.method,
-        algorithm_argument: raw.algorithm_argument,
-        names: raw.names,
+        target,
+        classes,
+        algorithm,
+        curve_argument: raw.curve_argument,
+        initializer: raw.initializer,
         primitive,
         functions,
     })
@@ -211,11 +319,19 @@ mod tests {
     const CIPHER: &str = r#"
         [[call]]
         id = "java/jca/cipher"
-        class = "javax.crypto.Cipher"
+        classes = ["javax.crypto.Cipher"]
         method = "getInstance"
         algorithm_argument = 0
         names = "transformation"
         functions = ["encrypt", "decrypt"]
+    "#;
+
+    const SPEC: &str = r#"
+        [[new]]
+        id = "java/jca/ec-gen-parameter-spec"
+        classes = ["java.security.spec.ECGenParameterSpec"]
+        algorithm = "EC"
+        curve_argument = 0
     "#;
 
     fn reason(text: &str) -> String {
@@ -232,10 +348,21 @@ mod tests {
             panic!("expected one rule, got {rules:?}");
         };
         assert_eq!(rule.id.as_str(), "java/jca/cipher");
-        assert_eq!(rule.package, "javax.crypto");
-        assert_eq!(rule.simple_name, "Cipher");
-        assert_eq!(rule.api(), "Cipher.getInstance");
-        assert_eq!(rule.names, NameSyntax::Transformation);
+        let [class] = rule.classes.as_slice() else {
+            panic!("expected one class, got {:?}", rule.classes);
+        };
+        assert_eq!(class.package, "javax.crypto");
+        assert_eq!(class.simple, "Cipher");
+        assert_eq!(rule.symbol(class), "Cipher.getInstance");
+        assert_eq!(
+            rule.algorithm,
+            AlgorithmSource::Argument {
+                index: 0,
+                names: NameSyntax::Transformation
+            }
+        );
+        assert_eq!(rule.curve_argument, None);
+        assert_eq!(rule.initializer, None);
         assert_eq!(rule.primitive, None);
         assert_eq!(
             rule.functions,
@@ -244,15 +371,53 @@ mod tests {
     }
 
     #[test]
+    fn a_constructor_rule_names_its_algorithm_and_its_curve_argument() {
+        let rules = parse(SPEC).unwrap();
+        let [rule] = rules.as_slice() else {
+            panic!("expected one rule, got {rules:?}");
+        };
+        assert_eq!(rule.target, Target::New);
+        assert_eq!(rule.algorithm, AlgorithmSource::Fixed("EC".to_owned()));
+        assert_eq!(rule.curve_argument, Some(0));
+        assert_eq!(rule.symbol(&rule.classes[0]), "new ECGenParameterSpec");
+    }
+
+    #[test]
+    fn call_rules_come_before_constructor_rules() {
+        let rules = parse(&format!("{SPEC}{CIPHER}")).unwrap();
+        let ids: Vec<&str> = rules.iter().map(|rule| rule.id.as_str()).collect();
+        assert_eq!(ids, ["java/jca/cipher", "java/jca/ec-gen-parameter-spec"]);
+    }
+
+    #[test]
+    fn a_rule_can_match_several_classes() {
+        let text = CIPHER.replace(
+            "[\"javax.crypto.Cipher\"]",
+            "[\"javax.crypto.Cipher\", \"org.example.legacy.LegacyCipher\"]",
+        );
+        let rules = parse(&text).unwrap();
+        let symbols: Vec<String> = rules[0]
+            .classes
+            .iter()
+            .map(|class| rules[0].symbol(class))
+            .collect();
+        assert_eq!(symbols, ["Cipher.getInstance", "LegacyCipher.getInstance"]);
+    }
+
+    #[test]
     fn a_field_no_rule_has_is_refused() {
-        let text = CIPHER.replace("method =", "provider = \"BC\"\nmethod =");
-        let error = parse(&text).unwrap_err();
-        assert!(matches!(error, RuleError::Syntax { .. }), "{error}");
+        for text in [
+            CIPHER.replace("method =", "provider = \"BC\"\nmethod ="),
+            CIPHER.replace("classes =", "class = \"javax.crypto.Cipher\"\nclasses ="),
+        ] {
+            let error = parse(&text).unwrap_err();
+            assert!(matches!(error, RuleError::Syntax { .. }), "{error}");
+        }
     }
 
     #[test]
     fn a_missing_field_is_refused() {
-        let text = CIPHER.replace("algorithm_argument = 0", "");
+        let text = CIPHER.replace("classes = [\"javax.crypto.Cipher\"]", "");
         let error = parse(&text).unwrap_err();
         assert!(matches!(error, RuleError::Syntax { .. }), "{error}");
     }
@@ -271,12 +436,66 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_with_no_class_or_a_class_twice_is_refused() {
+        let none = CIPHER.replace("[\"javax.crypto.Cipher\"]", "[]");
+        assert_eq!(reason(&none), "a rule needs at least one class");
+
+        let twice = CIPHER.replace(
+            "[\"javax.crypto.Cipher\"]",
+            "[\"javax.crypto.Cipher\", \"javax.crypto.Cipher\"]",
+        );
+        assert_eq!(reason(&twice), "`javax.crypto.Cipher` is listed twice");
+    }
+
+    #[test]
     fn names_that_are_not_identifiers_are_refused() {
         let class = CIPHER.replace("javax.crypto.Cipher", "javax..Cipher");
         assert_eq!(reason(&class), "`javax..Cipher` is not a class name");
 
         let method = CIPHER.replace("getInstance", "get\\\"Instance");
         assert_eq!(reason(&method), "`get\"Instance` is not a method name");
+
+        let initializer = CIPHER.replace("names =", "initializer = \"init it\"\nnames =");
+        assert_eq!(reason(&initializer), "`init it` is not a method name");
+    }
+
+    #[test]
+    fn a_call_needs_a_method_and_a_constructor_takes_none() {
+        let no_method = CIPHER.replace("method = \"getInstance\"", "");
+        assert_eq!(reason(&no_method), "a [[call]] rule needs a method");
+
+        let with_method = SPEC.replace("algorithm =", "method = \"of\"\nalgorithm =");
+        assert_eq!(reason(&with_method), "a [[new]] rule takes no method");
+    }
+
+    #[test]
+    fn a_rule_takes_its_algorithm_from_one_place() {
+        let both = CIPHER.replace("names =", "algorithm = \"AES\"\nnames =");
+        assert_eq!(
+            reason(&both),
+            "a rule names its algorithm or the argument that holds it, not both"
+        );
+
+        let neither = SPEC.replace("algorithm = \"EC\"", "");
+        assert_eq!(
+            reason(&neither),
+            "a rule needs `algorithm` or `algorithm_argument`"
+        );
+
+        let syntax_alone = SPEC.replace("algorithm =", "names = \"plain\"\nalgorithm =");
+        let no_syntax = CIPHER.replace("names = \"transformation\"", "");
+        for text in [syntax_alone, no_syntax] {
+            assert_eq!(
+                reason(&text),
+                "`names` goes with `algorithm_argument`, and only with it"
+            );
+        }
+
+        let same = CIPHER.replace("names =", "curve_argument = 0\nnames =");
+        assert_eq!(
+            reason(&same),
+            "`curve_argument` and `algorithm_argument` name the same argument"
+        );
     }
 
     #[test]
@@ -289,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn two_rules_cannot_share_an_id_or_a_method() {
+    fn two_rules_cannot_share_an_id_or_what_they_match() {
         let same_id = format!(
             "{CIPHER}{}",
             CIPHER.replace("javax.crypto.Cipher", "javax.crypto.Mac")
@@ -301,6 +520,22 @@ mod tests {
             reason(&same_method),
             "rule `java/jca/cipher` already matches javax.crypto.Cipher.getInstance"
         );
+
+        let same_constructor = format!("{SPEC}{}", SPEC.replace("gen-parameter", "other"));
+        assert_eq!(
+            reason(&same_constructor),
+            "rule `java/jca/ec-gen-parameter-spec` already matches new java.security.spec.ECGenParameterSpec"
+        );
+
+        // A method and a constructor of one class are different things.
+        let both = format!(
+            "{CIPHER}{}",
+            SPEC.replace(
+                "java.security.spec.ECGenParameterSpec",
+                "javax.crypto.Cipher"
+            )
+        );
+        assert_eq!(parse(&both).unwrap().len(), 2);
     }
 
     #[test]

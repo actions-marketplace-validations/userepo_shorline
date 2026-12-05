@@ -3,13 +3,13 @@ source: crates/shorline-java/tests/fixtures.rs
 expression: report
 ---
 app/src/main/java/org/harborline/token/TokenService.java
-   17  java/jca/key-pair-generator  RSA  primitive=pke  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+   17  java/jca/key-pair-generator  RSA-2048  primitive=pke  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("RSA")
    23  java/jca/signature  SHA256withRSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
        Signature.getInstance: Signature.getInstance("SHA256withRSA")
    30  java/jca/signature  SHA256withRSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
        Signature.getInstance: Signature.getInstance("SHA256withRSA")
-   37  java/jca/mac  unknown  primitive=mac  functions=[tag]  verdict=unknown  confidence=medium
+   37  java/jca/mac  HMAC-SHA256  primitive=mac  functions=[tag]  verdict=fine  confidence=high
        Mac.getInstance: Mac.getInstance(SEAL)
    43  java/jca/message-digest  SHA-256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
        MessageDigest.getInstance: MessageDigest.getInstance("SHA-256")
@@ -53,6 +53,16 @@ rules/java/jca/cipher/Match.java
    77  java/jca/cipher  unknown  primitive=unknown  functions=[encrypt,decrypt]  verdict=unknown  confidence=medium
        Cipher.getInstance: Cipher.getInstance(transformation)
 rules/java/jca/cipher/NoMatch.java
+rules/java/jca/ec-gen-parameter-spec/Match.java
+   12  java/jca/ec-gen-parameter-spec  EC-secp256r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new ECGenParameterSpec: new ECGenParameterSpec("secp256r1")
+   16  java/jca/ec-gen-parameter-spec  EC-secp521r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new ECGenParameterSpec: new ECGenParameterSpec("NIST P-521")
+   20  java/jca/ec-gen-parameter-spec  EC-secp384r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new ECGenParameterSpec: new ECGenParameterSpec(LEGACY_CURVE)
+   25  java/jca/ec-gen-parameter-spec  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new ECGenParameterSpec: new java.security.spec.ECGenParameterSpec(curve)
+rules/java/jca/ec-gen-parameter-spec/NoMatch.java
 rules/java/jca/key-agreement/Match.java
     8  java/jca/key-agreement  ECDH-X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        KeyAgreement.getInstance: KeyAgreement.getInstance("X25519")
@@ -72,7 +82,7 @@ rules/java/jca/key-factory/Match.java
        KeyFactory.getInstance: java.security.KeyFactory.getInstance("EdDSA")
 rules/java/jca/key-factory/NoMatch.java
 rules/java/jca/key-generator/Match.java
-   10  java/jca/key-generator  AES  primitive=block-cipher  functions=[keygen]  verdict=fine  confidence=high
+   10  java/jca/key-generator  AES-256  primitive=block-cipher  functions=[keygen]  verdict=fine  confidence=high
        KeyGenerator.getInstance: KeyGenerator.getInstance("AES")
    16  java/jca/key-generator  HMAC-SHA256  primitive=mac  functions=[keygen]  verdict=fine  confidence=high
        KeyGenerator.getInstance: KeyGenerator.getInstance("HmacSHA256")
@@ -82,19 +92,23 @@ rules/java/jca/key-generator/Match.java
        KeyGenerator.getInstance: KeyGenerator.getInstance("ChaCha20")
 rules/java/jca/key-generator/NoMatch.java
 rules/java/jca/key-pair-generator/Match.java
-   10  java/jca/key-pair-generator  RSA  primitive=pke  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+   12  java/jca/key-pair-generator  RSA-3072  primitive=pke  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("RSA")
-   16  java/jca/key-pair-generator  EC  primitive=unknown  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+   18  java/jca/key-pair-generator  EC  primitive=unknown  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("EC")
-   20  java/jca/key-pair-generator  EdDSA-Ed25519  primitive=signature  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+   22  java/jca/key-pair-generator  EC-secp256r1  primitive=unknown  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("EC")
+   30  java/jca/key-pair-generator  EC-secp384r1  primitive=unknown  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("EC")
+   36  java/jca/key-pair-generator  EdDSA-Ed25519  primitive=signature  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("Ed25519")
-   24  java/jca/key-pair-generator  ECDH-X25519  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+   40  java/jca/key-pair-generator  ECDH-X25519  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("X25519")
-   28  java/jca/key-pair-generator  DH  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+   44  java/jca/key-pair-generator  DH  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("DiffieHellman")
-   32  java/jca/key-pair-generator  DSA  primitive=signature  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+   48  java/jca/key-pair-generator  DSA  primitive=signature  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("DSA")
-   36  java/jca/key-pair-generator  ML-KEM-768  primitive=kem  functions=[keygen]  verdict=fine  confidence=high
+   52  java/jca/key-pair-generator  ML-KEM-768  primitive=kem  functions=[keygen]  verdict=fine  confidence=high
        KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("ML-KEM-768")
 rules/java/jca/key-pair-generator/NoMatch.java
 rules/java/jca/mac/Match.java
@@ -157,3 +171,15 @@ rules/java/jca/signature/Match.java
    49  java/jca/signature  SHA256WITHSM2  primitive=signature  functions=[sign,verify]  verdict=unknown  confidence=high
        Signature.getInstance: Signature.getInstance("SHA256withSM2")
 rules/java/jca/signature/NoMatch.java
+rules/java/name-constant/Match.java
+    5  java/name-constant  SHA256withECDSA  primitive=signature  functions=[]  verdict=quantum-vulnerable  confidence=low
+       CryptoNames.TOKEN_SIGNATURE: static final String TOKEN_SIGNATURE = "SHA256withECDSA";
+    6  java/name-constant  AES-GCM  primitive=ae  functions=[]  verdict=fine  confidence=low
+       CryptoNames.PAYLOAD: static final String PAYLOAD = "AES/GCM/NoPadding";
+    7  java/name-constant  SHA-256  primitive=hash  functions=[]  verdict=fine  confidence=low
+       CryptoNames.DIGEST: public static final String DIGEST = "SHA-256";
+   10  java/name-constant  RSA-OAEP  primitive=pke  functions=[]  verdict=quantum-vulnerable  confidence=low
+       CryptoNames.Legacy.WRAP: String WRAP = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding";
+   11  java/name-constant  RSA-PSS  primitive=signature  functions=[]  verdict=quantum-vulnerable  confidence=low
+       CryptoNames.Legacy.PROBABILISTIC: String PROBABILISTIC = "RSASSA-PSS";
+rules/java/name-constant/NoMatch.java

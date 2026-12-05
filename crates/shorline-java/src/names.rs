@@ -1,6 +1,6 @@
 //! Algorithm names as Java code writes them, read into the shared model.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 use shorline_core::{Algorithm, Digest, KeyDerivation, Mode, Padding, Parameters, Primitive};
@@ -35,6 +35,8 @@ impl Named {
 struct NameFile {
     #[serde(default)]
     algorithm: Vec<RawName>,
+    #[serde(default)]
+    curve: Vec<RawCurve>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -48,12 +50,27 @@ struct RawName {
     mode: Option<String>,
     padding: Option<String>,
     primitive: Option<String>,
+    #[serde(default)]
+    ambiguous: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCurve {
+    name: String,
+    #[serde(default)]
+    aliases: Vec<String>,
 }
 
 /// The names Shorline understands, keyed without regard to case.
 #[derive(Debug, Clone)]
 pub(crate) struct NameTable {
     by_name: HashMap<String, Named>,
+    /// Names that also mean something other than an algorithm, in lower case.
+    ambiguous: HashSet<String>,
+    /// Each spelling of a curve the table knows, in lower case, and the
+    /// name reports give it.
+    curves: HashMap<String, String>,
 }
 
 impl NameTable {
@@ -65,6 +82,7 @@ impl NameTable {
         })?;
 
         let mut by_name = HashMap::new();
+        let mut ambiguous = HashSet::new();
         for raw in file.algorithm {
             let first = raw.names.first().cloned().unwrap_or_default();
             let fault = |reason: String| RuleError::Name {
@@ -84,8 +102,69 @@ impl NameTable {
                     return Err(fault(format!("`{name}` is listed twice")));
                 }
             }
+            for name in &raw.ambiguous {
+                if !raw.names.iter().any(|own| own.eq_ignore_ascii_case(name)) {
+                    return Err(fault(format!(
+                        "`{name}` is marked ambiguous but is not one of the entry's names"
+                    )));
+                }
+                ambiguous.insert(name.to_ascii_lowercase());
+            }
         }
-        Ok(Self { by_name })
+
+        let mut curves = HashMap::new();
+        for raw in file.curve {
+            let fault = |reason: String| RuleError::Name {
+                name: raw.name.clone(),
+                reason,
+            };
+            for spelling in std::iter::once(&raw.name).chain(&raw.aliases) {
+                if spelling.trim().is_empty() || spelling.trim() != spelling {
+                    return Err(fault(
+                        "a curve name is empty or has space around it".to_owned(),
+                    ));
+                }
+                let key = spelling.to_ascii_lowercase();
+                if curves.insert(key, raw.name.clone()).is_some() {
+                    return Err(fault(format!("`{spelling}` is listed twice")));
+                }
+            }
+        }
+        Ok(Self {
+            by_name,
+            ambiguous,
+            curves,
+        })
+    }
+
+    /// Reads `written` in whichever syntax explains it: a plain name or a
+    /// transformation first, then a signature.
+    ///
+    /// For text whose use is not known, such as a constant's value.
+    pub(crate) fn resolve_any(&self, written: &str) -> Named {
+        let named = self.resolve(NameSyntax::Transformation, written);
+        if matches!(named.algorithm, Algorithm::Other(_)) {
+            self.resolve(NameSyntax::Signature, written)
+        } else {
+            named
+        }
+    }
+
+    /// Whether `written` is a name that also means something other than
+    /// an algorithm, such as `EC` for a key type.
+    pub(crate) fn is_ambiguous(&self, written: &str) -> bool {
+        self.ambiguous
+            .contains(&written.trim().to_ascii_lowercase())
+    }
+
+    /// The name reports give the curve written as `written`: the table's
+    /// own spelling when it knows the curve, else the text as written.
+    pub(crate) fn curve(&self, written: &str) -> String {
+        let written = written.trim();
+        self.curves
+            .get(&written.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_else(|| written.to_owned())
     }
 
     /// Reads `written`, a name in the given syntax.
@@ -1162,6 +1241,94 @@ mod tests {
             Parameters::default()
                 .with_key_size(256)
                 .with_truncated_from(512)
+        );
+    }
+
+    #[test]
+    fn a_name_marked_ambiguous_is_known_in_any_case() {
+        let table = table();
+        for written in ["EC", "ec", " Rsa ", "DH", "SHA"] {
+            assert!(table.is_ambiguous(written), "{written}");
+        }
+        // Only the spelling marked: other names of the same entry are not.
+        for written in ["ECDSA", "DiffieHellman", "SHA-256", "AES"] {
+            assert!(!table.is_ambiguous(written), "{written}");
+        }
+    }
+
+    #[test]
+    fn only_an_entry_s_own_name_can_be_marked_ambiguous() {
+        assert_eq!(
+            entry_fault("[[algorithm]]\nnames = [\"X\"]\nfamily = \"RSA\"\nambiguous = [\"Y\"]"),
+            "`Y` is marked ambiguous but is not one of the entry's names"
+        );
+        let table = NameTable::parse(
+            "[[algorithm]]\nnames = [\"X\"]\nfamily = \"RSA\"\nambiguous = [\"x\"]",
+        )
+        .unwrap();
+        assert!(table.is_ambiguous("X"));
+    }
+
+    #[test]
+    fn a_curve_is_reported_under_the_table_s_spelling() {
+        let table = table();
+        for written in [
+            "secp256r1",
+            "SECP256R1",
+            "prime256v1",
+            "P-256",
+            "NIST P-256",
+        ] {
+            assert_eq!(table.curve(written), "secp256r1", "{written}");
+        }
+        assert_eq!(table.curve("X9.62 prime256v1"), "secp256r1");
+        assert_eq!(table.curve("1.2.840.10045.3.1.7"), "secp256r1");
+        assert_eq!(table.curve("nist p-384"), "secp384r1");
+        assert_eq!(table.curve("1.3.132.0.34"), "secp384r1");
+        assert_eq!(table.curve("P-521"), "secp521r1");
+        assert_eq!(table.curve("1.3.132.0.35"), "secp521r1");
+        // A curve the table does not know keeps its spelling, trimmed.
+        assert_eq!(table.curve("brainpoolP256r1"), "brainpoolP256r1");
+        assert_eq!(table.curve(" brainpoolP256r1 "), "brainpoolP256r1");
+    }
+
+    #[test]
+    fn a_curve_spelling_that_is_repeated_or_padded_is_refused() {
+        assert_eq!(
+            entry_fault("[[curve]]\nname = \"a\"\naliases = [\"A\"]"),
+            "`A` is listed twice"
+        );
+        assert_eq!(
+            entry_fault("[[curve]]\nname = \"a\"\n[[curve]]\nname = \"b\"\naliases = [\"a\"]"),
+            "`a` is listed twice"
+        );
+        let padded = "a curve name is empty or has space around it";
+        assert_eq!(entry_fault("[[curve]]\nname = \" a\""), padded);
+        assert_eq!(entry_fault("[[curve]]\nname = \"\""), padded);
+        assert_eq!(
+            entry_fault("[[curve]]\nname = \"a\"\naliases = [\"b \"]"),
+            padded
+        );
+    }
+
+    #[test]
+    fn a_name_of_unknown_use_is_read_as_a_transformation_then_a_signature() {
+        let table = table();
+        let any = |written| {
+            let named = table.resolve_any(written);
+            named.algorithm.variant_name(&named.parameters)
+        };
+        assert_eq!(any("AES/GCM/NoPadding"), "AES-GCM");
+        assert_eq!(any("RSA"), "RSA");
+        // Not a transformation, so read as the signature it is.
+        assert_eq!(table.resolve_any("SHA256withRSA").algorithm, Algorithm::Rsa);
+        assert_eq!(
+            any("SHA256withRSA"),
+            reported(NameSyntax::Signature, "SHA256withRSA")
+        );
+        assert_eq!(
+            table.resolve_any("Blowfish").algorithm,
+            Algorithm::Other("BLOWFISH".to_owned())
         );
     }
 

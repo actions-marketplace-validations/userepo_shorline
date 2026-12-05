@@ -76,7 +76,7 @@ fn render(finding: &Finding) -> String {
             .map_or("unknown", |primitive| primitive.as_str()),
         functions.join(","),
         finding.confidence,
-        finding.api.as_deref().unwrap_or("-"),
+        finding.symbol.as_deref().unwrap_or("-"),
         finding.snippet.as_deref().unwrap_or("-"),
     )
 }

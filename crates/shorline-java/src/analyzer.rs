@@ -1,15 +1,19 @@
 //! The engine: parses a Java file and applies the rules to it.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::ops::Range;
 use std::path::Path;
 
-use shorline_core::{Confidence, Finding, FindingKind, LineNumber, Location, RuleId};
+use shorline_core::{
+    Algorithm, Confidence, Finding, FindingKind, LineNumber, Location, Parameters, RuleId,
+};
 use tree_sitter::{Language, Node, Parser};
 
-use crate::names::NameTable;
-use crate::rules::{self, CallRule, RuleError};
+use crate::names::{NameTable, Named};
+use crate::rules::{self, AlgorithmSource, ClassName, Rule, RuleError, Target};
+use crate::scope::{Frame, MAX_PATH_TYPES, Names, Resolved, VariableKind, qualified_name};
 
 /// The longest matched source text a finding carries, in characters.
 const MAX_SNIPPET_CHARS: usize = 200;
@@ -25,6 +29,9 @@ const MAX_SNIPPET_SOURCE_BYTES: usize = 4096;
 /// A name becomes a component's name in reports. Real names stay well
 /// under this; a longer literal is some other text.
 const MAX_NAME_CHARS: usize = 128;
+
+/// The rule a name constant is reported under.
+const NAME_CONSTANT_RULE: &str = "java/name-constant";
 
 /// Why a Java file could not be scanned.
 #[derive(Debug, thiserror::Error)]
@@ -51,7 +58,7 @@ pub struct Scan {
     pub syntax_errors: bool,
 }
 
-/// Finds the calls in Java source that select a cryptographic algorithm.
+/// Finds the code in Java source that selects a cryptographic algorithm.
 ///
 /// An analyzer holds the rules and scans any number of files. It keeps no
 /// state between scans, so one analyzer can serve several threads.
@@ -82,25 +89,63 @@ pub struct Scan {
 #[derive(Debug)]
 pub struct Analyzer {
     language: Language,
-    rules: Vec<CallRule>,
+    rules: Vec<Rule>,
+    /// What each rule's fixed algorithm means, in the order of `rules`.
+    fixed: Vec<Option<Named>>,
     names: NameTable,
+    name_constant: RuleId,
 }
 
-/// A call of a method some rule names.
+/// Code a rule might match: a call made on something, or a constructor.
 #[derive(Clone, Copy)]
-struct Call<'tree> {
+struct Candidate<'tree> {
     node: Node<'tree>,
+    /// What the call is made on, or the type constructed.
+    class: Node<'tree>,
+    /// The method called; `None` for a constructor.
+    method: Option<Node<'tree>>,
+    arguments: Node<'tree>,
+}
+
+/// A call of some rule's initializer on a plain name: `kpg.initialize(…)`.
+#[derive(Clone, Copy)]
+struct Initialization<'tree> {
     object: Node<'tree>,
     method: Node<'tree>,
     arguments: Node<'tree>,
 }
 
+/// Code that matched a rule.
+#[derive(Clone, Copy)]
+struct Match<'tree> {
+    candidate: Candidate<'tree>,
+    rule: usize,
+    class: usize,
+}
+
 /// What one pass over a file's syntax tree collects.
 struct Outline<'tree> {
-    /// The calls a rule might match, in the order of the file.
-    calls: Vec<Call<'tree>>,
+    /// The calls and constructors a rule might match, in the order of the file.
+    candidates: Vec<Candidate<'tree>>,
+    initializations: Vec<Initialization<'tree>>,
     /// The types the file declares under the name of some rule's class.
     declared: Vec<Declared>,
+    names: Names<'tree>,
+}
+
+/// What an initializer call sets on the object it is made on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Setting {
+    /// A key size, or what a matched constructor passed in carries.
+    Known {
+        key_size: Option<u32>,
+        curve: Option<String>,
+        /// The matched constructor that carried it, which folds into the
+        /// generator's finding.
+        from: Option<usize>,
+    },
+    /// Something that cannot be read here.
+    Unknown,
 }
 
 impl Analyzer {
@@ -118,6 +163,22 @@ impl Analyzer {
     fn with_tables(rules: &str, names: &str) -> Result<Self, RuleError> {
         let rules = rules::parse(rules)?;
         let names = NameTable::parse(names)?;
+        let mut fixed = Vec::with_capacity(rules.len());
+        for rule in &rules {
+            fixed.push(match &rule.algorithm {
+                AlgorithmSource::Fixed(name) => {
+                    let meaning = names.resolve(rules::NameSyntax::Plain, name);
+                    if matches!(meaning.algorithm, Algorithm::Other(_)) {
+                        return Err(RuleError::Rule {
+                            rule: rule.id.to_string(),
+                            reason: format!("algorithm `{name}` is not in the name table"),
+                        });
+                    }
+                    Some(meaning)
+                }
+                AlgorithmSource::Argument { .. } => None,
+            });
+        }
         let language = Language::new(tree_sitter_java::LANGUAGE);
         Parser::new()
             .set_language(&language)
@@ -125,13 +186,19 @@ impl Analyzer {
         Ok(Self {
             language,
             rules,
+            fixed,
             names,
+            name_constant: RuleId::new(NAME_CONSTANT_RULE),
         })
     }
 
-    /// The identifier of every rule this analyzer applies.
+    /// The identifier of every rule this analyzer applies: those of its
+    /// rule table, then the one name constants are reported under.
     pub fn rule_ids(&self) -> impl Iterator<Item = &RuleId> {
-        self.rules.iter().map(|rule| &rule.id)
+        self.rules
+            .iter()
+            .map(|rule| &rule.id)
+            .chain(std::iter::once(&self.name_constant))
     }
 
     /// Scans one Java file.
@@ -140,7 +207,7 @@ impl Analyzer {
     /// `source` is the file's content. A file that is not valid Java is
     /// still scanned as far as it parses, and [`Scan::syntax_errors`] says so.
     ///
-    /// A call matches a rule when the class it is made on is the rule's
+    /// A call or constructor matches a rule when its class is the rule's
     /// class: written in full, or by its own name with an import that
     /// brings that class in.
     ///
@@ -156,26 +223,69 @@ impl Analyzer {
         let tree = parser.parse(source, None).ok_or(ScanError::NoTree)?;
         let root = tree.root_node();
 
-        let Outline { calls, declared } = self.outline(root, source);
+        let Outline {
+            candidates,
+            initializations,
+            declared,
+            names,
+        } = self.outline(root, source);
         let imports = Imports::read(root, source);
-        let meanings: Vec<Meaning> = self
+        let meanings: Vec<Vec<Meaning>> = self
             .rules
             .iter()
-            .map(|rule| Meaning::read(rule, &imports, &declared))
-            .collect();
-        let findings = calls
-            .iter()
-            .filter_map(|call| {
-                let (rule, _) = self.rules.iter().zip(&meanings).find(|(rule, meaning)| {
-                    is_text(call.method, &rule.method, source)
-                        && names_class(call, rule, meaning, source)
-                })?;
-                Some(self.finding(rule, call, path, source))
+            .map(|rule| {
+                rule.classes
+                    .iter()
+                    .map(|class| Meaning::read(class, &imports, &declared))
+                    .collect()
             })
             .collect();
+        let matches: Vec<Match<'_>> = candidates
+            .iter()
+            .filter_map(|candidate| self.matching(*candidate, &meanings, source))
+            .collect();
+
+        let mut uses = Vec::new();
+        for found in &matches {
+            let rule = self.rules.get(found.rule);
+            let indexes = rule.into_iter().flat_map(|rule| {
+                let algorithm = match rule.algorithm {
+                    AlgorithmSource::Argument { index, .. } => Some(index),
+                    AlgorithmSource::Fixed(_) => None,
+                };
+                algorithm.into_iter().chain(rule.curve_argument)
+            });
+            for index in indexes {
+                uses.extend(argument(found.candidate.arguments, index).and_then(name_used));
+            }
+        }
+        for initialization in &initializations {
+            uses.push(initialization.object);
+            uses.extend(argument(initialization.arguments, 0).and_then(name_used));
+        }
+        let resolved = names.resolve(&uses, source);
+
+        let file = File {
+            analyzer: self,
+            path,
+            source,
+            resolved: &resolved,
+        };
+        let mut used_constants = HashSet::new();
+        let mut findings: Vec<Option<(usize, Finding)>> = matches
+            .iter()
+            .map(|found| file.finding(found, &mut used_constants))
+            .collect();
+        file.initialize(&matches, &initializations, &mut findings);
+        let mut findings: Vec<(usize, Finding)> = findings.into_iter().flatten().collect();
+        findings.extend(file.name_constants(&used_constants));
+        // Calls come in the order of the file already; constants join them
+        // where they are declared. The sort is stable, so nested calls
+        // that start at one place keep their order.
+        findings.sort_by_key(|(start, _)| *start);
 
         Ok(Scan {
-            findings,
+            findings: findings.into_iter().map(|(_, finding)| finding).collect(),
             syntax_errors: root.has_error(),
         })
     }
@@ -188,100 +298,222 @@ impl Analyzer {
     /// of nesting it reports nothing at all.
     fn outline<'tree>(&self, root: Node<'tree>, source: &[u8]) -> Outline<'tree> {
         let mut outline = Outline {
-            calls: Vec::new(),
+            candidates: Vec::new(),
+            initializations: Vec::new(),
             declared: Vec::new(),
+            names: Names::default(),
         };
         // The nodes from the root down to the parent of the one being
         // visited. Asking a node for its parent would search from the
         // root each time.
-        let mut ancestors: Vec<Node<'tree>> = Vec::new();
+        let mut frames: Vec<Frame<'tree>> = Vec::new();
         let mut cursor = root.walk();
         loop {
             let node = cursor.node();
+            let frame = outline.names.frame(node, &frames, source);
+            outline.names.visit(node, &frames, source);
             match node.kind() {
                 "method_invocation" => {
-                    if let Some(call) = self.rule_call(node, source) {
-                        outline.calls.push(call);
+                    if let Some(candidate) = self.rule_call(node, source) {
+                        outline.candidates.push(candidate);
+                    }
+                    if let Some(initialization) = self.initialization(node, source) {
+                        outline.initializations.push(initialization);
                     }
                 }
-                "class_declaration"
-                | "interface_declaration"
-                | "enum_declaration"
-                | "record_declaration"
-                | "annotation_type_declaration" => {
-                    if let Some(rule) = node.child_by_field_name("name").and_then(|name| {
-                        self.rules
-                            .iter()
-                            .find(|rule| is_text(name, &rule.simple_name, source))
-                    }) {
-                        outline
-                            .declared
-                            .push(Declared::read(&rule.simple_name, node, &ancestors));
+                "object_creation_expression" => {
+                    if let Some(candidate) = self.rule_creation(node, source) {
+                        outline.candidates.push(candidate);
                     }
                 }
                 _ => {}
             }
+            // A type the file declares under the name of a class some rule
+            // matches: where it is in scope, the name is not that class.
+            if let Some(scope) = outline.names.type_scope(&frame)
+                && let Some(class) = node.child_by_field_name("name").and_then(|name| {
+                    self.classes()
+                        .find(|class| is_text(name, &class.simple, source))
+                })
+            {
+                outline.declared.push(Declared {
+                    name: class.simple.clone(),
+                    scope,
+                });
+            }
 
             if cursor.goto_first_child() {
-                ancestors.push(node);
+                frames.push(frame);
                 continue;
             }
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
                     return outline;
                 }
-                ancestors.pop();
+                frames.pop();
             }
         }
     }
 
+    /// Every class some rule matches.
+    fn classes(&self) -> impl Iterator<Item = &ClassName> {
+        self.rules.iter().flat_map(|rule| &rule.classes)
+    }
+
     /// `node` as a call, when it is made on something and its method is
     /// one a rule names.
-    fn rule_call<'tree>(&self, node: Node<'tree>, source: &[u8]) -> Option<Call<'tree>> {
+    fn rule_call<'tree>(&self, node: Node<'tree>, source: &[u8]) -> Option<Candidate<'tree>> {
         let method = node.child_by_field_name("name")?;
-        if !self
-            .rules
-            .iter()
-            .any(|rule| is_text(method, &rule.method, source))
-        {
+        let named = self.rules.iter().any(|rule| match &rule.target {
+            Target::Call { method: name } => is_text(method, name, source),
+            Target::New => false,
+        });
+        if !named {
             return None;
         }
-        Some(Call {
+        Some(Candidate {
             node,
-            object: node.child_by_field_name("object")?,
+            class: node.child_by_field_name("object")?,
+            method: Some(method),
+            arguments: node.child_by_field_name("arguments")?,
+        })
+    }
+
+    /// `node` as a constructor, when the type it makes has the name of a
+    /// class a constructor rule matches.
+    fn rule_creation<'tree>(&self, node: Node<'tree>, source: &[u8]) -> Option<Candidate<'tree>> {
+        let class = node.child_by_field_name("type")?;
+        let simple = last_type_name(class)?;
+        let named = self
+            .rules
+            .iter()
+            .filter(|rule| rule.target == Target::New)
+            .flat_map(|rule| &rule.classes)
+            .any(|class| is_text(simple, &class.simple, source));
+        if !named {
+            return None;
+        }
+        Some(Candidate {
+            node,
+            class,
+            method: None,
+            arguments: node.child_by_field_name("arguments")?,
+        })
+    }
+
+    /// `node` as a call of some rule's initializer on a plain name.
+    fn initialization<'tree>(
+        &self,
+        node: Node<'tree>,
+        source: &[u8],
+    ) -> Option<Initialization<'tree>> {
+        let method = node.child_by_field_name("name")?;
+        let object = node
+            .child_by_field_name("object")
+            .filter(|object| object.kind() == "identifier")?;
+        let named = self
+            .rules
+            .iter()
+            .filter_map(|rule| rule.initializer.as_deref())
+            .any(|name| is_text(method, name, source));
+        named.then_some(Initialization {
+            object,
             method,
             arguments: node.child_by_field_name("arguments")?,
         })
     }
 
-    fn finding(&self, rule: &CallRule, call: &Call<'_>, path: &Path, source: &[u8]) -> Finding {
-        let line = u32::try_from(call.node.start_position().row)
-            .ok()
-            .and_then(|row| row.checked_add(1))
-            .and_then(LineNumber::new);
-        let location = match line {
-            Some(line) => Location::new(path).with_line(line),
-            None => Location::new(path),
+    /// The first rule and class `candidate` matches.
+    fn matching<'tree>(
+        &self,
+        candidate: Candidate<'tree>,
+        meanings: &[Vec<Meaning>],
+        source: &[u8],
+    ) -> Option<Match<'tree>> {
+        self.rules
+            .iter()
+            .zip(meanings)
+            .enumerate()
+            .find_map(|(rule_index, (rule, meanings))| {
+                let same_target = match (&rule.target, candidate.method) {
+                    (Target::Call { method }, Some(node)) => is_text(node, method, source),
+                    (Target::New, None) => true,
+                    _ => false,
+                };
+                if !same_target {
+                    return None;
+                }
+                let class = rule
+                    .classes
+                    .iter()
+                    .zip(meanings)
+                    .position(|(class, meaning)| names_class(&candidate, class, meaning, source))?;
+                Some(Match {
+                    candidate,
+                    rule: rule_index,
+                    class,
+                })
+            })
+    }
+}
+
+/// One file being scanned, with what its names mean.
+struct File<'scan, 'tree> {
+    analyzer: &'scan Analyzer,
+    path: &'scan Path,
+    source: &'scan [u8],
+    resolved: &'scan Resolved<'tree>,
+}
+
+impl<'tree> File<'_, 'tree> {
+    /// The finding for `found`, and where it starts. A constant its name
+    /// was read from goes into `used_constants`.
+    fn finding(
+        &self,
+        found: &Match<'tree>,
+        used_constants: &mut HashSet<usize>,
+    ) -> Option<(usize, Finding)> {
+        let analyzer = self.analyzer;
+        let node = found.candidate.node;
+        let rule = analyzer.rules.get(found.rule)?;
+        let class = rule.classes.get(found.class)?;
+
+        let (mut named, confidence) = match &rule.algorithm {
+            AlgorithmSource::Argument { index, names } => {
+                match self.text_argument(found.candidate.arguments, *index, used_constants) {
+                    // A name the code fixes is what runs; anything else,
+                    // a variable or an expression, is a call whose
+                    // algorithm is not known.
+                    Some(written) => (
+                        Some(analyzer.names.resolve(*names, &written)),
+                        Confidence::High,
+                    ),
+                    None => (None, Confidence::Medium),
+                }
+            }
+            // The class itself names the algorithm.
+            AlgorithmSource::Fixed(_) => (
+                analyzer.fixed.get(found.rule).cloned().flatten(),
+                Confidence::High,
+            ),
         };
-        let named = string_argument(call.arguments, rule.algorithm_argument, source)
-            .map(|written| self.names.resolve(rule.names, &written));
-        // A name passed as a literal is what runs; anything else, a
-        // variable or an expression, is a call whose algorithm is not known.
-        let confidence = if named.is_some() {
-            Confidence::High
-        } else {
-            Confidence::Medium
-        };
+        if let (Some(named), Some(index)) = (&mut named, rule.curve_argument)
+            && named.parameters.curve.is_none()
+            && let Some(written) =
+                self.text_argument(found.candidate.arguments, index, used_constants)
+        {
+            named.parameters.curve = Some(analyzer.names.curve(&written));
+        }
 
         let mut finding = Finding::new(
             rule.id.clone(),
             FindingKind::SourceCall,
-            location,
+            self.location(node),
             confidence,
         )
         .with_functions(rule.functions.iter().copied())
-        .with_api(rule.api())
-        .with_snippet(snippet(call.node, source));
+        .with_symbol(rule.symbol(class))
+        .with_snippet(snippet(node, self.source));
         // What the API does comes first: `Signature.getInstance` signs
         // with RSA, though RSA on its own would encrypt.
         let name_primitive = named.as_ref().and_then(|named| named.primitive);
@@ -293,50 +525,326 @@ impl Analyzer {
                 .with_algorithm(named.algorithm)
                 .with_parameters(named.parameters);
         }
-        finding
+        Some((node.start_byte(), finding))
     }
+
+    /// Adds what initializer calls set to the findings of the generators
+    /// they are made on, and drops the findings that fold into them.
+    ///
+    /// A generator is followed through a local given that one value, in
+    /// the same file. Its initializer calls must all set the same thing:
+    /// where two disagree, or one passes something that cannot be read,
+    /// nothing is added.
+    fn initialize(
+        &self,
+        matches: &[Match<'tree>],
+        initializations: &[Initialization<'tree>],
+        findings: &mut [Option<(usize, Finding)>],
+    ) {
+        let by_match: HashMap<usize, usize> = matches
+            .iter()
+            .enumerate()
+            .map(|(index, found)| (found.candidate.node.id(), index))
+            .collect();
+        let mut on: HashMap<usize, Vec<&Initialization<'tree>>> = HashMap::new();
+        for initialization in initializations {
+            if let Some(variable) = self.resolved.variable(initialization.object) {
+                on.entry(variable).or_default().push(initialization);
+            }
+        }
+
+        let mut folded = Vec::new();
+        for (index, found) in matches.iter().enumerate() {
+            let Some(initializer) = self
+                .analyzer
+                .rules
+                .get(found.rule)
+                .and_then(|rule| rule.initializer.as_deref())
+            else {
+                continue;
+            };
+            let Some(calls) = self
+                .resolved
+                .holder(found.candidate.node)
+                .and_then(|variable| on.get(&variable))
+            else {
+                continue;
+            };
+            let Some(generator) = findings
+                .get(index)
+                .and_then(|finding| finding.as_ref())
+                .and_then(|(_, finding)| finding.algorithm.clone())
+            else {
+                continue;
+            };
+            // A size on a name that is not known would split the one
+            // component the unknown names share.
+            if matches!(generator, Algorithm::Other(_)) {
+                continue;
+            }
+
+            let settings: Vec<Setting> = calls
+                .iter()
+                .filter(|call| is_text(call.method, initializer, self.source))
+                .map(|call| self.setting(call, &generator, &by_match, findings))
+                .collect();
+            let Some(Setting::Known {
+                key_size, curve, ..
+            }) = settings.first()
+            else {
+                continue;
+            };
+            let agree = settings.iter().all(|other| {
+                settings
+                    .first()
+                    .is_some_and(|first| same_setting(first, other))
+            });
+            if !agree {
+                continue;
+            }
+            let (key_size, curve) = (*key_size, curve.clone());
+            if let Some(Some((_, finding))) = findings.get_mut(index) {
+                let parameters = &mut finding.parameters;
+                // What the name fixes stays. A curve it fixes says the
+                // size too: a size beside it would make a second asset
+                // of the same algorithm.
+                if parameters.key_size.is_none() && parameters.curve.is_none() {
+                    parameters.key_size = key_size;
+                }
+                if parameters.curve.is_none() {
+                    parameters.curve = curve;
+                }
+            }
+            folded.extend(settings.iter().filter_map(|setting| match setting {
+                Setting::Known { from, .. } => *from,
+                Setting::Unknown => None,
+            }));
+        }
+        for index in folded {
+            if let Some(slot) = findings.get_mut(index) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// What one initializer call sets on a generator of `generator`.
+    fn setting(
+        &self,
+        call: &Initialization<'tree>,
+        generator: &Algorithm,
+        by_match: &HashMap<usize, usize>,
+        findings: &[Option<(usize, Finding)>],
+    ) -> Setting {
+        let Some(given) = argument(call.arguments, 0) else {
+            return Setting::Unknown;
+        };
+        if let Some(bits) = self.number(given) {
+            return Setting::Known {
+                key_size: Some(bits),
+                curve: None,
+                from: None,
+            };
+        }
+        // A matched constructor, passed inline or through a local.
+        let made = match given.kind() {
+            "object_creation_expression" => Some(given),
+            "identifier" => self
+                .resolved
+                .variable(given)
+                .filter(|&variable| {
+                    self.resolved
+                        .names
+                        .variables
+                        .get(variable)
+                        .is_some_and(|declared| declared.kind == VariableKind::Local)
+                })
+                .and_then(|variable| self.resolved.value(variable, given.start_byte())),
+            _ => None,
+        };
+        let Some(index) = made.and_then(|made| by_match.get(&made.id()).copied()) else {
+            return Setting::Unknown;
+        };
+        let Some(Some((_, inner))) = findings.get(index) else {
+            return Setting::Unknown;
+        };
+        let fits = inner
+            .algorithm
+            .as_ref()
+            .is_some_and(|algorithm| same_key_family(generator, algorithm));
+        let Parameters {
+            key_size, curve, ..
+        } = &inner.parameters;
+        if !fits || (key_size.is_none() && curve.is_none()) {
+            return Setting::Unknown;
+        }
+        Setting::Known {
+            key_size: *key_size,
+            curve: curve.clone(),
+            from: Some(index),
+        }
+    }
+
+    /// Each constant whose value is an algorithm's name and that no
+    /// matched call read, as a finding.
+    ///
+    /// A name that also means other things, such as `EC` for a key type,
+    /// is left out, as is a constant of a type with no name.
+    fn name_constants(&self, used: &HashSet<usize>) -> Vec<(usize, Finding)> {
+        let analyzer = self.analyzer;
+        let variables = &self.resolved.names.variables;
+        let mut findings = Vec::new();
+        for (index, variable) in variables.iter().enumerate() {
+            if variable.kind != VariableKind::Constant
+                || !variable.is_string
+                || used.contains(&index)
+            {
+                continue;
+            }
+            let Some(written) = variable
+                .initializer
+                .and_then(|value| literal_text(value, self.source))
+            else {
+                continue;
+            };
+            let named = analyzer.names.resolve_any(&written);
+            if matches!(named.algorithm, Algorithm::Other(_))
+                || analyzer.names.is_ambiguous(&written)
+            {
+                continue;
+            }
+            let (Some(symbol), Some(declaration)) =
+                (self.resolved.field_symbol(index), variable.declaration)
+            else {
+                continue;
+            };
+            let mut finding = Finding::new(
+                analyzer.name_constant.clone(),
+                FindingKind::NameConstant,
+                self.location(variable.declared),
+                Confidence::Low,
+            )
+            .with_symbol(symbol)
+            .with_snippet(snippet(declaration, self.source))
+            .with_algorithm(named.algorithm)
+            .with_parameters(named.parameters);
+            if let Some(primitive) = named.primitive {
+                finding = finding.with_primitive(primitive);
+            }
+            findings.push((variable.declared.start_byte(), finding));
+        }
+        findings
+    }
+
+    fn location(&self, node: Node<'_>) -> Location {
+        let line = u32::try_from(node.start_position().row)
+            .ok()
+            .and_then(|row| row.checked_add(1))
+            .and_then(LineNumber::new);
+        match line {
+            Some(line) => Location::new(self.path).with_line(line),
+            None => Location::new(self.path),
+        }
+    }
+
+    /// The text the argument at `index` fixes: a string literal, or a
+    /// same-file constant or once-assigned local that holds one.
+    fn text_argument(
+        &self,
+        arguments: Node<'_>,
+        index: usize,
+        used_constants: &mut HashSet<usize>,
+    ) -> Option<String> {
+        let given = argument(arguments, index)?;
+        if given.kind() == "string_literal" {
+            return literal_text(given, self.source);
+        }
+        let variable = self.variable_named(given)?;
+        let value = self.resolved.value(variable, given.start_byte())?;
+        let text = literal_text(value, self.source)?;
+        let is_constant = self
+            .resolved
+            .names
+            .variables
+            .get(variable)
+            .is_some_and(|declared| declared.kind == VariableKind::Constant);
+        if is_constant {
+            used_constants.insert(variable);
+        }
+        Some(text)
+    }
+
+    /// The number `given` fixes: an integer literal, or a same-file
+    /// constant or once-assigned local that holds one.
+    fn number(&self, given: Node<'_>) -> Option<u32> {
+        if given.kind() == "decimal_integer_literal" {
+            return integer(given, self.source);
+        }
+        let variable = self.variable_named(given)?;
+        let value = self.resolved.value(variable, given.start_byte())?;
+        (value.kind() == "decimal_integer_literal")
+            .then(|| integer(value, self.source))
+            .flatten()
+    }
+
+    /// The variable a plain name or a path such as `Crypto.NAME` refers to.
+    fn variable_named(&self, given: Node<'_>) -> Option<usize> {
+        match given.kind() {
+            "identifier" => self.resolved.variable(given),
+            "field_access" => {
+                let (types, field) = path_parts(given, self.source)?;
+                // The first part must name a type: a variable of that name
+                // would be what it means.
+                let first = leftmost(given)?;
+                if self.resolved.variable(first).is_some() {
+                    return None;
+                }
+                self.resolved.constant_at_path(first, &types, &field)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Whether two initializer calls set the same thing.
+fn same_setting(left: &Setting, right: &Setting) -> bool {
+    match (left, right) {
+        (
+            Setting::Known {
+                key_size: left_size,
+                curve: left_curve,
+                ..
+            },
+            Setting::Known {
+                key_size: right_size,
+                curve: right_curve,
+                ..
+            },
+        ) => left_size == right_size && left_curve == right_curve,
+        _ => false,
+    }
+}
+
+/// Whether what a constructor of `made` carries fits a generator of
+/// `generator`: the same family, or two that share elliptic-curve keys.
+fn same_key_family(generator: &Algorithm, made: &Algorithm) -> bool {
+    let elliptic = |algorithm: &Algorithm| {
+        matches!(
+            algorithm,
+            Algorithm::Ec | Algorithm::Ecdsa | Algorithm::Ecdh
+        )
+    };
+    generator == made || (elliptic(generator) && elliptic(made))
 }
 
 /// A type the file declares, and the stretch of the file its name is in scope for.
 #[derive(Debug)]
 struct Declared {
     name: String,
-    /// The bytes where the name means this type: the whole file for a
-    /// top-level type, the body of the enclosing type for a member, and
-    /// for a local type, from its declaration to the end of the block.
+    /// The bytes where the name means this type.
     scope: Range<usize>,
 }
 
-impl Declared {
-    /// The `declaration` of a type called `name`, given the nodes from the
-    /// root down to what the declaration sits in.
-    fn read(name: &str, declaration: Node<'_>, ancestors: &[Node<'_>]) -> Self {
-        let scope = match ancestors {
-            // An enum's members sit one level down, after its constants;
-            // the name is in scope for the constants too.
-            [.., body, members] if members.kind() == "enum_body_declarations" => body.byte_range(),
-            // A member is in scope in all of its type, before its
-            // declaration too.
-            [.., body]
-                if matches!(
-                    body.kind(),
-                    "program" | "class_body" | "interface_body" | "annotation_type_body"
-                ) =>
-            {
-                body.byte_range()
-            }
-            // A local type is in scope from its declaration on.
-            [.., block] => declaration.start_byte()..block.end_byte(),
-            [] => 0..usize::MAX,
-        };
-        Self {
-            name: name.to_owned(),
-            scope,
-        }
-    }
-}
-
-/// Where in one file a rule's class is what its simple name means.
+/// Where in one file a class is what its simple name means.
 ///
 /// A type of that name declared in the file wins wherever it is in scope.
 /// Elsewhere a single-type import decides, and without one an on-demand
@@ -357,20 +865,20 @@ enum Meaning {
 impl Meaning {
     /// Works the answer out once for a file, so that asking it for each
     /// call costs the same however many imports and types the file has.
-    fn read(rule: &CallRule, imports: &Imports, declared: &[Declared]) -> Self {
+    fn read(class: &ClassName, imports: &Imports, declared: &[Declared]) -> Self {
         let mut same_named = imports
             .single
             .iter()
             .filter(|import| {
                 import
                     .rsplit_once('.')
-                    .is_some_and(|(_, name)| name == rule.simple_name)
+                    .is_some_and(|(_, name)| name == class.simple)
             })
             .peekable();
         let is_imported = if same_named.peek().is_some() {
-            same_named.any(|import| *import == rule.class)
+            same_named.any(|import| *import == class.full)
         } else {
-            imports.on_demand.contains(&rule.package)
+            imports.on_demand.contains(&class.package)
         };
         if !is_imported {
             return Self::Everywhere(false);
@@ -378,7 +886,7 @@ impl Meaning {
 
         let mut scopes: Vec<&Range<usize>> = declared
             .iter()
-            .filter(|declared| declared.name == rule.simple_name)
+            .filter(|declared| declared.name == class.simple)
             .map(|declared| &declared.scope)
             .collect();
         // Scopes are stretches of one syntax tree, so two of them are
@@ -394,7 +902,7 @@ impl Meaning {
         Self::Outside(outermost)
     }
 
-    /// Whether the name means the rule's class at `place`.
+    /// Whether the name means the class at `place`.
     fn holds_at(&self, place: &Range<usize>) -> bool {
         match self {
             Self::Everywhere(answer) => *answer,
@@ -407,15 +915,22 @@ impl Meaning {
     }
 }
 
-/// Whether the expression `call` is made on names `rule`'s class.
-fn names_class(call: &Call<'_>, rule: &CallRule, meaning: &Meaning, source: &[u8]) -> bool {
-    let object = call.object;
-    match object.kind() {
-        "identifier" => {
-            is_text(object, &rule.simple_name, source) && meaning.holds_at(&call.node.byte_range())
-        }
+/// Whether `candidate` is made on, or constructs, `class`.
+fn names_class(
+    candidate: &Candidate<'_>,
+    class: &ClassName,
+    meaning: &Meaning,
+    source: &[u8],
+) -> bool {
+    let written = candidate.class;
+    let by_simple_name = || {
+        is_text(written, &class.simple, source) && meaning.holds_at(&candidate.node.byte_range())
+    };
+    match written.kind() {
+        "identifier" | "type_identifier" => by_simple_name(),
         // `javax.crypto.Cipher.getInstance(…)`, the class written in full.
-        "field_access" => is_dotted_name(object, &rule.class, source),
+        "field_access" => is_dotted_name(written, &class.full, source),
+        "scoped_type_identifier" => is_dotted_type(written, &class.full, source),
         _ => false,
     }
 }
@@ -444,6 +959,54 @@ fn is_dotted_name(node: Node<'_>, name: &str, source: &[u8]) -> bool {
         }
     }
     rest.is_none()
+}
+
+/// Whether the type `node` spells the dotted name `name`, part for part
+/// from the last, as [`is_dotted_name`] does for expressions.
+fn is_dotted_type(node: Node<'_>, name: &str, source: &[u8]) -> bool {
+    let mut rest = Some(node);
+    for part in name.rsplit('.') {
+        let last = match rest {
+            Some(node) if node.kind() == "type_identifier" => {
+                rest = None;
+                Some(node)
+            }
+            Some(node) if node.kind() == "scoped_type_identifier" => {
+                let (prefix, last) = scoped_parts(node);
+                rest = prefix;
+                last
+            }
+            _ => None,
+        };
+        if !last.is_some_and(|last| is_text(last, part, source)) {
+            return false;
+        }
+    }
+    rest.is_none()
+}
+
+/// The two parts of `Outer.Inner` as a type: what comes before the last
+/// dot, and the name after it. Annotations on the parts are skipped.
+fn scoped_parts(node: Node<'_>) -> (Option<Node<'_>>, Option<Node<'_>>) {
+    let mut walker = node.walk();
+    let parts: Vec<Node<'_>> = node
+        .named_children(&mut walker)
+        .filter(|child| !matches!(child.kind(), "annotation" | "marker_annotation"))
+        .collect();
+    match parts.as_slice() {
+        [prefix, last] => (Some(*prefix), Some(*last)),
+        _ => (None, None),
+    }
+}
+
+/// The last name in a constructed type: `ECGenParameterSpec` in
+/// `java.security.spec.ECGenParameterSpec`.
+fn last_type_name(node: Node<'_>) -> Option<Node<'_>> {
+    match node.kind() {
+        "type_identifier" => Some(node),
+        "scoped_type_identifier" => scoped_parts(node).1,
+        _ => None,
+    }
 }
 
 /// The type imports of one file. Static imports bring in members, not
@@ -488,24 +1051,80 @@ impl Imports {
     }
 }
 
-/// The algorithm name passed at `index`, when it is a plain string literal.
-///
-/// `None` for anything else: a variable, an expression, a text block, a
-/// literal with an escape in it, an empty name, or a text too long to be
-/// a name.
-fn string_argument(arguments: Node<'_>, index: usize, source: &[u8]) -> Option<String> {
+/// The argument at `index`, counted from 0. Comments between arguments
+/// are named nodes too, and are not counted.
+fn argument(arguments: Node<'_>, index: usize) -> Option<Node<'_>> {
     let mut walker = arguments.walk();
-    // Comments between arguments are named nodes too.
-    let argument = arguments
+    arguments
         .named_children(&mut walker)
         .filter(|node| !node.is_extra())
-        .nth(index)?;
-    // Four bytes is the most one character takes, and two are the quotes.
-    let longest = MAX_NAME_CHARS.saturating_mul(4).saturating_add(2);
-    if argument.kind() != "string_literal" || argument.byte_range().len() > longest {
+        .nth(index)
+}
+
+/// The name in `given` that has to be looked up to read it: the name
+/// itself, or the first part of a path such as `Crypto.NAME`.
+fn name_used(given: Node<'_>) -> Option<Node<'_>> {
+    match given.kind() {
+        "identifier" => Some(given),
+        "field_access" => leftmost(given),
+        _ => None,
+    }
+}
+
+/// The first name of a path of plain names, `Outer` in `Outer.Inner.NAME`,
+/// when the path is no longer than a constant's can be.
+fn leftmost(path: Node<'_>) -> Option<Node<'_>> {
+    let mut current = path;
+    for _ in 0..=MAX_PATH_TYPES {
+        match current.kind() {
+            "identifier" => return Some(current),
+            "field_access" => current = current.child_by_field_name("object")?,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The type names and the field of a path such as `Outer.Inner.NAME`.
+fn path_parts(path: Node<'_>, source: &[u8]) -> Option<(Vec<String>, String)> {
+    let field = path.child_by_field_name("field")?;
+    if field.kind() != "identifier" {
         return None;
     }
-    let literal = text(argument, source);
+    let mut types = Vec::new();
+    let mut current = path.child_by_field_name("object")?;
+    loop {
+        if types.len() >= MAX_PATH_TYPES {
+            return None;
+        }
+        match current.kind() {
+            "identifier" => {
+                types.push(text(current, source).into_owned());
+                break;
+            }
+            "field_access" => {
+                let part = current.child_by_field_name("field")?;
+                types.push(text(part, source).into_owned());
+                current = current.child_by_field_name("object")?;
+            }
+            _ => return None,
+        }
+    }
+    types.reverse();
+    Some((types, text(field, source).into_owned()))
+}
+
+/// The text of a plain string literal, when it can be a name.
+///
+/// `None` for a text block, a literal with an escape in it, an empty
+/// name, or a text too long to be a name.
+fn literal_text(literal: Node<'_>, source: &[u8]) -> Option<String> {
+    // Four bytes is the most one character takes, and two are the quotes.
+    let longest = MAX_NAME_CHARS.saturating_mul(4).saturating_add(2);
+    if literal.kind() != "string_literal" || literal.byte_range().len() > longest {
+        return None;
+    }
+    let literal = text(literal, source);
     let inner = literal.strip_prefix('"')?.strip_suffix('"')?;
     // A text block still has a quote here. Decoding escapes is not worth
     // it: no algorithm name needs one.
@@ -515,6 +1134,16 @@ fn string_argument(arguments: Node<'_>, index: usize, source: &[u8]) -> Option<S
     let name = inner.trim();
     let is_name = !name.is_empty() && name.chars().count() <= MAX_NAME_CHARS;
     is_name.then(|| name.to_owned())
+}
+
+/// The value of a decimal integer literal that fits a key size, such as
+/// `2048` or `2_048`. A `long` literal is not one.
+fn integer(literal: Node<'_>, source: &[u8]) -> Option<u32> {
+    let written = text(literal, source);
+    if written.len() > 16 || written.ends_with(['l', 'L']) {
+        return None;
+    }
+    written.replace('_', "").parse().ok()
 }
 
 /// Whether the source text of `node` is exactly `expected`.
@@ -527,15 +1156,7 @@ fn text<'source>(node: Node<'_>, source: &'source [u8]) -> Cow<'source, str> {
     String::from_utf8_lossy(source.get(node.byte_range()).unwrap_or_default())
 }
 
-/// A dotted name without the white space Java allows around its dots.
-fn qualified_name(node: Node<'_>, source: &[u8]) -> String {
-    text(node, source)
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect()
-}
-
-/// The start of the call as one line of bounded length.
+/// The start of the code as one line of bounded length.
 fn snippet(node: Node<'_>, source: &[u8]) -> String {
     let range = node.byte_range();
     let end = range
@@ -567,7 +1188,7 @@ fn snippet(node: Node<'_>, source: &[u8]) -> String {
 mod tests {
     use std::collections::BTreeSet;
 
-    use shorline_core::{Algorithm, Function, Primitive};
+    use shorline_core::{Function, Primitive};
 
     use super::*;
 
@@ -621,7 +1242,7 @@ mod tests {
             finding.functions,
             BTreeSet::from([Function::Sign, Function::Verify])
         );
-        assert_eq!(finding.api.as_deref(), Some("Signature.getInstance"));
+        assert_eq!(finding.symbol.as_deref(), Some("Signature.getInstance"));
         assert_eq!(finding.location.to_string(), "Sample.java:4");
         assert_eq!(finding.confidence, Confidence::High);
         assert_eq!(
@@ -749,8 +1370,8 @@ mod tests {
     #[test]
     fn scopes_within_scopes_count_once_and_a_place_is_held_by_the_one_around_it() {
         let rules = rules::parse(crate::RULES).unwrap();
-        let cipher = rules.first().unwrap();
-        assert_eq!(cipher.simple_name, "Cipher");
+        let cipher = rules.first().unwrap().classes.first().unwrap();
+        assert_eq!(cipher.simple, "Cipher");
         let imports = Imports {
             single: Vec::new(),
             on_demand: vec!["javax.crypto".to_owned()],
@@ -878,14 +1499,14 @@ mod tests {
         let rules = r#"
             [[call]]
             id = "test/cipher"
-            class = "javax.crypto.Cipher"
+            classes = ["javax.crypto.Cipher"]
             method = "getInstance"
             algorithm_argument = 0
             names = "transformation"
 
             [[call]]
             id = "test/mac"
-            class = "javax.crypto.Mac"
+            classes = ["javax.crypto.Mac"]
             method = "create"
             algorithm_argument = 0
             names = "plain"
@@ -971,13 +1592,13 @@ mod tests {
     }
 
     #[test]
-    fn an_argument_that_is_not_a_plain_literal_leaves_the_algorithm_unknown() {
+    fn an_argument_that_is_not_a_name_the_file_fixes_leaves_the_algorithm_unknown() {
         let source = "import javax.crypto.Cipher;\n\
                       class A {\n\
                       \x20   static final String NAME = \"AES\";\n\
                       \x20   void a(String chosen) throws Exception {\n\
                       \x20       Cipher.getInstance(chosen);\n\
-                      \x20       Cipher.getInstance(NAME);\n\
+                      \x20       Cipher.getInstance(Other.NAME);\n\
                       \x20       Cipher.getInstance(\"AES\" + \"/GCM/NoPadding\");\n\
                       \x20       Cipher.getInstance(\"\"\"\n            AES\"\"\");\n\
                       \x20       Cipher.getInstance(\"A\\u0045S\");\n\
@@ -987,12 +1608,18 @@ mod tests {
                       }\n";
         let scan = scan(source);
 
-        assert_eq!(scan.findings.len(), 7, "{:?}", scan.findings);
-        for finding in &scan.findings {
+        // The constant no call read is reported on its own.
+        let (constants, calls): (Vec<&Finding>, Vec<&Finding>) = scan
+            .findings
+            .iter()
+            .partition(|finding| finding.kind == FindingKind::NameConstant);
+        assert_eq!(constants.len(), 1, "{constants:?}");
+        assert_eq!(calls.len(), 7, "{calls:?}");
+        for finding in calls {
             assert_eq!(finding.algorithm, None, "{finding:?}");
             assert_eq!(finding.confidence, Confidence::Medium, "{finding:?}");
             assert_eq!(finding.rule_id.as_str(), "java/jca/cipher");
-            assert_eq!(finding.api.as_deref(), Some("Cipher.getInstance"));
+            assert_eq!(finding.symbol.as_deref(), Some("Cipher.getInstance"));
         }
     }
 
@@ -1206,7 +1833,870 @@ mod tests {
                 "java/jca/message-digest",
                 "java/jca/mac",
                 "java/jca/key-generator",
+                "java/jca/ec-gen-parameter-spec",
+                "java/name-constant",
             ]
+        );
+    }
+
+    /// The reported name of each finding, with how sure it is and what kind it is.
+    fn found(source: &str) -> Vec<(String, Confidence, FindingKind)> {
+        scan(source)
+            .findings
+            .iter()
+            .map(|finding| (finding.variant_name(), finding.confidence, finding.kind))
+            .collect()
+    }
+
+    /// The reported name of each finding.
+    fn names_seen(source: &str) -> Vec<String> {
+        scan(source)
+            .findings
+            .iter()
+            .map(Finding::variant_name)
+            .collect()
+    }
+
+    #[test]
+    fn a_name_the_file_fixes_reads_like_a_literal() {
+        let source = r#"import javax.crypto.Cipher;
+interface Names { String WRAP = "AESWrap"; }
+class A {
+    static final String NAME = "AES/GCM/NoPadding";
+    static class Inner { static final String SHORT = "DES"; }
+    void a() throws Exception {
+        Cipher.getInstance(NAME);
+        Cipher.getInstance(A.NAME);
+        Cipher.getInstance(Inner.SHORT);
+        Cipher.getInstance(A.Inner.SHORT);
+        Cipher.getInstance(Names.WRAP);
+        Cipher.getInstance(LATER);
+        String local = "RC4";
+        Cipher.getInstance(local);
+        String assigned;
+        assigned = "DES";
+        Cipher.getInstance(assigned);
+    }
+    static final String LATER = "ChaCha20";
+}
+"#;
+        assert_eq!(
+            seen(source),
+            [
+                named("AES-GCM", 7),
+                named("AES-GCM", 8),
+                named("DES", 9),
+                named("DES", 10),
+                named("AES-KW", 11),
+                named("ChaCha20", 12),
+                named("RC4", 14),
+                named("DES", 17),
+            ]
+        );
+        // Every constant was read by a call, so none is reported on its own.
+        for (name, confidence, kind) in found(source) {
+            assert_eq!(confidence, Confidence::High, "{name}");
+            assert_eq!(kind, FindingKind::SourceCall, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_nearer_declaration_of_the_name_hides_the_constant() {
+        let source = r#"import javax.crypto.Cipher;
+import java.util.List;
+import java.util.function.Consumer;
+class A {
+    static final String NAME = "AES";
+    void parameter(String NAME) throws Exception { Cipher.getInstance(NAME); }
+    void local() throws Exception { String NAME = pick(); Cipher.getInstance(NAME); }
+    void lambda() { Consumer<String> use = NAME -> Cipher.getInstance(NAME); }
+    void typed() { Consumer<String> use = (String NAME) -> Cipher.getInstance(NAME); }
+    void loop(List<String> all) throws Exception { for (String NAME : all) Cipher.getInstance(NAME); }
+    void pattern(Object o) throws Exception { if (o instanceof String NAME) Cipher.getInstance(NAME); }
+    void caught() { try { pick(); } catch (Exception NAME) { Cipher.getInstance(NAME); } }
+    void resource() throws Exception { try (var NAME = open()) { Cipher.getInstance(NAME); } }
+    void varargs(String... NAME) throws Exception { Cipher.getInstance(NAME); }
+    static class Inner {
+        static final String NAME = "DES";
+        void inner() throws Exception { Cipher.getInstance(NAME); }
+    }
+    void anonymous() {
+        new Object() {
+            final String NAME = pick();
+            void use() throws Exception { Cipher.getInstance(NAME); }
+        };
+    }
+    void before() throws Exception { Cipher.getInstance(NAME); String NAME = "RC4"; }
+    void after() throws Exception { { String NAME = "RC4"; } Cipher.getInstance(NAME); }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            [
+                "unknown", "unknown", "unknown", "unknown", "unknown", "unknown", "unknown",
+                "unknown", "unknown", "DES", "unknown", "AES", "AES",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_whose_value_can_change_or_is_not_known_is_not_read() {
+        let source = r#"import javax.crypto.Cipher;
+class Other { static final String NAME = "AES"; }
+class A {
+    static String changeable = "AES";
+    final String perInstance = "AES";
+    static final String COMPUTED = "AES".trim();
+    static final String JOINED = "AES" + "/GCM/NoPadding";
+    void twice() throws Exception { String name = "AES"; name = "DES"; Cipher.getInstance(name); }
+    void grown() throws Exception { String name = "AES"; name += "/GCM/NoPadding"; Cipher.getInstance(name); }
+    void late() throws Exception { String name; Cipher.getInstance(name); name = "AES"; }
+    void compounded() throws Exception { String name; name += "AES"; Cipher.getInstance(name); }
+    void branches(boolean b) throws Exception {
+        String name;
+        if (b) { name = "AES"; } else { name = "DES"; }
+        Cipher.getInstance(name);
+    }
+    void fields() throws Exception {
+        Cipher.getInstance(changeable);
+        Cipher.getInstance(perInstance);
+        Cipher.getInstance(COMPUTED);
+        Cipher.getInstance(JOINED);
+        Cipher.getInstance(this.perInstance);
+        Cipher.getInstance(Elsewhere.NAME);
+    }
+    void shadowedType() throws Exception { String Other = ""; Cipher.getInstance(Other.NAME); }
+}
+"#;
+        let unknown: Vec<(String, Confidence, FindingKind)> = found(source)
+            .into_iter()
+            .filter(|(_, _, kind)| *kind == FindingKind::SourceCall)
+            .collect();
+        assert_eq!(unknown.len(), 12, "{unknown:?}");
+        for (name, confidence, _) in unknown {
+            assert_eq!(name, "unknown");
+            assert_eq!(confidence, Confidence::Medium);
+        }
+    }
+
+    #[test]
+    fn a_path_matches_the_types_the_file_declares_or_nothing() {
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    static class One { static class Inner { static final String NAME = "AES"; } }
+    static class Two { static class Inner { static final String NAME = "DES"; } }
+    void a() throws Exception {
+        Cipher.getInstance(One.Inner.NAME);
+        Cipher.getInstance(Two.Inner.NAME);
+        Cipher.getInstance(Inner.NAME);
+        Cipher.getInstance(Three.Inner.NAME);
+        Cipher.getInstance(One.Inner.MISSING);
+    }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            ["AES", "DES", "unknown", "unknown", "unknown"]
+        );
+    }
+
+    #[test]
+    fn a_path_starts_from_a_type_whose_name_is_in_scope_where_it_is_written() {
+        let source = r#"import javax.crypto.Cipher;
+import com.acme.Keys;
+class Main {
+    void a() throws Exception { Cipher.getInstance(Keys.ALG); }
+}
+class Other {
+    static class Keys { static final String ALG = "DES"; }
+    void b() throws Exception { Cipher.getInstance(Keys.ALG); }
+}
+class Methods {
+    void c() throws Exception {
+        Cipher.getInstance(Local.NAME);
+        class Local { static final String NAME = "AES"; }
+        Cipher.getInstance(Local.NAME);
+    }
+    void d() throws Exception { Cipher.getInstance(Local.NAME); }
+}
+"#;
+        // `Keys` in `Main` is the imported class, not `Other.Keys`; a
+        // local class is known from its declaration to the end of its block.
+        assert_eq!(
+            names_seen(source),
+            ["unknown", "DES", "unknown", "AES", "unknown"]
+        );
+    }
+
+    #[test]
+    fn a_local_in_a_switch_group_is_in_scope_for_the_rest_of_the_switch() {
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    static final String ALG = "AES";
+    void a(int k) throws Exception {
+        switch (k) {
+            case 1: String ALG = "DES"; break;
+            default: ALG = "RC4"; Cipher.getInstance(ALG);
+        }
+        Cipher.getInstance(ALG);
+    }
+}
+"#;
+        assert_eq!(names_seen(source), ["unknown", "AES"]);
+    }
+
+    #[test]
+    fn a_local_type_in_a_switch_group_ends_with_its_group() {
+        // The second group reads the member `Keys`: the local one ended
+        // with the group that declares it.
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    static class Keys { static final String ALG = "AES"; }
+    void a(int k) throws Exception {
+        switch (k) {
+            case 1:
+                class Keys { static final String ALG = "DES"; }
+                Cipher.getInstance(Keys.ALG);
+                break;
+            default:
+                Cipher.getInstance(Keys.ALG);
+        }
+    }
+}
+"#;
+        assert_eq!(names_seen(source), ["DES", "AES"]);
+    }
+
+    #[test]
+    fn a_local_type_in_a_switch_group_hides_the_import_in_its_group_only() {
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    Object a(int k) throws Exception {
+        switch (k) {
+            case 1:
+                class Cipher { static Object getInstance(String n) { return n; } }
+                return Cipher.getInstance("DES");
+            default:
+                return Cipher.getInstance("AES");
+        }
+    }
+}
+"#;
+        assert_eq!(names_seen(source), ["AES"]);
+    }
+
+    #[test]
+    fn a_change_through_parentheses_is_a_change() {
+        let source = r#"import java.security.KeyPairGenerator;
+class A {
+    void a() throws Exception {
+        int bits = 1024;
+        (bits)++;
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(bits);
+    }
+    void b() throws Exception {
+        int bits;
+        ((bits)) = 2048;
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(bits);
+    }
+}
+"#;
+        assert_eq!(names_seen(source), ["RSA", "RSA"]);
+
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    void a() throws Exception { String alg = "AES"; (alg) = "DES"; Cipher.getInstance(alg); }
+}
+"#;
+        assert_eq!(names_seen(source), ["unknown"]);
+    }
+
+    #[test]
+    fn many_pattern_variables_of_one_name_close_without_rescanning() {
+        let patterns = 50_000;
+        let source = format!(
+            "import javax.crypto.Cipher;\nclass A {{ void a(Object o) throws Exception {{\n{}\
+             String s = \"AES\"; Cipher.getInstance(s); }} }}\n",
+            "if (o instanceof String s) {}\n".repeat(patterns)
+        );
+        assert_eq!(names_seen(&source), ["AES"]);
+    }
+
+    #[test]
+    fn a_scope_that_closes_under_a_later_one_stops_meaning_its_name() {
+        // The loop's `s` ends with the loop, while the pattern's `s`,
+        // declared inside it, runs on to the end of the method.
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    static final String s = "AES";
+    void a(Object o) throws Exception {
+        for (String s = "DES";;) if (o instanceof String s) break;
+        Cipher.getInstance(s);
+    }
+    void b() throws Exception { Cipher.getInstance(s); }
+}
+"#;
+        assert_eq!(names_seen(source), ["unknown", "AES"]);
+    }
+
+    #[test]
+    fn a_member_of_a_body_with_no_name_is_in_scope_for_all_of_that_body() {
+        let anonymous = r#"import javax.crypto.Cipher;
+class Keys { static final String ALG = "AES"; }
+class Main { Object o = new Object() {
+    void m() throws Exception { Cipher.getInstance(Keys.ALG); }
+    class Keys { static final String ALG = "DES"; }
+}; }
+"#;
+        let in_an_enum_constant = r#"import javax.crypto.Cipher;
+class Keys { static final String ALG = "AES"; }
+enum E { ONE {
+    void m() throws Exception { Cipher.getInstance(Keys.ALG); }
+    class Keys { static final String ALG = "DES"; }
+}; }
+"#;
+        // The call reads the nearer `Keys`, declared after it; the outer
+        // one is then a constant no call reads.
+        for source in [anonymous, in_an_enum_constant] {
+            assert_eq!(
+                found(source),
+                [
+                    ("AES".to_owned(), Confidence::Low, FindingKind::NameConstant),
+                    ("DES".to_owned(), Confidence::High, FindingKind::SourceCall),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn many_fields_in_one_declaration_are_each_read_once() {
+        let fields = 50_000;
+        let names: Vec<String> = (0..fields).map(|field| format!("f{field}")).collect();
+        let names = names.join(", ");
+        let call = "static final String NAME = \"AES\";\n\
+                    void a() throws Exception { Cipher.getInstance(NAME); }";
+        for modifiers in [String::new(), "@Deprecated ".repeat(fields)] {
+            let source = format!(
+                "import javax.crypto.Cipher;\nclass A {{\n{modifiers}String {names};\n{call}\n}}\n"
+            );
+            assert_eq!(names_seen(&source), ["AES"]);
+        }
+    }
+
+    /// The opening of `types` declared each inside the one before.
+    fn nest(types: &[String]) -> String {
+        format!("class {} {{ ", types.join(" { class "))
+    }
+
+    #[test]
+    fn a_long_path_is_not_followed() {
+        // Inside `T0`, its member `T1` is in scope: a path from it has
+        // as many types as a path may, and one from `T0` has one more.
+        let depth = MAX_PATH_TYPES + 1;
+        let types: Vec<String> = (0..depth).map(|level| format!("T{level}")).collect();
+        let source = format!(
+            "import javax.crypto.Cipher;\n\
+             class T0 {{ void a() throws Exception {{\n\
+             Cipher.getInstance({}.NAME); Cipher.getInstance({}.NAME); }}\n\
+             {}static final String NAME = \"AES\";{}\n",
+            types[1..].join("."),
+            types.join("."),
+            nest(&types[1..]),
+            " }".repeat(depth),
+        );
+        assert_eq!(names_seen(&source), ["AES", "unknown"]);
+
+        // Long enough that reading it whole for each call would show.
+        let parts = "a.".repeat(100_000);
+        let source = format!(
+            "import javax.crypto.Cipher;\n\
+             class A {{ void a() throws Exception {{ Cipher.getInstance({parts}NAME); }} }}\n"
+        );
+        assert_eq!(names_seen(&source), ["unknown"]);
+    }
+
+    #[test]
+    fn a_generator_takes_the_key_size_its_initializer_sets() {
+        let source = r#"import java.security.KeyPairGenerator;
+import java.security.SecureRandom;
+import javax.crypto.KeyGenerator;
+class A {
+    static final int BITS = 4096;
+    void a() throws Exception {
+        KeyPairGenerator rsa = KeyPairGenerator.getInstance("RSA");
+        rsa.initialize(2048);
+        KeyPairGenerator big = KeyPairGenerator.getInstance("RSA");
+        big.initialize(BITS, new SecureRandom());
+        KeyGenerator aes = KeyGenerator.getInstance("AES");
+        aes.init(1_28);
+        int size = 1024;
+        KeyPairGenerator dsa = KeyPairGenerator.getInstance("DSA");
+        dsa.initialize(size);
+        dsa.initialize(1024);
+        KeyPairGenerator ec = KeyPairGenerator.getInstance("EC");
+        ec.initialize(256);
+        KeyGenerator sized = KeyGenerator.getInstance("AES_256");
+        sized.init(256);
+        Runnable later = () -> rsa.generateKeyPair();
+    }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            [
+                "RSA-2048", "RSA-4096", "AES-128", "DSA-1024", "EC-256", "AES-256"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_size_that_cannot_be_settled_is_left_out() {
+        let source = r#"import java.security.KeyPairGenerator;
+import javax.crypto.KeyGenerator;
+class A {
+    KeyPairGenerator field;
+    void disagree(boolean b) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        if (b) { g.initialize(2048); } else { g.initialize(4096); }
+    }
+    void variable(int bits) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(bits);
+    }
+    void reused() throws Exception {
+        // One size, but which generator each call reaches is not known.
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(2048);
+        g = KeyPairGenerator.getInstance("DSA");
+        g.initialize(2048);
+    }
+    void inAField() throws Exception {
+        field = KeyPairGenerator.getInstance("RSA");
+        field.initialize(2048);
+        this.field.initialize(2048);
+    }
+    void unknownName(String name) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance(name);
+        g.initialize(2048);
+    }
+    void unfamiliarName() throws Exception {
+        KeyGenerator g = KeyGenerator.getInstance("Blowfish");
+        g.init(128);
+    }
+    void otherMethod() throws Exception {
+        KeyGenerator g = KeyGenerator.getInstance("AES");
+        g.initialize(128);
+    }
+    void longLiteral() throws Exception {
+        KeyGenerator g = KeyGenerator.getInstance("AES");
+        g.init(128L);
+    }
+    void otherLocal() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        { KeyPairGenerator h = null; h.initialize(1024); }
+    }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            [
+                "RSA", "RSA", "RSA", "DSA", "RSA", "unknown", "BLOWFISH", "AES", "AES", "RSA"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_curve_spec_passed_to_a_generator_is_one_finding_with_the_curve() {
+        let source = r#"import java.security.KeyPairGenerator;
+import java.security.spec.ECGenParameterSpec;
+class A {
+    static final String CURVE = "secp384r1";
+    void inline() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
+        g.initialize(new ECGenParameterSpec("prime256v1"));
+    }
+    void throughALocal() throws Exception {
+        ECGenParameterSpec spec = new ECGenParameterSpec(CURVE);
+        KeyPairGenerator g = KeyPairGenerator.getInstance("ECDSA");
+        g.initialize(spec);
+    }
+    void shared() throws Exception {
+        ECGenParameterSpec spec = new ECGenParameterSpec("NIST P-521");
+        KeyPairGenerator one = KeyPairGenerator.getInstance("EC");
+        KeyPairGenerator two = KeyPairGenerator.getInstance("ECDH");
+        one.initialize(spec);
+        two.initialize(spec);
+    }
+    void alone() {
+        new ECGenParameterSpec("SECP256R1");
+    }
+}
+"#;
+        assert_eq!(
+            found(source),
+            [
+                (
+                    "EC-secp256r1".to_owned(),
+                    Confidence::High,
+                    FindingKind::SourceCall
+                ),
+                (
+                    "ECDSA-secp384r1".to_owned(),
+                    Confidence::High,
+                    FindingKind::SourceCall
+                ),
+                (
+                    "EC-secp521r1".to_owned(),
+                    Confidence::High,
+                    FindingKind::SourceCall
+                ),
+                (
+                    "ECDH-secp521r1".to_owned(),
+                    Confidence::High,
+                    FindingKind::SourceCall
+                ),
+                (
+                    "EC-secp256r1".to_owned(),
+                    Confidence::High,
+                    FindingKind::SourceCall
+                ),
+            ]
+        );
+        let rules: Vec<String> = scan(source)
+            .findings
+            .iter()
+            .map(|finding| finding.rule_id.to_string())
+            .collect();
+        assert_eq!(
+            rules.last().map(String::as_str),
+            Some("java/jca/ec-gen-parameter-spec")
+        );
+    }
+
+    #[test]
+    fn a_curve_spec_that_cannot_join_a_generator_is_its_own_finding() {
+        let source = r#"import java.security.KeyPairGenerator;
+import java.security.spec.ECGenParameterSpec;
+class A {
+    void unknownCurve(String curve) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
+        g.initialize(new ECGenParameterSpec(curve));
+    }
+    void unknownGenerator(String name) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance(name);
+        g.initialize(new ECGenParameterSpec("secp256r1"));
+    }
+    void otherFamily() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(new ECGenParameterSpec("secp256r1"));
+    }
+    void disagree(boolean b) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
+        if (b) { g.initialize(new ECGenParameterSpec("secp256r1")); }
+        else { g.initialize(new ECGenParameterSpec("secp384r1")); }
+    }
+    void sizeAndCurve() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
+        g.initialize(256);
+        g.initialize(new ECGenParameterSpec("secp256r1"));
+    }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            [
+                "EC",
+                "EC",
+                "unknown",
+                "EC-secp256r1",
+                "RSA",
+                "EC-secp256r1",
+                "EC",
+                "EC-secp256r1",
+                "EC-secp384r1",
+                "EC",
+                "EC-secp256r1",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_curve_spec_matches_through_its_imports_or_its_full_name() {
+        let source = r#"import java.security.spec.*;
+class A {
+    Object full() { return new java.security.spec.ECGenParameterSpec("secp256r1"); }
+    Object imported() { return new ECGenParameterSpec("secp384r1"); }
+    Object other() { return new org.example.ECGenParameterSpec("secp521r1"); }
+    Object hidden() {
+        class ECGenParameterSpec { ECGenParameterSpec(String name) {} }
+        return new ECGenParameterSpec("secp521r1");
+    }
+}
+"#;
+        assert_eq!(names_seen(source), ["EC-secp256r1", "EC-secp384r1"]);
+
+        let symbols: Vec<Option<String>> = scan(source)
+            .findings
+            .iter()
+            .map(|finding| finding.symbol.clone())
+            .collect();
+        assert_eq!(
+            symbols,
+            [
+                Some("new ECGenParameterSpec".to_owned()),
+                Some("new ECGenParameterSpec".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_constant_no_matched_call_reads_is_reported_at_low_confidence() {
+        type Reported<'a> = (String, u32, Option<&'a str>, Option<&'a str>, Confidence);
+        let source = r#"import javax.crypto.Cipher;
+class Crypto {
+    static final String READ = "AES/GCM/NoPadding";
+    static final String HANDED_ON = "SHA256withRSA";
+    void a() throws Exception {
+        Cipher.getInstance(READ);
+        wrapper(HANDED_ON);
+    }
+    static class Nested { static final String DIGEST = "SHA-256"; }
+    void b() {
+        class Local { static final String MAC = "HmacSHA256"; }
+    }
+}
+"#;
+        let scan = scan(source);
+        let constants: Vec<Reported<'_>> = scan
+            .findings
+            .iter()
+            .filter(|finding| finding.kind == FindingKind::NameConstant)
+            .map(|finding| {
+                (
+                    finding.variant_name(),
+                    finding.location.line.map_or(0, LineNumber::get),
+                    finding.symbol.as_deref(),
+                    finding.snippet.as_deref(),
+                    finding.confidence,
+                )
+            })
+            .collect();
+        assert_eq!(
+            constants,
+            [
+                (
+                    "SHA256withRSA".to_owned(),
+                    4,
+                    Some("Crypto.HANDED_ON"),
+                    Some("static final String HANDED_ON = \"SHA256withRSA\";"),
+                    Confidence::Low
+                ),
+                (
+                    "SHA-256".to_owned(),
+                    9,
+                    Some("Crypto.Nested.DIGEST"),
+                    Some("static final String DIGEST = \"SHA-256\";"),
+                    Confidence::Low
+                ),
+                (
+                    "HMAC-SHA256".to_owned(),
+                    11,
+                    Some("Local.MAC"),
+                    Some("static final String MAC = \"HmacSHA256\";"),
+                    Confidence::Low
+                ),
+            ]
+        );
+        for finding in &scan.findings {
+            if finding.kind == FindingKind::NameConstant {
+                assert_eq!(finding.rule_id.as_str(), "java/name-constant");
+                assert!(finding.functions.is_empty());
+            }
+        }
+        // In the order of the file, calls and constants together.
+        assert_eq!(
+            seen(source),
+            [
+                named("SHA256withRSA", 4),
+                named("AES-GCM", 6),
+                named("SHA-256", 9),
+                named("HMAC-SHA256", 11),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_constant_whose_name_has_other_meanings_is_not_reported() {
+        for value in [
+            "EC",
+            "rsa",
+            " DH ",
+            "Sha",
+            "hello",
+            "Blowfish",
+            "SHA256withNOTHING",
+        ] {
+            let source = format!("class A {{ static final String NAME = \"{value}\"; }}\n");
+            assert_eq!(names_seen(&source), Vec::<String>::new(), "{value}");
+        }
+        // The spellings that mean only the algorithm are reported.
+        for value in ["RSAEncryption", "DiffieHellman", "SHA1", "ECDSA"] {
+            let source = format!("class A {{ static final String NAME = \"{value}\"; }}\n");
+            assert_eq!(names_seen(&source).len(), 1, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_deeply_nested_constant_names_its_innermost_types() {
+        let depth = 20;
+        let source = format!(
+            "{}static final String NAME = \"AES\";{}\n",
+            nest(
+                &(0..depth)
+                    .map(|level| format!("T{level}"))
+                    .collect::<Vec<_>>()
+            ),
+            " }".repeat(depth)
+        );
+        let scan = scan(&source);
+        let symbol = scan.findings[0].symbol.as_deref().unwrap();
+        assert!(symbol.starts_with("….T12."), "{symbol}");
+        assert!(symbol.ends_with(".T19.NAME"), "{symbol}");
+    }
+
+    #[test]
+    fn many_locals_of_one_name_are_each_read_where_they_are_in_scope() {
+        let methods = 20_000;
+        let source = format!(
+            "import javax.crypto.Cipher;\nclass A {{\n{}}}\n",
+            "void a() throws Exception { String name = \"AES\"; Cipher.getInstance(name); }\n\
+             void b(String name) throws Exception { Cipher.getInstance(name); name = \"DES\"; }\n"
+                .repeat(methods)
+        );
+        let names = names_seen(&source);
+
+        assert_eq!(names.len(), methods * 2);
+        for pair in names.chunks(2) {
+            assert_eq!(pair, ["AES", "unknown"]);
+        }
+    }
+
+    #[test]
+    fn many_generators_each_take_their_own_size() {
+        let methods = 10_000;
+        let source = format!(
+            "import java.security.KeyPairGenerator;\nclass A {{\n{}}}\n",
+            "void a() throws Exception { KeyPairGenerator g = KeyPairGenerator.getInstance(\"RSA\"); g.initialize(2048); }\n"
+                .repeat(methods)
+        );
+        let names = names_seen(&source);
+
+        assert_eq!(names.len(), methods);
+        assert!(names.iter().all(|name| name == "RSA-2048"));
+    }
+
+    #[test]
+    fn a_call_rule_can_read_a_curve() {
+        let rules = r#"
+            [[call]]
+            id = "test/curves"
+            classes = ["org.example.Curves"]
+            method = "byName"
+            algorithm = "EC"
+            curve_argument = 0
+        "#;
+        let analyzer = Analyzer::with_tables(rules, crate::NAMES).unwrap();
+        let source = "import org.example.Curves;\n\
+                      class A { Object a() { return Curves.byName(\"P-256\"); } }\n";
+        let scan = analyzer
+            .scan(Path::new("Sample.java"), source.as_bytes())
+            .unwrap();
+
+        let [finding] = scan.findings.as_slice() else {
+            panic!("expected one finding, got {:?}", scan.findings);
+        };
+        assert_eq!(finding.variant_name(), "EC-secp256r1");
+        assert_eq!(finding.symbol.as_deref(), Some("Curves.byName"));
+        assert_eq!(finding.confidence, Confidence::High);
+
+        // A name that fixes its curve keeps it.
+        let fixed = Analyzer::with_tables(&rules.replace("\"EC\"", "\"Ed25519\""), crate::NAMES)
+            .unwrap()
+            .scan(Path::new("Sample.java"), source.as_bytes())
+            .unwrap();
+        let names: Vec<String> = fixed.findings.iter().map(Finding::variant_name).collect();
+        assert_eq!(names, ["EdDSA-Ed25519"]);
+    }
+
+    #[test]
+    fn a_curve_spec_held_in_a_constant_stays_its_own_finding() {
+        let source = r#"import java.security.KeyPairGenerator;
+import java.security.spec.ECGenParameterSpec;
+class A {
+    static final ECGenParameterSpec SPEC = new ECGenParameterSpec("secp256r1");
+    void a() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
+        g.initialize(SPEC);
+    }
+}
+"#;
+        assert_eq!(names_seen(source), ["EC-secp256r1", "EC"]);
+    }
+
+    #[test]
+    fn a_size_the_name_fixes_is_kept() {
+        let source = r#"import javax.crypto.KeyGenerator;
+class A { void a() throws Exception { KeyGenerator k = KeyGenerator.getInstance("AES_256"); k.init(128); } }
+"#;
+        assert_eq!(names_seen(source), ["AES-256"]);
+    }
+
+    #[test]
+    fn a_curve_the_name_fixes_takes_no_size() {
+        // The curve says the size. With one beside it, these generators
+        // would be other assets than the same ones left uninitialized.
+        let source = r#"import java.security.KeyPairGenerator;
+class A {
+    void a() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("Ed25519");
+        g.initialize(255);
+    }
+    void b() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("Ed448");
+        g.initialize(448);
+    }
+    void c() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EdDSA");
+        g.initialize(255);
+    }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            ["EdDSA-Ed25519", "EdDSA-Ed448", "EdDSA-255"]
+        );
+    }
+
+    #[test]
+    fn a_constant_typed_with_the_full_name_of_string_is_reported() {
+        let source = "class A { static final java.lang.String NAME = \"AES\"; }\n";
+        assert_eq!(names_seen(source), ["AES"]);
+    }
+
+    #[test]
+    fn a_fixed_algorithm_must_be_in_the_name_table() {
+        let rules = r#"
+            [[new]]
+            id = "test/made-up"
+            classes = ["org.example.Thing"]
+            algorithm = "Blowfish"
+        "#;
+        let error = Analyzer::with_tables(rules, crate::NAMES).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "rule `test/made-up`: algorithm `Blowfish` is not in the name table"
         );
     }
 }

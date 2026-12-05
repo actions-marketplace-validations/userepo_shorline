@@ -92,7 +92,7 @@ fn findings_group_into_one_component_per_asset() {
                     .with_mode(Mode::Gcm),
             )
             .with_functions(ciphering)
-            .with_api("Cipher.getInstance")
+            .with_symbol("Cipher.getInstance")
             .with_snippet("Cipher.getInstance(\"AES_256/GCM/NoPadding\")")
     };
     let findings = [
@@ -105,7 +105,7 @@ fn findings_group_into_one_component_per_asset() {
         .with_parameters(Parameters::default().with_digest(sha256()))
         .with_primitive(Primitive::Signature)
         .with_functions(signing)
-        .with_api("Signature.getInstance")
+        .with_symbol("Signature.getInstance")
         .with_snippet("Signature.getInstance(\"SHA256withECDSA\")"),
         finding(
             "java/jca/key-pair-generator",
@@ -114,7 +114,7 @@ fn findings_group_into_one_component_per_asset() {
             Some(Algorithm::Rsa),
         )
         .with_functions([Function::Keygen])
-        .with_api("KeyPairGenerator.getInstance")
+        .with_symbol("KeyPairGenerator.getInstance")
         .with_snippet("KeyPairGenerator.getInstance(\"RSA\")"),
         // The same asset as the key pair above, seen through another rule.
         finding(
@@ -123,7 +123,7 @@ fn findings_group_into_one_component_per_asset() {
             41,
             Some(Algorithm::Rsa),
         )
-        .with_api("KeyFactory.getInstance")
+        .with_symbol("KeyFactory.getInstance")
         .with_snippet("KeyFactory.getInstance(\"RSA\")"),
         // RSA again, put to another use: a component of its own.
         finding(
@@ -134,7 +134,7 @@ fn findings_group_into_one_component_per_asset() {
         )
         .with_primitive(Primitive::Signature)
         .with_functions(signing)
-        .with_api("Signature.getInstance")
+        .with_symbol("Signature.getInstance")
         .with_snippet("Signature.getInstance(\"NONEwithRSA\")"),
         aes_256_gcm(),
         // Seen twice at the same place: one occurrence.
@@ -147,7 +147,7 @@ fn findings_group_into_one_component_per_asset() {
         )
         .with_primitive(Primitive::Hash)
         .with_functions([Function::Digest])
-        .with_api("MessageDigest.getInstance")
+        .with_symbol("MessageDigest.getInstance")
         .with_snippet("MessageDigest.getInstance(\"SHA-1\")"),
         Finding::new(
             RuleId::new("java/jca/cipher"),
@@ -156,7 +156,7 @@ fn findings_group_into_one_component_per_asset() {
             Confidence::Medium,
         )
         .with_functions(ciphering)
-        .with_api("Cipher.getInstance")
+        .with_symbol("Cipher.getInstance")
         .with_snippet("Cipher.getInstance(transformation)"),
         finding(
             "java/jca/cipher",
@@ -165,7 +165,7 @@ fn findings_group_into_one_component_per_asset() {
             Some(Algorithm::Other("Blowfish/CBC/PKCS5Padding".to_owned())),
         )
         .with_functions(ciphering)
-        .with_api("Cipher.getInstance")
+        .with_symbol("Cipher.getInstance")
         .with_snippet("Cipher.getInstance(\"Blowfish/CBC/PKCS5Padding\")"),
     ];
     let options = BomOptions {
@@ -250,19 +250,31 @@ fn a_signature_over_a_broken_hash_is_weak_now() {
 }
 
 #[test]
-fn an_asset_records_its_lowest_confidence_and_each_rule_once() {
-    let mut unsure = finding("java/jca/mac", "B.java", 2, Some(Algorithm::Aes));
-    unsure.confidence = Confidence::Medium;
+fn an_asset_records_its_highest_confidence_and_each_rule_once() {
+    let at = |confidence, rule, path, line| {
+        let mut finding = finding(rule, path, line, Some(Algorithm::Aes));
+        finding.confidence = confidence;
+        finding
+    };
     let findings = [
-        finding("java/jca/key-generator", "A.java", 1, Some(Algorithm::Aes)),
-        unsure,
-        finding("java/jca/cipher", "C.java", 3, Some(Algorithm::Aes)),
-        finding("java/jca/cipher", "D.java", 4, Some(Algorithm::Aes)),
+        at(Confidence::Low, "java/jca/key-generator", "A.java", 1),
+        at(Confidence::High, "java/jca/mac", "B.java", 2),
+        at(Confidence::Medium, "java/jca/cipher", "C.java", 3),
+        at(Confidence::Low, "java/jca/cipher", "D.java", 4),
     ];
 
     let component = component(&findings);
 
-    assert_eq!(property(&component, "shorline:confidence"), ["medium"]);
+    assert_eq!(property(&component, "shorline:confidence"), ["high"]);
+    for (weaker, expected) in [(Confidence::Medium, "medium"), (Confidence::Low, "low")] {
+        let others = [
+            at(Confidence::Low, "java/jca/cipher", "A.java", 1),
+            at(weaker, "java/jca/cipher", "B.java", 2),
+            at(Confidence::Low, "java/jca/cipher", "C.java", 3),
+        ];
+        let component = self::component(&others);
+        assert_eq!(property(&component, "shorline:confidence"), [expected]);
+    }
     assert_eq!(
         property(&component, "shorline:rule"),
         ["java/jca/cipher", "java/jca/key-generator", "java/jca/mac"]
@@ -274,6 +286,38 @@ fn an_asset_records_its_lowest_confidence_and_each_rule_once() {
             .len(),
         4
     );
+}
+
+#[test]
+fn a_call_and_a_name_constant_of_one_algorithm_are_one_asset() {
+    let mut call = finding("java/jca/cipher", "A.java", 7, Some(Algorithm::Aes))
+        .with_symbol("Cipher.getInstance")
+        .with_snippet("Cipher.getInstance(\"AES\")");
+    call.confidence = Confidence::Medium;
+    let constant = Finding::new(
+        RuleId::new("java/name-constant"),
+        FindingKind::NameConstant,
+        Location::new("B.java").with_line(LineNumber::new(3).unwrap()),
+        Confidence::Low,
+    )
+    .with_algorithm(Algorithm::Aes)
+    .with_symbol("Names.CIPHER")
+    .with_snippet("static final String CIPHER = \"AES\";");
+
+    let component = component(&[constant, call]);
+
+    assert_eq!(property(&component, "shorline:confidence"), ["medium"]);
+    assert_eq!(
+        property(&component, "shorline:rule"),
+        ["java/jca/cipher", "java/name-constant"]
+    );
+    let symbols: Vec<&str> = component["evidence"]["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|occurrence| occurrence["symbol"].as_str().unwrap())
+        .collect();
+    assert_eq!(symbols, ["Cipher.getInstance", "Names.CIPHER"]);
 }
 
 #[test]
@@ -468,7 +512,7 @@ fn mode_and_padding_take_the_values_cyclonedx_has_for_them() {
 #[test]
 fn an_occurrence_names_the_api_and_carries_the_source_text() {
     let signature = finding("r", "src/Sign.java", 12, Some(Algorithm::Ecdsa))
-        .with_api("Signature.getInstance")
+        .with_symbol("Signature.getInstance")
         .with_snippet("Signature.getInstance(\"SHA256withECDSA\")");
 
     let component = component(&[signature]);

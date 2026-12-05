@@ -99,13 +99,18 @@ impl fmt::Display for Location {
     }
 }
 
-/// What an analyzer saw: a call that selects an algorithm in source, or a
-/// library that implements one in a build file.
+/// What an analyzer saw: a call that selects an algorithm in source, a
+/// constant that holds an algorithm's name, or a library that implements
+/// one in a build file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum FindingKind {
-    /// A call in source code that names or configures an algorithm.
+    /// A call or constructor in source code that names or configures an
+    /// algorithm.
     SourceCall,
+    /// A constant in source code whose value is an algorithm's name, with
+    /// no call seen to use it.
+    NameConstant,
     /// A declared dependency known to implement cryptography.
     Dependency,
 }
@@ -114,6 +119,7 @@ impl fmt::Display for FindingKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::SourceCall => "source-call",
+            Self::NameConstant => "name-constant",
             Self::Dependency => "dependency",
         })
     }
@@ -125,11 +131,14 @@ impl fmt::Display for FindingKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Confidence {
-    /// A dependency that can do cryptography was found; no call was seen.
+    /// Only a name was seen, and no call that uses it: a constant that
+    /// holds an algorithm's name, or a dependency that can do cryptography.
     Low,
     /// A cryptographic call was seen, but its algorithm could not be resolved.
     Medium,
-    /// The algorithm is named by a literal or a constant in the same file.
+    /// The algorithm is named by a literal, by a constant or a local
+    /// variable the same file sets once, or by the class the code uses,
+    /// such as `ECGenParameterSpec`.
     High,
 }
 
@@ -163,8 +172,10 @@ pub struct Finding {
     pub primitive: Option<Primitive>,
     /// What the call can do with the algorithm, such as sign and verify.
     pub functions: BTreeSet<Function>,
-    /// The API the call went through, such as `Signature.getInstance`.
-    pub api: Option<String>,
+    /// What in the code the finding points at: the API a call went through,
+    /// such as `Signature.getInstance`, or a constant's field, such as
+    /// `Crypto.TRANSFORMATION`.
+    pub symbol: Option<String>,
     /// Where the use sits.
     pub location: Location,
     /// How sure the analyzer is.
@@ -189,7 +200,7 @@ impl Finding {
             parameters: Parameters::default(),
             primitive: None,
             functions: BTreeSet::new(),
-            api: None,
+            symbol: None,
             location,
             confidence,
             snippet: None,
@@ -224,10 +235,10 @@ impl Finding {
         self
     }
 
-    /// The same finding, naming the API the call went through.
+    /// The same finding, naming what in the code it points at.
     #[must_use]
-    pub fn with_api(mut self, api: impl Into<String>) -> Self {
-        self.api = Some(api.into());
+    pub fn with_symbol(mut self, symbol: impl Into<String>) -> Self {
+        self.symbol = Some(symbol.into());
         self
     }
 
