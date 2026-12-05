@@ -1,0 +1,498 @@
+# BouncyCastle's own API: the engines, modes, signers and other classes of
+# its lightweight API, which code uses without going through the JCA.
+#
+# The fields are those of jca.toml. The post-quantum classes moved from
+# `org.bouncycastle.pqc.crypto` to `org.bouncycastle.crypto` in 1.84, and
+# the old names are gone from 1.86, so their rules list both.
+
+# Curves looked up by name, usually to build an EC key. In BouncyCastle's
+# API the curve reaches a key pair generator through other objects, so a
+# lookup is reported on its own.
+
+[[call]]
+id = "java/bc/custom-named-curves"
+classes = ["org.bouncycastle.crypto.ec.CustomNamedCurves"]
+method = "getByName"
+algorithm = "EC"
+curve_argument = 0
+
+[[call]]
+id = "java/bc/sec-named-curves"
+classes = ["org.bouncycastle.asn1.sec.SECNamedCurves"]
+method = "getByName"
+algorithm = "EC"
+curve_argument = 0
+
+[[call]]
+id = "java/bc/ec-named-curve-table"
+classes = ["org.bouncycastle.asn1.x9.ECNamedCurveTable"]
+method = "getByName"
+algorithm = "EC"
+curve_argument = 0
+
+[[call]]
+id = "java/bc/jce-ec-named-curve-table"
+classes = ["org.bouncycastle.jce.ECNamedCurveTable"]
+method = "getParameterSpec"
+algorithm = "EC"
+curve_argument = 0
+
+# Engines: the raw ciphers that modes, paddings and signers wrap.
+
+[[new]]
+id = "java/bc/rsa-engine"
+classes = ["org.bouncycastle.crypto.engines.RSAEngine"]
+algorithm = "RSA"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/rsa-blinded-engine"
+classes = ["org.bouncycastle.crypto.engines.RSABlindedEngine"]
+algorithm = "RSA"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/elgamal-engine"
+classes = ["org.bouncycastle.crypto.engines.ElGamalEngine"]
+algorithm = "ElGamal"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/aes-engine"
+classes = ["org.bouncycastle.crypto.engines.AESEngine"]
+algorithm = "AES"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/aes-light-engine"
+classes = ["org.bouncycastle.crypto.engines.AESLightEngine"]
+algorithm = "AES"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/aes-fast-engine"
+classes = ["org.bouncycastle.crypto.engines.AESFastEngine"]
+algorithm = "AES"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/des-engine"
+classes = ["org.bouncycastle.crypto.engines.DESEngine"]
+algorithm = "DES"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/desede-engine"
+classes = ["org.bouncycastle.crypto.engines.DESedeEngine"]
+algorithm = "DESede"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/rc4-engine"
+classes = ["org.bouncycastle.crypto.engines.RC4Engine"]
+algorithm = "RC4"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/chacha7539-engine"
+classes = ["org.bouncycastle.crypto.engines.ChaCha7539Engine"]
+algorithm = "ChaCha20"
+functions = ["encrypt", "decrypt"]
+
+# RSA padding.
+
+# Argument 1 is the hash, and argument 2 the mask hash or the label.
+[[new]]
+id = "java/bc/oaep-encoding"
+classes = ["org.bouncycastle.crypto.encodings.OAEPEncoding"]
+engine_argument = 0
+part_argument = [1, 2]
+padding = "OAEP"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/pkcs1-encoding"
+classes = ["org.bouncycastle.crypto.encodings.PKCS1Encoding"]
+engine_argument = 0
+padding = "PKCS1"
+functions = ["encrypt", "decrypt"]
+
+# Modes of a block cipher.
+
+[[new]]
+id = "java/bc/gcm-block-cipher"
+classes = ["org.bouncycastle.crypto.modes.GCMBlockCipher"]
+engine_argument = 0
+mode = "GCM"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/cbc-block-cipher"
+classes = ["org.bouncycastle.crypto.modes.CBCBlockCipher"]
+engine_argument = 0
+mode = "CBC"
+functions = ["encrypt", "decrypt"]
+
+# SIC, segmented integer counter, is BouncyCastle's name for CTR.
+[[new]]
+id = "java/bc/sic-block-cipher"
+classes = ["org.bouncycastle.crypto.modes.SICBlockCipher"]
+engine_argument = 0
+mode = "CTR"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/ccm-block-cipher"
+classes = ["org.bouncycastle.crypto.modes.CCMBlockCipher"]
+engine_argument = 0
+mode = "CCM"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/eax-block-cipher"
+classes = ["org.bouncycastle.crypto.modes.EAXBlockCipher"]
+engine_argument = 0
+mode = "EAX"
+functions = ["encrypt", "decrypt"]
+
+# Two engines, which BouncyCastle requires to be the same cipher.
+[[new]]
+id = "java/bc/ocb-block-cipher"
+classes = ["org.bouncycastle.crypto.modes.OCBBlockCipher"]
+engine_argument = [0, 1]
+mode = "OCB"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/gcm-siv-block-cipher"
+classes = ["org.bouncycastle.crypto.modes.GCMSIVBlockCipher"]
+engine_argument = 0
+default_engine = "AES"
+mode = "GCM-SIV"
+functions = ["encrypt", "decrypt"]
+
+# Builds its own ChaCha20 engine; argument 0 is an optional Poly1305.
+[[new]]
+id = "java/bc/chacha20-poly1305"
+classes = ["org.bouncycastle.crypto.modes.ChaCha20Poly1305"]
+algorithm = "ChaCha20-Poly1305"
+part_argument = 0
+functions = ["encrypt", "decrypt"]
+
+# Signers.
+
+# The class fixes PKCS #1 v1.5. No padding is set here on purpose: Java's
+# SHA256withRSA names none, and the two are the same algorithm.
+[[new]]
+id = "java/bc/rsa-digest-signer"
+classes = ["org.bouncycastle.crypto.signers.RSADigestSigner"]
+algorithm = "RSA"
+digest_argument = 0
+primitive = "signature"
+functions = ["sign", "verify"]
+
+# Argument 2 is the mask hash, the salt length or the salt.
+[[new]]
+id = "java/bc/pss-signer"
+classes = ["org.bouncycastle.crypto.signers.PSSSigner"]
+algorithm = "RSA"
+padding = "PSS"
+engine_argument = 0
+digest_argument = 1
+part_argument = 2
+primitive = "signature"
+functions = ["sign", "verify"]
+
+# Hashes nothing itself; a digest passed in derives the nonce.
+[[new]]
+id = "java/bc/ecdsa-signer"
+classes = ["org.bouncycastle.crypto.signers.ECDSASigner"]
+algorithm = "ECDSA"
+primitive = "signature"
+functions = ["sign", "verify"]
+
+[[new]]
+id = "java/bc/dsa-signer"
+classes = ["org.bouncycastle.crypto.signers.DSASigner"]
+algorithm = "DSA"
+primitive = "signature"
+functions = ["sign", "verify"]
+
+# Hashes for a DSA or ECDSA signer.
+[[new]]
+id = "java/bc/dsa-digest-signer"
+classes = ["org.bouncycastle.crypto.signers.DSADigestSigner"]
+engine_argument = 0
+digest_argument = 1
+primitive = "signature"
+functions = ["sign", "verify"]
+
+[[new]]
+id = "java/bc/ed25519-signer"
+classes = ["org.bouncycastle.crypto.signers.Ed25519Signer"]
+algorithm = "Ed25519"
+primitive = "signature"
+functions = ["sign", "verify"]
+
+[[new]]
+id = "java/bc/ed448-signer"
+classes = ["org.bouncycastle.crypto.signers.Ed448Signer"]
+algorithm = "Ed448"
+primitive = "signature"
+functions = ["sign", "verify"]
+
+[[new]]
+id = "java/bc/sm2-signer"
+classes = ["org.bouncycastle.crypto.signers.SM2Signer"]
+algorithm = "SM2"
+primitive = "signature"
+functions = ["sign", "verify"]
+
+[[new]]
+id = "java/bc/ml-dsa-signer"
+classes = [
+  "org.bouncycastle.crypto.signers.MLDSASigner",
+  "org.bouncycastle.pqc.crypto.mldsa.MLDSASigner",
+]
+algorithm = "ML-DSA"
+primitive = "signature"
+functions = ["sign", "verify"]
+
+[[new]]
+id = "java/bc/slh-dsa-signer"
+classes = [
+  "org.bouncycastle.crypto.signers.SLHDSASigner",
+  "org.bouncycastle.pqc.crypto.slhdsa.SLHDSASigner",
+]
+algorithm = "SLH-DSA"
+primitive = "signature"
+functions = ["sign", "verify"]
+
+# Key agreement.
+
+[[new]]
+id = "java/bc/dh-basic-agreement"
+classes = ["org.bouncycastle.crypto.agreement.DHBasicAgreement"]
+algorithm = "DH"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/ecdh-basic-agreement"
+classes = ["org.bouncycastle.crypto.agreement.ECDHBasicAgreement"]
+algorithm = "ECDH"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/x25519-agreement"
+classes = ["org.bouncycastle.crypto.agreement.X25519Agreement"]
+algorithm = "X25519"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/x448-agreement"
+classes = ["org.bouncycastle.crypto.agreement.X448Agreement"]
+algorithm = "X448"
+primitive = "key-agree"
+
+# Key encapsulation.
+
+[[new]]
+id = "java/bc/ml-kem-generator"
+classes = [
+  "org.bouncycastle.crypto.kems.MLKEMGenerator",
+  "org.bouncycastle.pqc.crypto.mlkem.MLKEMGenerator",
+]
+algorithm = "ML-KEM"
+primitive = "kem"
+functions = ["encapsulate"]
+
+[[new]]
+id = "java/bc/ml-kem-extractor"
+classes = [
+  "org.bouncycastle.crypto.kems.MLKEMExtractor",
+  "org.bouncycastle.pqc.crypto.mlkem.MLKEMExtractor",
+]
+algorithm = "ML-KEM"
+primitive = "kem"
+functions = ["decapsulate"]
+
+# Key pair generators. `init` takes the key generation parameters.
+
+[[new]]
+id = "java/bc/rsa-key-pair-generator"
+classes = ["org.bouncycastle.crypto.generators.RSAKeyPairGenerator"]
+algorithm = "RSA"
+initializer = "init"
+functions = ["keygen"]
+
+[[new]]
+id = "java/bc/ec-key-pair-generator"
+classes = ["org.bouncycastle.crypto.generators.ECKeyPairGenerator"]
+algorithm = "EC"
+initializer = "init"
+functions = ["keygen"]
+
+[[new]]
+id = "java/bc/dsa-key-pair-generator"
+classes = ["org.bouncycastle.crypto.generators.DSAKeyPairGenerator"]
+algorithm = "DSA"
+initializer = "init"
+functions = ["keygen"]
+
+[[new]]
+id = "java/bc/dh-key-pair-generator"
+classes = ["org.bouncycastle.crypto.generators.DHKeyPairGenerator"]
+algorithm = "DH"
+initializer = "init"
+functions = ["keygen"]
+
+[[new]]
+id = "java/bc/dh-basic-key-pair-generator"
+classes = ["org.bouncycastle.crypto.generators.DHBasicKeyPairGenerator"]
+algorithm = "DH"
+initializer = "init"
+functions = ["keygen"]
+
+[[new]]
+id = "java/bc/ed25519-key-pair-generator"
+classes = ["org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator"]
+algorithm = "Ed25519"
+initializer = "init"
+functions = ["keygen"]
+
+[[new]]
+id = "java/bc/ed448-key-pair-generator"
+classes = ["org.bouncycastle.crypto.generators.Ed448KeyPairGenerator"]
+algorithm = "Ed448"
+initializer = "init"
+functions = ["keygen"]
+
+[[new]]
+id = "java/bc/x25519-key-pair-generator"
+classes = ["org.bouncycastle.crypto.generators.X25519KeyPairGenerator"]
+algorithm = "X25519"
+initializer = "init"
+functions = ["keygen"]
+
+[[new]]
+id = "java/bc/x448-key-pair-generator"
+classes = ["org.bouncycastle.crypto.generators.X448KeyPairGenerator"]
+algorithm = "X448"
+initializer = "init"
+functions = ["keygen"]
+
+[[new]]
+id = "java/bc/ml-kem-key-pair-generator"
+classes = [
+  "org.bouncycastle.crypto.generators.MLKEMKeyPairGenerator",
+  "org.bouncycastle.pqc.crypto.mlkem.MLKEMKeyPairGenerator",
+]
+algorithm = "ML-KEM"
+initializer = "init"
+functions = ["keygen"]
+
+[[new]]
+id = "java/bc/ml-dsa-key-pair-generator"
+classes = [
+  "org.bouncycastle.crypto.generators.MLDSAKeyPairGenerator",
+  "org.bouncycastle.pqc.crypto.mldsa.MLDSAKeyPairGenerator",
+]
+algorithm = "ML-DSA"
+initializer = "init"
+functions = ["keygen"]
+
+[[new]]
+id = "java/bc/slh-dsa-key-pair-generator"
+classes = [
+  "org.bouncycastle.crypto.generators.SLHDSAKeyPairGenerator",
+  "org.bouncycastle.pqc.crypto.slhdsa.SLHDSAKeyPairGenerator",
+]
+algorithm = "SLH-DSA"
+initializer = "init"
+functions = ["keygen"]
+
+# An RSA key size, as argument 2. Passed to `init` on an RSA generator
+# tracked in the same method, it adds the size to the generator's finding
+# instead of reporting on its own.
+
+[[new]]
+id = "java/bc/rsa-key-generation-parameters"
+classes = ["org.bouncycastle.crypto.params.RSAKeyGenerationParameters"]
+algorithm = "RSA"
+key_size_argument = 2
+
+# MACs.
+
+[[new]]
+id = "java/bc/hmac"
+classes = ["org.bouncycastle.crypto.macs.HMac"]
+algorithm = "HMAC"
+digest_argument = 0
+primitive = "mac"
+functions = ["tag"]
+
+[[new]]
+id = "java/bc/cmac"
+classes = ["org.bouncycastle.crypto.macs.CMac"]
+engine_argument = 0
+mode = "CMAC"
+primitive = "mac"
+functions = ["tag"]
+
+# Takes a GCM cipher, which names the block cipher.
+[[new]]
+id = "java/bc/gmac"
+classes = ["org.bouncycastle.crypto.macs.GMac"]
+engine_argument = 0
+mode = "GMAC"
+primitive = "mac"
+functions = ["tag"]
+
+# Argument 0 is an optional block cipher that keys it, as in Poly1305-AES.
+[[new]]
+id = "java/bc/poly1305"
+classes = ["org.bouncycastle.crypto.macs.Poly1305"]
+algorithm = "Poly1305"
+engine_argument = 0
+primitive = "mac"
+functions = ["tag"]
+
+# Digests.
+
+[[new]]
+id = "java/bc/md5-digest"
+classes = ["org.bouncycastle.crypto.digests.MD5Digest"]
+algorithm = "MD5"
+primitive = "hash"
+functions = ["digest"]
+
+[[new]]
+id = "java/bc/sha1-digest"
+classes = ["org.bouncycastle.crypto.digests.SHA1Digest"]
+algorithm = "SHA-1"
+primitive = "hash"
+functions = ["digest"]
+
+[[new]]
+id = "java/bc/sha256-digest"
+classes = ["org.bouncycastle.crypto.digests.SHA256Digest"]
+algorithm = "SHA-256"
+primitive = "hash"
+functions = ["digest"]
+
+[[new]]
+id = "java/bc/sha512-digest"
+classes = ["org.bouncycastle.crypto.digests.SHA512Digest"]
+algorithm = "SHA-512"
+primitive = "hash"
+functions = ["digest"]
+
+# 256 bits with no argument. A number as argument 0 gives the length;
+# anything else there, such as a purpose, leaves the length unknown.
+[[new]]
+id = "java/bc/sha3-digest"
+classes = ["org.bouncycastle.crypto.digests.SHA3Digest"]
+algorithm = "SHA3-256"
+key_size_argument = 0
+primitive = "hash"
+functions = ["digest"]

@@ -1,7 +1,8 @@
 # Calls into the Java Cryptography Architecture that select an algorithm.
 #
 # Each [[call]] is one static factory method, and each [[new]] one
-# constructor:
+# constructor. A [[new]] rule also matches the class's static
+# `newInstance` method, which takes the same arguments.
 #
 #   id                  the rule's identifier, unique across all rules
 #   classes             the fully qualified classes it matches
@@ -13,11 +14,28 @@
 #   algorithm           the algorithm, when the class itself fixes it; a
 #                       name from names.toml, in place of the two above
 #   curve_argument      which argument names the curve, counted from 0
+#   key_size_argument   which argument gives the key size or digest length;
+#                       it wins over a size the algorithm's name fixes
+#   engine_argument     the argument, or a list of them, that holds the
+#                       engine, cipher or signer the object runs; with no
+#                       `algorithm`, the engine names it, and code given
+#                       an engine not built in the call is not reported
+#   digest_argument     the argument that holds the digest it hashes with
+#   part_argument       an argument, or a list, whose match folds in and
+#                       changes nothing, such as OAEP's hash
+#   default_engine      the algorithm run when the code passes no engine;
+#                       a name from names.toml
+#   mode, padding       the mode or padding the class fixes, as reports
+#                       spell them: "GCM", "CMAC", "OAEP"
 #   initializer         the method on the object made that sets its key
 #                       size or parameters, such as `initialize`
 #   primitive           what the code does whatever the algorithm; leave it
 #                       out when that depends on the algorithm
 #   functions           what the object made can do
+#
+# A constructor or factory call built inline as an engine, digest or part
+# argument folds into the finding of the code it is passed to and is not
+# reported on its own. Built anywhere else, it is.
 
 [[call]]
 id = "java/jca/cipher"

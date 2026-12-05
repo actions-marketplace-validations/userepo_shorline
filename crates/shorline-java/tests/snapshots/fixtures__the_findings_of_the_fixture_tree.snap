@@ -15,6 +15,298 @@ app/src/main/java/org/harborline/token/TokenService.java
        MessageDigest.getInstance: MessageDigest.getInstance("SHA-256")
    48  java/jca/cipher  RSA-OAEP  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        Cipher.getInstance: Cipher.getInstance( "RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+rules/java/bc/aes-engine/Match.java
+    9  java/bc/aes-engine  AES  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new AESEngine: new AESEngine()
+   13  java/bc/aes-engine  AES  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       AESEngine.newInstance: AESEngine.newInstance()
+rules/java/bc/aes-engine/NoMatch.java
+rules/java/bc/aes-fast-engine/Match.java
+    9  java/bc/aes-fast-engine  AES  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new AESFastEngine: new AESFastEngine()
+rules/java/bc/aes-fast-engine/NoMatch.java
+rules/java/bc/aes-light-engine/Match.java
+    9  java/bc/aes-light-engine  AES  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new AESLightEngine: new AESLightEngine()
+rules/java/bc/aes-light-engine/NoMatch.java
+rules/java/bc/cbc-block-cipher/Match.java
+    9  java/bc/cbc-block-cipher  3DES-CBC  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=weak-now  confidence=high
+       CBCBlockCipher.newInstance: CBCBlockCipher.newInstance(new DESedeEngine())
+rules/java/bc/cbc-block-cipher/NoMatch.java
+rules/java/bc/ccm-block-cipher/Match.java
+    9  java/bc/ccm-block-cipher  AES-CCM  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       CCMBlockCipher.newInstance: CCMBlockCipher.newInstance(new AESLightEngine())
+rules/java/bc/ccm-block-cipher/NoMatch.java
+rules/java/bc/chacha20-poly1305/Match.java
+    9  java/bc/chacha20-poly1305  ChaCha20-Poly1305  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new ChaCha20Poly1305: new ChaCha20Poly1305()
+   13  java/bc/chacha20-poly1305  ChaCha20-Poly1305  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new ChaCha20Poly1305: new ChaCha20Poly1305(new Poly1305())
+rules/java/bc/chacha20-poly1305/NoMatch.java
+rules/java/bc/chacha7539-engine/Match.java
+    9  java/bc/chacha7539-engine  ChaCha20  primitive=stream-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new ChaCha7539Engine: new ChaCha7539Engine()
+rules/java/bc/chacha7539-engine/NoMatch.java
+rules/java/bc/cmac/Match.java
+    9  java/bc/cmac  AES-CMAC  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       new CMac: new CMac(new AESEngine())
+   13  java/bc/cmac  AES-CMAC  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       new CMac: new CMac(AESEngine.newInstance(), 64)
+rules/java/bc/cmac/NoMatch.java
+rules/java/bc/custom-named-curves/Match.java
+    8  java/bc/custom-named-curves  EC-secp256k1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       CustomNamedCurves.getByName: CustomNamedCurves.getByName("secp256k1")
+   11  java/bc/custom-named-curves  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       CustomNamedCurves.getByName: CustomNamedCurves.getByName(name)
+rules/java/bc/custom-named-curves/NoMatch.java
+rules/java/bc/des-engine/Match.java
+    9  java/bc/des-engine  DES  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=weak-now  confidence=high
+       new DESEngine: new DESEngine()
+rules/java/bc/des-engine/NoMatch.java
+rules/java/bc/desede-engine/Match.java
+    9  java/bc/desede-engine  3DES  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=weak-now  confidence=high
+       new DESedeEngine: new DESedeEngine()
+rules/java/bc/desede-engine/NoMatch.java
+rules/java/bc/dh-basic-agreement/Match.java
+    8  java/bc/dh-basic-agreement  DH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new DHBasicAgreement: new DHBasicAgreement()
+rules/java/bc/dh-basic-agreement/NoMatch.java
+rules/java/bc/dh-basic-key-pair-generator/Match.java
+   12  java/bc/dh-basic-key-pair-generator  DH  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       new DHBasicKeyPairGenerator: new DHBasicKeyPairGenerator()
+rules/java/bc/dh-basic-key-pair-generator/NoMatch.java
+rules/java/bc/dh-key-pair-generator/Match.java
+   12  java/bc/dh-key-pair-generator  DH  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       new DHKeyPairGenerator: new DHKeyPairGenerator()
+rules/java/bc/dh-key-pair-generator/NoMatch.java
+rules/java/bc/dsa-digest-signer/Match.java
+   12  java/bc/dsa-digest-signer  SHA256withECDSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       new DSADigestSigner: new DSADigestSigner(new ECDSASigner(), new SHA256Digest())
+   16  java/bc/dsa-digest-signer  SHA1withDSA  primitive=signature  functions=[sign,verify]  verdict=weak-now  confidence=high
+       new DSADigestSigner: new DSADigestSigner(new DSASigner(), new SHA1Digest())
+rules/java/bc/dsa-digest-signer/NoMatch.java
+rules/java/bc/dsa-key-pair-generator/Match.java
+   12  java/bc/dsa-key-pair-generator  DSA  primitive=signature  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       new DSAKeyPairGenerator: new DSAKeyPairGenerator()
+rules/java/bc/dsa-key-pair-generator/NoMatch.java
+rules/java/bc/dsa-signer/Match.java
+    8  java/bc/dsa-signer  DSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       new DSASigner: new DSASigner()
+rules/java/bc/dsa-signer/NoMatch.java
+rules/java/bc/eax-block-cipher/Match.java
+    9  java/bc/eax-block-cipher  AES-EAX  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new EAXBlockCipher: new EAXBlockCipher(new AESEngine())
+rules/java/bc/eax-block-cipher/NoMatch.java
+rules/java/bc/ec-key-pair-generator/Match.java
+   12  java/bc/ec-key-pair-generator  EC  primitive=unknown  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       new ECKeyPairGenerator: new ECKeyPairGenerator()
+rules/java/bc/ec-key-pair-generator/NoMatch.java
+rules/java/bc/ec-named-curve-table/Match.java
+    9  java/bc/ec-named-curve-table  EC-secp256r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       ECNamedCurveTable.getByName: ECNamedCurveTable.getByName("P-256")
+rules/java/bc/ec-named-curve-table/NoMatch.java
+rules/java/bc/ecdh-basic-agreement/Match.java
+    8  java/bc/ecdh-basic-agreement  ECDH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new ECDHBasicAgreement: new ECDHBasicAgreement()
+rules/java/bc/ecdh-basic-agreement/NoMatch.java
+rules/java/bc/ecdsa-signer/Match.java
+   10  java/bc/ecdsa-signer  ECDSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       new ECDSASigner: new ECDSASigner()
+   14  java/bc/ecdsa-signer  ECDSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       new ECDSASigner: new ECDSASigner(new HMacDSAKCalculator(digest))
+rules/java/bc/ecdsa-signer/NoMatch.java
+rules/java/bc/ed25519-key-pair-generator/Match.java
+   11  java/bc/ed25519-key-pair-generator  EdDSA-Ed25519  primitive=signature  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       new Ed25519KeyPairGenerator: new Ed25519KeyPairGenerator()
+rules/java/bc/ed25519-key-pair-generator/NoMatch.java
+rules/java/bc/ed25519-signer/Match.java
+    8  java/bc/ed25519-signer  EdDSA-Ed25519  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       new Ed25519Signer: new Ed25519Signer()
+rules/java/bc/ed25519-signer/NoMatch.java
+rules/java/bc/ed448-key-pair-generator/Match.java
+   11  java/bc/ed448-key-pair-generator  EdDSA-Ed448  primitive=signature  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       new Ed448KeyPairGenerator: new Ed448KeyPairGenerator()
+rules/java/bc/ed448-key-pair-generator/NoMatch.java
+rules/java/bc/ed448-signer/Match.java
+    8  java/bc/ed448-signer  EdDSA-Ed448  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       new Ed448Signer: new Ed448Signer(context)
+rules/java/bc/ed448-signer/NoMatch.java
+rules/java/bc/elgamal-engine/Match.java
+    9  java/bc/elgamal-engine  ElGamal  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       new ElGamalEngine: new ElGamalEngine()
+rules/java/bc/elgamal-engine/NoMatch.java
+rules/java/bc/gcm-block-cipher/Match.java
+    9  java/bc/gcm-block-cipher  AES-GCM  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       GCMBlockCipher.newInstance: GCMBlockCipher.newInstance(AESEngine.newInstance())
+   13  java/bc/gcm-block-cipher  AES-GCM  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new GCMBlockCipher: new GCMBlockCipher(new AESEngine())
+rules/java/bc/gcm-block-cipher/NoMatch.java
+rules/java/bc/gcm-siv-block-cipher/Match.java
+    9  java/bc/gcm-siv-block-cipher  AES-GCM-SIV  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new GCMSIVBlockCipher: new GCMSIVBlockCipher()
+   13  java/bc/gcm-siv-block-cipher  AES-GCM-SIV  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new GCMSIVBlockCipher: new GCMSIVBlockCipher(new AESEngine())
+rules/java/bc/gcm-siv-block-cipher/NoMatch.java
+rules/java/bc/gmac/Match.java
+   10  java/bc/gmac  AES-GMAC  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       new GMac: new GMac(GCMBlockCipher.newInstance(AESEngine.newInstance()))
+rules/java/bc/gmac/NoMatch.java
+rules/java/bc/hmac/Match.java
+   10  java/bc/hmac  HMAC-SHA256  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       new HMac: new HMac(new SHA256Digest())
+   14  java/bc/hmac  HMAC-SHA256  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       new HMac: new HMac(SHA256Digest.newInstance())
+   18  java/bc/hmac  HMAC  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       new HMac: new HMac(digest)
+rules/java/bc/hmac/NoMatch.java
+rules/java/bc/jce-ec-named-curve-table/Match.java
+    9  java/bc/jce-ec-named-curve-table  EC-secp521r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       ECNamedCurveTable.getParameterSpec: ECNamedCurveTable.getParameterSpec("secp521r1")
+rules/java/bc/jce-ec-named-curve-table/NoMatch.java
+rules/java/bc/md5-digest/Match.java
+    9  java/bc/md5-digest  MD5  primitive=hash  functions=[digest]  verdict=weak-now  confidence=high
+       new MD5Digest: new MD5Digest()
+rules/java/bc/md5-digest/NoMatch.java
+rules/java/bc/ml-dsa-key-pair-generator/Match.java
+   12  java/bc/ml-dsa-key-pair-generator  ML-DSA  primitive=signature  functions=[keygen]  verdict=fine  confidence=high
+       new MLDSAKeyPairGenerator: new MLDSAKeyPairGenerator()
+   18  java/bc/ml-dsa-key-pair-generator  ML-DSA  primitive=signature  functions=[keygen]  verdict=fine  confidence=high
+       new MLDSAKeyPairGenerator: new org.bouncycastle.pqc.crypto.mldsa.MLDSAKeyPairGenerator()
+rules/java/bc/ml-dsa-key-pair-generator/NoMatch.java
+rules/java/bc/ml-dsa-signer/Match.java
+    8  java/bc/ml-dsa-signer  ML-DSA  primitive=signature  functions=[sign,verify]  verdict=fine  confidence=high
+       new MLDSASigner: new MLDSASigner()
+   12  java/bc/ml-dsa-signer  ML-DSA  primitive=signature  functions=[sign,verify]  verdict=fine  confidence=high
+       new MLDSASigner: new org.bouncycastle.pqc.crypto.mldsa.MLDSASigner()
+rules/java/bc/ml-dsa-signer/NoMatch.java
+rules/java/bc/ml-kem-extractor/Match.java
+    9  java/bc/ml-kem-extractor  ML-KEM  primitive=kem  functions=[decapsulate]  verdict=fine  confidence=high
+       new MLKEMExtractor: new MLKEMExtractor(key)
+rules/java/bc/ml-kem-extractor/NoMatch.java
+rules/java/bc/ml-kem-generator/Match.java
+    9  java/bc/ml-kem-generator  ML-KEM  primitive=kem  functions=[encapsulate]  verdict=fine  confidence=high
+       new MLKEMGenerator: new MLKEMGenerator(random)
+   13  java/bc/ml-kem-generator  ML-KEM  primitive=kem  functions=[encapsulate]  verdict=fine  confidence=high
+       new MLKEMGenerator: new org.bouncycastle.pqc.crypto.mlkem.MLKEMGenerator(random)
+rules/java/bc/ml-kem-generator/NoMatch.java
+rules/java/bc/ml-kem-key-pair-generator/Match.java
+   12  java/bc/ml-kem-key-pair-generator  ML-KEM  primitive=kem  functions=[keygen]  verdict=fine  confidence=high
+       new MLKEMKeyPairGenerator: new MLKEMKeyPairGenerator()
+   18  java/bc/ml-kem-key-pair-generator  ML-KEM  primitive=kem  functions=[keygen]  verdict=fine  confidence=high
+       new MLKEMKeyPairGenerator: new org.bouncycastle.pqc.crypto.mlkem.MLKEMKeyPairGenerator()
+rules/java/bc/ml-kem-key-pair-generator/NoMatch.java
+rules/java/bc/oaep-encoding/Match.java
+   12  java/bc/oaep-encoding  RSA-OAEP  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       new OAEPEncoding: new OAEPEncoding(new RSABlindedEngine(), new SHA256Digest())
+   16  java/bc/oaep-encoding  RSA-OAEP  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       new OAEPEncoding: new OAEPEncoding(new RSAEngine())
+rules/java/bc/oaep-encoding/NoMatch.java
+rules/java/bc/ocb-block-cipher/Match.java
+    9  java/bc/ocb-block-cipher  AES-OCB  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new OCBBlockCipher: new OCBBlockCipher(new AESEngine(), new AESEngine())
+rules/java/bc/ocb-block-cipher/NoMatch.java
+rules/java/bc/pkcs1-encoding/Match.java
+   10  java/bc/pkcs1-encoding  RSA-PKCS1  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       new PKCS1Encoding: new PKCS1Encoding(new RSAEngine())
+rules/java/bc/pkcs1-encoding/NoMatch.java
+rules/java/bc/poly1305/Match.java
+    9  java/bc/poly1305  Poly1305  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       new Poly1305: new Poly1305()
+   13  java/bc/poly1305  Poly1305  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       new Poly1305: new Poly1305(new AESEngine())
+rules/java/bc/poly1305/NoMatch.java
+rules/java/bc/pss-signer/Match.java
+   12  java/bc/pss-signer  SHA256withRSA-PSS  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       new PSSSigner: new PSSSigner(new RSAEngine(), new SHA256Digest(), 32)
+   16  java/bc/pss-signer  SHA512withRSA-PSS  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       new PSSSigner: new PSSSigner(new RSABlindedEngine(), new SHA512Digest(), new SHA512Digest(), 64)
+rules/java/bc/pss-signer/NoMatch.java
+rules/java/bc/rc4-engine/Match.java
+    9  java/bc/rc4-engine  RC4  primitive=stream-cipher  functions=[encrypt,decrypt]  verdict=weak-now  confidence=high
+       new RC4Engine: new RC4Engine()
+rules/java/bc/rc4-engine/NoMatch.java
+rules/java/bc/rsa-blinded-engine/Match.java
+    9  java/bc/rsa-blinded-engine  RSA  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       new RSABlindedEngine: new RSABlindedEngine()
+rules/java/bc/rsa-blinded-engine/NoMatch.java
+rules/java/bc/rsa-digest-signer/Match.java
+   10  java/bc/rsa-digest-signer  SHA256withRSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       new RSADigestSigner: new RSADigestSigner(new SHA256Digest())
+   14  java/bc/rsa-digest-signer  RSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       new RSADigestSigner: new RSADigestSigner(digest)
+rules/java/bc/rsa-digest-signer/NoMatch.java
+rules/java/bc/rsa-engine/Match.java
+    9  java/bc/rsa-engine  RSA  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       new RSAEngine: new RSAEngine()
+rules/java/bc/rsa-engine/NoMatch.java
+rules/java/bc/rsa-key-generation-parameters/Match.java
+   10  java/bc/rsa-key-generation-parameters  RSA-4096  primitive=pke  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new RSAKeyGenerationParameters: new RSAKeyGenerationParameters(BigInteger.valueOf(65537), random, 4096, 112)
+rules/java/bc/rsa-key-generation-parameters/NoMatch.java
+rules/java/bc/rsa-key-pair-generator/Match.java
+   12  java/bc/rsa-key-pair-generator  RSA-3072  primitive=pke  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       new RSAKeyPairGenerator: new RSAKeyPairGenerator()
+rules/java/bc/rsa-key-pair-generator/NoMatch.java
+rules/java/bc/sec-named-curves/Match.java
+    9  java/bc/sec-named-curves  EC-secp384r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       SECNamedCurves.getByName: SECNamedCurves.getByName("secp384r1")
+rules/java/bc/sec-named-curves/NoMatch.java
+rules/java/bc/sha1-digest/Match.java
+    9  java/bc/sha1-digest  SHA-1  primitive=hash  functions=[digest]  verdict=weak-now  confidence=high
+       new SHA1Digest: new SHA1Digest()
+rules/java/bc/sha1-digest/NoMatch.java
+rules/java/bc/sha256-digest/Match.java
+    9  java/bc/sha256-digest  SHA-256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       new SHA256Digest: new SHA256Digest()
+   13  java/bc/sha256-digest  SHA-256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       SHA256Digest.newInstance: SHA256Digest.newInstance()
+rules/java/bc/sha256-digest/NoMatch.java
+rules/java/bc/sha3-digest/Match.java
+    9  java/bc/sha3-digest  SHA3-256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       new SHA3Digest: new SHA3Digest()
+   13  java/bc/sha3-digest  SHA3-512  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       new SHA3Digest: new SHA3Digest(512)
+rules/java/bc/sha3-digest/NoMatch.java
+rules/java/bc/sha512-digest/Match.java
+    9  java/bc/sha512-digest  SHA-512  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       new SHA512Digest: new SHA512Digest()
+rules/java/bc/sha512-digest/NoMatch.java
+rules/java/bc/sic-block-cipher/Match.java
+    9  java/bc/sic-block-cipher  AES-CTR  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       SICBlockCipher.newInstance: SICBlockCipher.newInstance(AESEngine.newInstance())
+rules/java/bc/sic-block-cipher/NoMatch.java
+rules/java/bc/slh-dsa-key-pair-generator/Match.java
+   12  java/bc/slh-dsa-key-pair-generator  SLH-DSA  primitive=signature  functions=[keygen]  verdict=fine  confidence=high
+       new SLHDSAKeyPairGenerator: new SLHDSAKeyPairGenerator()
+   18  java/bc/slh-dsa-key-pair-generator  SLH-DSA  primitive=signature  functions=[keygen]  verdict=fine  confidence=high
+       new SLHDSAKeyPairGenerator: new org.bouncycastle.pqc.crypto.slhdsa.SLHDSAKeyPairGenerator()
+rules/java/bc/slh-dsa-key-pair-generator/NoMatch.java
+rules/java/bc/slh-dsa-signer/Match.java
+    8  java/bc/slh-dsa-signer  SLH-DSA  primitive=signature  functions=[sign,verify]  verdict=fine  confidence=high
+       new SLHDSASigner: new SLHDSASigner()
+   12  java/bc/slh-dsa-signer  SLH-DSA  primitive=signature  functions=[sign,verify]  verdict=fine  confidence=high
+       new SLHDSASigner: new org.bouncycastle.pqc.crypto.slhdsa.SLHDSASigner()
+rules/java/bc/slh-dsa-signer/NoMatch.java
+rules/java/bc/sm2-signer/Match.java
+    8  java/bc/sm2-signer  SM2  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       new SM2Signer: new SM2Signer()
+rules/java/bc/sm2-signer/NoMatch.java
+rules/java/bc/x25519-agreement/Match.java
+    8  java/bc/x25519-agreement  ECDH-X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new X25519Agreement: new X25519Agreement()
+rules/java/bc/x25519-agreement/NoMatch.java
+rules/java/bc/x25519-key-pair-generator/Match.java
+   11  java/bc/x25519-key-pair-generator  ECDH-X25519  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       new X25519KeyPairGenerator: new X25519KeyPairGenerator()
+rules/java/bc/x25519-key-pair-generator/NoMatch.java
+rules/java/bc/x448-agreement/Match.java
+    8  java/bc/x448-agreement  ECDH-X448  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new X448Agreement: new X448Agreement()
+rules/java/bc/x448-agreement/NoMatch.java
+rules/java/bc/x448-key-pair-generator/Match.java
+   11  java/bc/x448-key-pair-generator  ECDH-X448  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       new X448KeyPairGenerator: new X448KeyPairGenerator()
+rules/java/bc/x448-key-pair-generator/NoMatch.java
 rules/java/jca/cipher/Match.java
     9  java/jca/cipher  AES-GCM  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        Cipher.getInstance: Cipher.getInstance("AES/GCM/NoPadding")

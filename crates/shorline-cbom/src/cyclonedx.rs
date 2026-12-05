@@ -477,7 +477,9 @@ fn nist_quantum_security_level(
         | Algorithm::Ecdsa
         | Algorithm::EdDsa
         | Algorithm::Dh
-        | Algorithm::Ecdh => Some(0),
+        | Algorithm::Ecdh
+        | Algorithm::ElGamal
+        | Algorithm::Sm2 => Some(0),
         Algorithm::Aes => match parameters.key_size? {
             128 => Some(1),
             192 => Some(3),
@@ -550,6 +552,8 @@ mod tests {
         };
         assert_eq!(level(Algorithm::Rsa, &bits(4096)), Some(0));
         assert_eq!(level(Algorithm::Ec, &Parameters::default()), Some(0));
+        assert_eq!(level(Algorithm::ElGamal, &Parameters::default()), Some(0));
+        assert_eq!(level(Algorithm::Sm2, &Parameters::default()), Some(0));
         assert_eq!(level(Algorithm::Aes, &bits(128)), Some(1));
         assert_eq!(level(Algorithm::Aes, &bits(256)), Some(5));
         assert_eq!(level(Algorithm::Aes, &bits(100)), None);

@@ -38,6 +38,11 @@ pub enum Algorithm {
     Dh,
     /// Elliptic-curve Diffie-Hellman key agreement, X25519 and X448 included.
     Ecdh,
+    /// Taher Elgamal's public-key encryption over a finite field.
+    ElGamal,
+    /// The Chinese SM2 elliptic-curve scheme, which signs, encrypts and
+    /// agrees keys.
+    Sm2,
     /// The MD5 hash.
     Md5,
     /// The SHA-1 hash.
@@ -74,7 +79,7 @@ pub enum Algorithm {
 
 impl Algorithm {
     /// Every family this model knows, which is every variant but [`Algorithm::Other`].
-    fn families() -> [Self; 22] {
+    fn families() -> [Self; 24] {
         [
             Self::Rsa,
             Self::Dsa,
@@ -83,6 +88,8 @@ impl Algorithm {
             Self::EdDsa,
             Self::Dh,
             Self::Ecdh,
+            Self::ElGamal,
+            Self::Sm2,
             Self::Md5,
             Self::Sha1,
             Self::Sha2,
@@ -211,7 +218,7 @@ impl Algorithm {
                 Some(Primitive::Mac)
             }
             Self::ChaCha20 if mode.is_some_and(is_poly1305) => Some(Primitive::Ae),
-            Self::Rsa => Some(Primitive::Pke),
+            Self::Rsa | Self::ElGamal => Some(Primitive::Pke),
             Self::Dsa | Self::Ecdsa | Self::EdDsa | Self::MlDsa | Self::SlhDsa => {
                 Some(Primitive::Signature)
             }
@@ -221,7 +228,7 @@ impl Algorithm {
             Self::Rc4 | Self::ChaCha20 => Some(Primitive::StreamCipher),
             Self::Hmac | Self::Poly1305 => Some(Primitive::Mac),
             Self::MlKem => Some(Primitive::Kem),
-            Self::Ec | Self::Other(_) => None,
+            Self::Ec | Self::Sm2 | Self::Other(_) => None,
         }
     }
 }
@@ -236,6 +243,8 @@ impl fmt::Display for Algorithm {
             Self::EdDsa => "EdDSA",
             Self::Dh => "DH",
             Self::Ecdh => "ECDH",
+            Self::ElGamal => "ElGamal",
+            Self::Sm2 => "SM2",
             Self::Md5 => "MD5",
             Self::Sha1 => "SHA-1",
             Self::Sha2 => "SHA-2",
@@ -471,7 +480,7 @@ impl fmt::Display for Padding {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub struct Parameters {
-    /// Key size in bits: the modulus for RSA and DH, the key length for
+    /// Key size in bits: the modulus for RSA, DH and ElGamal, the key length for
     /// symmetric ciphers, the digest length for hashes. For ML-KEM and
     /// ML-DSA, the number in the parameter set's name, as in ML-KEM-768.
     pub key_size: Option<u32>,
@@ -808,6 +817,18 @@ mod tests {
             Algorithm::Other("Blowfish".to_owned()).default_primitive(&plain),
             None
         );
+    }
+
+    #[test]
+    fn elgamal_encrypts_and_sm2_can_do_several_things() {
+        let plain = Parameters::default();
+        assert_eq!(
+            Algorithm::ElGamal.default_primitive(&plain),
+            Some(Primitive::Pke)
+        );
+        assert_eq!(Algorithm::Sm2.default_primitive(&plain), None);
+        assert_eq!(Algorithm::ElGamal.variant_name(&plain), "ElGamal");
+        assert_eq!(Algorithm::Sm2.variant_name(&plain), "SM2");
     }
 
     #[test]

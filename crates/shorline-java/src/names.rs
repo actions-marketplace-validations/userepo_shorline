@@ -323,20 +323,17 @@ impl NameTable {
     /// The hash `lower` names, when it names one.
     fn digest(&self, lower: &str) -> Option<Digest> {
         let named = self.by_name.get(lower)?;
-        let is_hash = matches!(
-            named.algorithm,
-            Algorithm::Md5 | Algorithm::Sha1 | Algorithm::Sha2 | Algorithm::Sha3
-        );
-        is_hash.then(|| {
-            let mut digest = Digest::new(named.algorithm.clone());
-            digest.bits = named.parameters.key_size;
-            digest.truncated_from = named.parameters.truncated_from;
-            digest
-        })
+        hash_digest(&named.algorithm, &named.parameters)
     }
 
     /// `algorithm`, or `algorithm/mode/padding`.
     fn transformation(&self, written: &str) -> Named {
+        // A name whose slash is its own, such as `HMAC/SHA256`, is read
+        // whole: `HMAC` on its own is a name too, and `SHA256` no mode.
+        let whole = self.plain(written);
+        if !matches!(whole.algorithm, Algorithm::Other(_)) {
+            return whole;
+        }
         let mut parts = transformation_parts(written).map(str::trim);
         let (Some(name), mode_part, padding_part, None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
@@ -566,8 +563,46 @@ fn padding(written: &str) -> Option<Padding> {
     })
 }
 
+/// The digest a hash makes inside a scheme built on it, when `algorithm`
+/// is a hash: its family, length and any truncation.
+pub(crate) fn hash_digest(algorithm: &Algorithm, parameters: &Parameters) -> Option<Digest> {
+    let is_hash = matches!(
+        algorithm,
+        Algorithm::Md5 | Algorithm::Sha1 | Algorithm::Sha2 | Algorithm::Sha3
+    );
+    is_hash.then(|| {
+        let mut digest = Digest::new(algorithm.clone());
+        digest.bits = parameters.key_size;
+        digest.truncated_from = parameters.truncated_from;
+        digest
+    })
+}
+
+/// A mode as reports spell it, such as `GCM-SIV` or `CMAC`. A mode this
+/// model has no value for is refused: tables that name modes should fail
+/// on a typo.
+pub(crate) fn table_mode(text: &str) -> Result<Mode, String> {
+    [
+        Mode::Cbc,
+        Mode::Ecb,
+        Mode::Ccm,
+        Mode::Gcm,
+        Mode::Cfb,
+        Mode::Ofb,
+        Mode::Ctr,
+        Mode::Eax,
+        Mode::Ocb,
+        Mode::GcmSiv,
+        Mode::Cmac,
+        Mode::Gmac,
+    ]
+    .into_iter()
+    .find(|mode| mode.to_string() == text)
+    .ok_or_else(|| format!("`{text}` is not a mode"))
+}
+
 /// A padding as the name table spells it, which is how reports show it.
-fn table_padding(text: &str) -> Result<Padding, String> {
+pub(crate) fn table_padding(text: &str) -> Result<Padding, String> {
     [
         Padding::NoPadding,
         Padding::Pkcs1,
@@ -1330,6 +1365,55 @@ mod tests {
             table.resolve_any("Blowfish").algorithm,
             Algorithm::Other("BLOWFISH".to_owned())
         );
+    }
+
+    #[test]
+    fn a_rule_s_mode_reads_only_as_reports_spell_a_known_mode() {
+        for mode in [
+            Mode::Cbc,
+            Mode::Ecb,
+            Mode::Ccm,
+            Mode::Gcm,
+            Mode::Cfb,
+            Mode::Ofb,
+            Mode::Ctr,
+            Mode::Eax,
+            Mode::Ocb,
+            Mode::GcmSiv,
+            Mode::Cmac,
+            Mode::Gmac,
+        ] {
+            assert_eq!(table_mode(&mode.to_string()), Ok(mode));
+        }
+        for text in ["gcm", "SIC", "KW", "Poly1305", ""] {
+            assert_eq!(table_mode(text), Err(format!("`{text}` is not a mode")));
+        }
+    }
+
+    #[test]
+    fn the_names_bouncycastle_classes_fix_are_in_the_table() {
+        assert_eq!(reported(NameSyntax::Plain, "ElGamal"), "ElGamal");
+        assert_eq!(reported(NameSyntax::Plain, "SM2"), "SM2");
+        assert_eq!(reported(NameSyntax::Plain, "HMAC"), "HMAC");
+        assert_eq!(
+            table().resolve(NameSyntax::Plain, "hmac").algorithm,
+            Algorithm::Hmac
+        );
+        // Also a word in other text, so a constant holding it alone is not reported.
+        assert!(table().is_ambiguous("HMAC"));
+        assert!(!table().is_ambiguous("ElGamal"));
+
+        // `HMAC` alone is a name, so `HMAC/SHA256` could read as HMAC in a
+        // mode called SHA256. It reads whole, as the HMAC it is.
+        let hmac = Some(Digest::new(Algorithm::Sha2).with_bits(256));
+        for named in [
+            table().resolve(NameSyntax::Transformation, "HMAC/SHA256"),
+            table().resolve_any("HMAC/SHA256"),
+        ] {
+            assert_eq!(named.algorithm, Algorithm::Hmac);
+            assert_eq!(named.parameters.digest, hmac);
+            assert_eq!(named.parameters.mode, None);
+        }
     }
 
     #[test]

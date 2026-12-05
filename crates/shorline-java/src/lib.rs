@@ -13,12 +13,20 @@
 //! The rules cover the factory methods of the Java Cryptography
 //! Architecture: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`,
 //! `KeyFactory`, `MessageDigest`, `Mac` and `KeyGenerator`, and the
-//! `ECGenParameterSpec` constructor.
+//! `ECGenParameterSpec` constructor. They also cover BouncyCastle's own
+//! API: its engines, modes, paddings, signers, agreements, key
+//! encapsulation, key pair generators, MACs, digests and curve lookups,
+//! built with `new` or with a static `newInstance()`.
 //!
 //! An argument is read when it is a string literal, a constant the file
 //! declares, or a local variable given exactly one literal value and never
 //! changed. A generator held in such a local takes the key size or curve
 //! its `initialize` or `init` call sets.
+//!
+//! BouncyCastle code builds one object from others: an engine inside a
+//! mode, a digest inside a signer. What is built inline as such an
+//! argument folds into one finding: `new GCMBlockCipher(new AESEngine())`
+//! is AES in GCM.
 //!
 //! # Limits
 //!
@@ -28,6 +36,18 @@
 //!   variable and set in the same method. Every initializer call on it
 //!   counts, wherever it runs: one inside an `if`, or one after the keys
 //!   are made, still sets the size.
+//! - A BouncyCastle class that takes its algorithm from the engine or
+//!   signer it is given, such as a mode, a padding, `CMac`, `GMac` or
+//!   `DSADigestSigner`, is not reported when that engine is built
+//!   elsewhere, such as in a local or in either branch of a `?:`. The
+//!   engine is, where it is built.
+//! - An engine no rule names is not reported on its own. A class that
+//!   takes its algorithm from such an engine, built inline, is a finding
+//!   with no algorithm, and a digest passed beside the engine is reported
+//!   on its own.
+//! - A curve looked up by name reaches a BouncyCastle key pair generator
+//!   through other objects, so it is reported on its own, and the
+//!   generator as EC with no curve.
 //! - What a class inherits is not seen. Inside a nested or anonymous
 //!   class, an inherited constant or member type hides one of the same
 //!   name that an enclosing class declares; the enclosing one is read all
@@ -51,8 +71,12 @@ pub use analyzer::{Analyzer, Scan, ScanError};
 #[doc(inline)]
 pub use rules::RuleError;
 
-/// The rules that ship with Shorline.
-const RULES: &str = include_str!("../rules/jca.toml");
+/// The rules that ship with Shorline: the JCA's, then BouncyCastle's.
+const RULES: &str = concat!(
+    include_str!("../rules/jca.toml"),
+    "\n",
+    include_str!("../rules/bouncycastle.toml"),
+);
 
 /// The algorithm names that ship with Shorline.
 const NAMES: &str = include_str!("../rules/names.toml");

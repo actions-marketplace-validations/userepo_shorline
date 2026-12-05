@@ -83,6 +83,14 @@ names = ["X448"]
 family = "ECDH"
 curve = "X448"
 
+[[algorithm]]
+names = ["ElGamal"]
+family = "ElGamal"
+
+[[algorithm]]
+names = ["SM2"]
+family = "SM2"
+
 # Post-quantum algorithms.
 
 [[algorithm]]
@@ -287,6 +295,13 @@ mode = "Poly1305"
 [[algorithm]]
 names = ["Poly1305"]
 family = "Poly1305"
+
+# HMAC with its hash not named, as BouncyCastle's HMac class names it.
+# Marked ambiguous: the word is common in other text.
+[[algorithm]]
+names = ["HMAC"]
+family = "HMAC"
+ambiguous = ["HMAC"]
 
 # Curves.
 #

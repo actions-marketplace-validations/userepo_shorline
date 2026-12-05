@@ -5,7 +5,14 @@ use std::collections::BTreeSet;
 use std::error::Error;
 
 use serde::Deserialize;
-use shorline_core::{Function, Primitive, RuleId};
+use shorline_core::{Function, Mode, Padding, Primitive, RuleId};
+
+use crate::names::{table_mode, table_padding};
+
+/// The static method a class can offer in place of its constructor, such
+/// as BouncyCastle's `AESEngine.newInstance()`. A constructor rule matches
+/// it too, with the same arguments.
+pub(crate) const FACTORY_METHOD: &str = "newInstance";
 
 /// Why the rule or name tables could not be loaded.
 ///
@@ -95,6 +102,9 @@ pub(crate) enum AlgorithmSource {
     /// The class says it: `ECGenParameterSpec` is always EC. The text is
     /// a name from the name table.
     Fixed(String),
+    /// The engine it is given: `GCMBlockCipher` runs whichever block
+    /// cipher it wraps.
+    Engine,
 }
 
 /// A static method or a constructor that selects an algorithm.
@@ -108,6 +118,25 @@ pub(crate) struct Rule {
     pub(crate) algorithm: AlgorithmSource,
     /// Which argument names the curve, counted from 0.
     pub(crate) curve_argument: Option<usize>,
+    /// Which argument gives the key size or digest length, counted from 0.
+    pub(crate) key_size_argument: Option<usize>,
+    /// The arguments that hold the engine, cipher or signer the object
+    /// runs. A match built there folds into this rule's finding, and gives
+    /// it its algorithm when the class fixes none.
+    pub(crate) engine_arguments: Vec<usize>,
+    /// The argument that holds the digest the object hashes with. A match
+    /// built there folds into this rule's finding as its digest.
+    pub(crate) digest_argument: Option<usize>,
+    /// Other arguments whose match folds into this rule's finding and
+    /// changes nothing in it, such as the hash inside OAEP padding.
+    pub(crate) part_arguments: Vec<usize>,
+    /// The algorithm the object runs when it is given no engine: a name
+    /// from the name table.
+    pub(crate) default_engine: Option<String>,
+    /// The mode the class fixes, whatever its engine.
+    pub(crate) mode: Option<Mode>,
+    /// The padding the class fixes, whatever its engine.
+    pub(crate) padding: Option<Padding>,
     /// The method on the object made that sets its key size or parameters,
     /// such as `initialize` on a `KeyPairGenerator`.
     pub(crate) initializer: Option<String>,
@@ -124,6 +153,14 @@ impl Rule {
             Target::Call { method } => format!("{}.{method}", class.simple),
             Target::New => format!("new {}", class.simple),
         }
+    }
+
+    /// Whether any argument of the code matched holds a match that folds
+    /// into this rule's finding.
+    pub(crate) fn has_roles(&self) -> bool {
+        !self.engine_arguments.is_empty()
+            || self.digest_argument.is_some()
+            || !self.part_arguments.is_empty()
     }
 }
 
@@ -146,10 +183,34 @@ struct RawRule {
     algorithm_argument: Option<usize>,
     names: Option<NameSyntax>,
     curve_argument: Option<usize>,
+    key_size_argument: Option<usize>,
+    engine_argument: Option<Arguments>,
+    digest_argument: Option<usize>,
+    part_argument: Option<Arguments>,
+    default_engine: Option<String>,
+    mode: Option<String>,
+    padding: Option<String>,
     initializer: Option<String>,
     primitive: Option<String>,
     #[serde(default)]
     functions: Vec<String>,
+}
+
+/// One argument, or several, by index.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Arguments {
+    One(usize),
+    Several(Vec<usize>),
+}
+
+impl Arguments {
+    fn into_vec(self) -> Vec<usize> {
+        match self {
+            Self::One(index) => vec![index],
+            Self::Several(indexes) => indexes,
+        }
+    }
 }
 
 /// Reads and checks a rule table: the `[[call]]` rules, then the `[[new]]` ones.
@@ -176,7 +237,7 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Rule>, RuleError> {
         }
         for class in &rule.classes {
             if let Some(earlier) = rules.iter().find(|earlier| {
-                earlier.target == rule.target
+                same_code(&earlier.target, &rule.target)
                     && earlier.classes.iter().any(|other| other.full == class.full)
             }) {
                 let matched = match &rule.target {
@@ -197,6 +258,16 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Rule>, RuleError> {
     Ok(rules)
 }
 
+/// Whether two targets on one class match the same code. A constructor
+/// rule matches the class's factory method too.
+fn same_code(left: &Target, right: &Target) -> bool {
+    let factory =
+        |target: &Target| matches!(target, Target::Call { method } if method == FACTORY_METHOD);
+    left == right
+        || (*left == Target::New && factory(right))
+        || (factory(left) && *right == Target::New)
+}
+
 fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
     let fault = |reason: &str| RuleError::Rule {
         rule: raw.id.clone(),
@@ -214,61 +285,54 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
         ));
     }
 
-    if raw.classes.is_empty() {
-        return Err(fault("a rule needs at least one class"));
-    }
-    let mut classes: Vec<ClassName> = Vec::with_capacity(raw.classes.len());
-    for class in &raw.classes {
-        let Some((package, simple)) = class.rsplit_once('.') else {
-            return Err(fault(&format!("class `{class}` is not fully qualified")));
-        };
-        if !class.split('.').all(is_identifier) {
-            return Err(fault(&format!("`{class}` is not a class name")));
-        }
-        if classes.iter().any(|earlier| earlier.full == *class) {
-            return Err(fault(&format!("`{class}` is listed twice")));
-        }
-        classes.push(ClassName {
-            full: class.clone(),
-            package: package.to_owned(),
-            simple: simple.to_owned(),
-        });
-    }
+    let classes = read_classes(&raw.classes).map_err(|reason| fault(&reason))?;
+    let target = read_target(is_call, raw.method).map_err(|reason| fault(&reason))?;
 
-    let target = match (is_call, raw.method) {
-        (true, Some(method)) if is_identifier(&method) => Target::Call { method },
-        (true, Some(method)) => {
-            return Err(fault(&format!("`{method}` is not a method name")));
-        }
-        (true, None) => return Err(fault("a [[call]] rule needs a method")),
-        (false, None) => Target::New,
-        (false, Some(_)) => return Err(fault("a [[new]] rule takes no method")),
-    };
+    let engine_arguments =
+        argument_list("engine_argument", raw.engine_argument).map_err(|reason| fault(&reason))?;
+    let part_arguments =
+        argument_list("part_argument", raw.part_argument).map_err(|reason| fault(&reason))?;
+    let algorithm = algorithm_source(
+        raw.algorithm,
+        raw.algorithm_argument,
+        raw.names,
+        !engine_arguments.is_empty(),
+    )
+    .map_err(fault)?;
 
-    let algorithm = match (raw.algorithm, raw.algorithm_argument, raw.names) {
-        (Some(name), None, None) => AlgorithmSource::Fixed(name),
-        (None, Some(index), Some(names)) => AlgorithmSource::Argument { index, names },
-        (Some(_), Some(_), _) => {
-            return Err(fault(
-                "a rule names its algorithm or the argument that holds it, not both",
-            ));
-        }
-        (None, None, _) => {
-            return Err(fault("a rule needs `algorithm` or `algorithm_argument`"));
-        }
-        (_, _, _) => {
-            return Err(fault(
-                "`names` goes with `algorithm_argument`, and only with it",
-            ));
-        }
-    };
-    if let (AlgorithmSource::Argument { index, .. }, Some(curve)) = (&algorithm, raw.curve_argument)
-        && *index == curve
-    {
+    let roles: Vec<(&str, usize)> = [
+        ("algorithm_argument", raw.algorithm_argument),
+        ("curve_argument", raw.curve_argument),
+        ("key_size_argument", raw.key_size_argument),
+        ("digest_argument", raw.digest_argument),
+    ]
+    .into_iter()
+    .filter_map(|(field, index)| Some((field, index?)))
+    .chain(
+        engine_arguments
+            .iter()
+            .map(|&index| ("engine_argument", index)),
+    )
+    .chain(part_arguments.iter().map(|&index| ("part_argument", index)))
+    .collect();
+    one_role_per_argument(&roles).map_err(|reason| fault(&reason))?;
+    if raw.default_engine.is_some() && algorithm != AlgorithmSource::Engine {
         return Err(fault(
-            "`curve_argument` and `algorithm_argument` name the same argument",
+            "`default_engine` goes with an algorithm taken from `engine_argument`",
         ));
     }
+    let mode = raw
+        .mode
+        .as_deref()
+        .map(table_mode)
+        .transpose()
+        .map_err(|reason| fault(&reason))?;
+    let padding = raw
+        .padding
+        .as_deref()
+        .map(table_padding)
+        .transpose()
+        .map_err(|reason| fault(&reason))?;
     if let Some(initializer) = &raw.initializer
         && !is_identifier(initializer)
     {
@@ -294,10 +358,102 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
         classes,
         algorithm,
         curve_argument: raw.curve_argument,
+        key_size_argument: raw.key_size_argument,
+        engine_arguments,
+        digest_argument: raw.digest_argument,
+        part_arguments,
+        default_engine: raw.default_engine,
+        mode,
+        padding,
         initializer: raw.initializer,
         primitive,
         functions,
     })
+}
+
+/// What a rule of its kind matches: a `[[call]]` names a method, and a
+/// `[[new]]` names none.
+fn read_target(is_call: bool, method: Option<String>) -> Result<Target, String> {
+    match (is_call, method) {
+        (true, Some(method)) if is_identifier(&method) => Ok(Target::Call { method }),
+        (true, Some(method)) => Err(format!("`{method}` is not a method name")),
+        (true, None) => Err("a [[call]] rule needs a method".to_owned()),
+        (false, None) => Ok(Target::New),
+        (false, Some(_)) => Err("a [[new]] rule takes no method".to_owned()),
+    }
+}
+
+/// Where a rule finds its algorithm, from the fields that can say.
+fn algorithm_source(
+    algorithm: Option<String>,
+    argument: Option<usize>,
+    names: Option<NameSyntax>,
+    has_engine: bool,
+) -> Result<AlgorithmSource, &'static str> {
+    match (algorithm, argument, names) {
+        (Some(name), None, None) => Ok(AlgorithmSource::Fixed(name)),
+        (None, Some(index), Some(names)) => Ok(AlgorithmSource::Argument { index, names }),
+        (None, None, None) if has_engine => Ok(AlgorithmSource::Engine),
+        (Some(_), Some(_), _) => {
+            Err("a rule names its algorithm or the argument that holds it, not both")
+        }
+        (None, None, None) => {
+            Err("a rule needs `algorithm`, `algorithm_argument` or `engine_argument`")
+        }
+        (_, _, _) => Err("`names` goes with `algorithm_argument`, and only with it"),
+    }
+}
+
+/// A rule's classes, each split into its package and its own name.
+fn read_classes(names: &[String]) -> Result<Vec<ClassName>, String> {
+    if names.is_empty() {
+        return Err("a rule needs at least one class".to_owned());
+    }
+    let mut classes: Vec<ClassName> = Vec::with_capacity(names.len());
+    for class in names {
+        let Some((package, simple)) = class.rsplit_once('.') else {
+            return Err(format!("class `{class}` is not fully qualified"));
+        };
+        if !class.split('.').all(is_identifier) {
+            return Err(format!("`{class}` is not a class name"));
+        }
+        if classes.iter().any(|earlier| earlier.full == *class) {
+            return Err(format!("`{class}` is listed twice"));
+        }
+        classes.push(ClassName {
+            full: class.clone(),
+            package: package.to_owned(),
+            simple: simple.to_owned(),
+        });
+    }
+    Ok(classes)
+}
+
+/// The indexes a role field lists; empty when the rule leaves it out.
+fn argument_list(field: &str, arguments: Option<Arguments>) -> Result<Vec<usize>, String> {
+    match arguments.map(Arguments::into_vec) {
+        Some(indexes) if indexes.is_empty() => Err(format!("`{field}` lists no argument")),
+        indexes => Ok(indexes.unwrap_or_default()),
+    }
+}
+
+/// Checks that no argument holds two things: each of `roles` is a field
+/// and an index it names.
+fn one_role_per_argument(roles: &[(&str, usize)]) -> Result<(), String> {
+    for (position, &(field, index)) in roles.iter().enumerate() {
+        let earlier = roles
+            .iter()
+            .take(position)
+            .find(|(_, other)| *other == index);
+        if let Some(&(earlier, _)) = earlier {
+            return Err(if earlier == field {
+                format!("`{field}` lists argument {index} twice")
+            } else {
+                format!("`{field}` and `{earlier}` name the same argument")
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Whether `text` is a Java identifier, within ASCII.
@@ -479,7 +635,7 @@ mod tests {
         let neither = SPEC.replace("algorithm = \"EC\"", "");
         assert_eq!(
             reason(&neither),
-            "a rule needs `algorithm` or `algorithm_argument`"
+            "a rule needs `algorithm`, `algorithm_argument` or `engine_argument`"
         );
 
         let syntax_alone = SPEC.replace("algorithm =", "names = \"plain\"\nalgorithm =");
@@ -496,6 +652,154 @@ mod tests {
             reason(&same),
             "`curve_argument` and `algorithm_argument` name the same argument"
         );
+    }
+
+    const WRAPPER: &str = r#"
+        [[new]]
+        id = "test/wrapper"
+        classes = ["org.example.modes.Wrapper"]
+        engine_argument = [0, 1]
+        digest_argument = 2
+        part_argument = 3
+        default_engine = "AES"
+        mode = "GCM-SIV"
+        padding = "OAEP"
+    "#;
+
+    #[test]
+    fn a_rule_reads_its_argument_roles_default_engine_mode_and_padding() {
+        let rules = parse(WRAPPER).unwrap();
+        let [rule] = rules.as_slice() else {
+            panic!("expected one rule, got {rules:?}");
+        };
+        assert_eq!(rule.algorithm, AlgorithmSource::Engine);
+        assert_eq!(rule.engine_arguments, [0, 1]);
+        assert_eq!(rule.digest_argument, Some(2));
+        assert_eq!(rule.part_arguments, [3]);
+        assert_eq!(rule.default_engine.as_deref(), Some("AES"));
+        assert_eq!(rule.mode, Some(Mode::GcmSiv));
+        assert_eq!(rule.padding, Some(Padding::Oaep));
+        assert!(rule.has_roles());
+
+        let sized = SPEC.replace("curve_argument = 0", "key_size_argument = 1");
+        let rules = parse(&sized).unwrap();
+        assert_eq!(rules[0].key_size_argument, Some(1));
+        assert!(!rules[0].has_roles());
+        assert_eq!(rules[0].engine_arguments, []);
+        assert_eq!(rules[0].part_arguments, []);
+    }
+
+    #[test]
+    fn each_role_alone_counts_as_one() {
+        for role in ["digest_argument = 0", "part_argument = 0"] {
+            let text = SPEC.replace("curve_argument = 0", role);
+            assert!(parse(&text).unwrap()[0].has_roles(), "{role}");
+        }
+    }
+
+    #[test]
+    fn a_fixed_algorithm_keeps_an_engine_as_a_role_only() {
+        let text = SPEC.replace("curve_argument = 0", "engine_argument = 1");
+        let rules = parse(&text).unwrap();
+        assert_eq!(rules[0].algorithm, AlgorithmSource::Fixed("EC".to_owned()));
+        assert_eq!(rules[0].engine_arguments, [1]);
+    }
+
+    #[test]
+    fn two_roles_cannot_share_an_argument() {
+        let cases = [
+            (
+                WRAPPER.replace("digest_argument = 2", "digest_argument = 1"),
+                "`engine_argument` and `digest_argument` name the same argument",
+            ),
+            (
+                WRAPPER.replace("part_argument = 3", "part_argument = [3, 3]"),
+                "`part_argument` lists argument 3 twice",
+            ),
+            (
+                WRAPPER.replace("part_argument = 3", "part_argument = 0"),
+                "`part_argument` and `engine_argument` name the same argument",
+            ),
+            (
+                SPEC.replace(
+                    "curve_argument = 0",
+                    "curve_argument = 0\nkey_size_argument = 0",
+                ),
+                "`key_size_argument` and `curve_argument` name the same argument",
+            ),
+            (
+                CIPHER.replace("names =", "key_size_argument = 0\nnames ="),
+                "`key_size_argument` and `algorithm_argument` name the same argument",
+            ),
+            (
+                CIPHER.replace("names =", "digest_argument = 0\nnames ="),
+                "`digest_argument` and `algorithm_argument` name the same argument",
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(reason(&text), expected);
+        }
+    }
+
+    #[test]
+    fn a_role_list_must_name_an_argument() {
+        let engine = WRAPPER.replace("engine_argument = [0, 1]", "engine_argument = []");
+        assert_eq!(reason(&engine), "`engine_argument` lists no argument");
+        let part = WRAPPER.replace("part_argument = 3", "part_argument = []");
+        assert_eq!(reason(&part), "`part_argument` lists no argument");
+    }
+
+    #[test]
+    fn a_default_engine_needs_the_algorithm_from_the_engine() {
+        let fixed = SPEC.replace("curve_argument = 0", "default_engine = \"AES\"");
+        assert_eq!(
+            reason(&fixed),
+            "`default_engine` goes with an algorithm taken from `engine_argument`"
+        );
+    }
+
+    #[test]
+    fn a_mode_or_padding_must_be_one_the_model_knows() {
+        let mode = WRAPPER.replace("\"GCM-SIV\"", "\"KW\"");
+        assert_eq!(reason(&mode), "`KW` is not a mode");
+        let padding = WRAPPER.replace("\"OAEP\"", "\"ISO10126\"");
+        assert_eq!(reason(&padding), "`ISO10126` is not a padding");
+    }
+
+    #[test]
+    fn a_factory_call_rule_cannot_match_what_a_constructor_rule_does() {
+        let factory = |class: &str| {
+            format!(
+                "[[call]]\nid = \"test/factory\"\nclasses = [\"{class}\"]\n\
+                 method = \"newInstance\"\nalgorithm = \"EC\"\n"
+            )
+        };
+        let spec = "java.security.spec.ECGenParameterSpec";
+        assert_eq!(
+            reason(&format!("{SPEC}{}", factory(spec))),
+            "rule `test/factory` already matches new java.security.spec.ECGenParameterSpec"
+        );
+        assert_eq!(
+            reason(&format!("{}{SPEC}", factory(spec))),
+            "rule `test/factory` already matches new java.security.spec.ECGenParameterSpec"
+        );
+        // Either way round: a table lists its calls first, so this checks
+        // the order `parse` never meets.
+        let factory_target = Target::Call {
+            method: FACTORY_METHOD.to_owned(),
+        };
+        assert!(same_code(&Target::New, &factory_target));
+        assert!(same_code(&factory_target, &Target::New));
+        let other_target = Target::Call {
+            method: "of".to_owned(),
+        };
+        assert!(!same_code(&Target::New, &other_target));
+        assert!(!same_code(&other_target, &Target::New));
+        // Another method, or another class, is something else.
+        let other = factory(spec).replace("newInstance", "of");
+        assert_eq!(parse(&format!("{SPEC}{other}")).unwrap().len(), 2);
+        let elsewhere = factory("org.example.Spec");
+        assert_eq!(parse(&format!("{SPEC}{elsewhere}")).unwrap().len(), 2);
     }
 
     #[test]

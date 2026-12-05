@@ -49,7 +49,8 @@ impl fmt::Display for Verdict {
 /// Build it from [`Policy::default`] with struct update syntax.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
-    /// RSA, DSA and DH keys with a modulus below this many bits are [`Verdict::WeakNow`].
+    /// RSA, DSA, DH and ElGamal keys with a modulus below this many bits
+    /// are [`Verdict::WeakNow`].
     ///
     /// The default is 2048, the smallest size NIST SP 800-131A still accepts.
     pub min_modulus_bits: u32,
@@ -93,13 +94,17 @@ impl Policy {
             | Algorithm::TripleDes
             | Algorithm::Rc2
             | Algorithm::Rc4 => Verdict::WeakNow,
-            Algorithm::Rsa | Algorithm::Dsa | Algorithm::Dh => match parameters.key_size {
-                Some(bits) if bits < self.min_modulus_bits => Verdict::WeakNow,
-                _ => Verdict::QuantumVulnerable,
-            },
-            Algorithm::Ec | Algorithm::Ecdsa | Algorithm::EdDsa | Algorithm::Ecdh => {
-                Verdict::QuantumVulnerable
+            Algorithm::Rsa | Algorithm::Dsa | Algorithm::Dh | Algorithm::ElGamal => {
+                match parameters.key_size {
+                    Some(bits) if bits < self.min_modulus_bits => Verdict::WeakNow,
+                    _ => Verdict::QuantumVulnerable,
+                }
             }
+            Algorithm::Ec
+            | Algorithm::Ecdsa
+            | Algorithm::EdDsa
+            | Algorithm::Ecdh
+            | Algorithm::Sm2 => Verdict::QuantumVulnerable,
             Algorithm::Sha2
             | Algorithm::Sha3
             | Algorithm::Aes
@@ -129,6 +134,32 @@ mod tests {
         );
         assert_eq!(
             policy.verdict(Some(&Algorithm::Ecdsa), &Parameters::default()),
+            Verdict::QuantumVulnerable
+        );
+    }
+
+    #[test]
+    fn elgamal_and_sm2_are_quantum_vulnerable() {
+        let policy = Policy::default();
+        for algorithm in [Algorithm::ElGamal, Algorithm::Sm2] {
+            assert_eq!(
+                policy.verdict(Some(&algorithm), &Parameters::default()),
+                Verdict::QuantumVulnerable,
+                "{algorithm}"
+            );
+        }
+        // ElGamal works over a finite field, as DH does: a short modulus
+        // is weak now. SM2's curve is fixed.
+        let short = Parameters::default().with_key_size(1024);
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::ElGamal), &short),
+            Verdict::WeakNow
+        );
+        assert_eq!(
+            policy.verdict(
+                Some(&Algorithm::ElGamal),
+                &short.clone().with_key_size(2048)
+            ),
             Verdict::QuantumVulnerable
         );
     }

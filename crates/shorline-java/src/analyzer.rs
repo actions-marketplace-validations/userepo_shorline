@@ -11,8 +11,8 @@ use shorline_core::{
 };
 use tree_sitter::{Language, Node, Parser};
 
-use crate::names::{NameTable, Named};
-use crate::rules::{self, AlgorithmSource, ClassName, Rule, RuleError, Target};
+use crate::names::{NameTable, Named, hash_digest};
+use crate::rules::{self, AlgorithmSource, ClassName, FACTORY_METHOD, Rule, RuleError, Target};
 use crate::scope::{Frame, MAX_PATH_TYPES, Names, Resolved, VariableKind, qualified_name};
 
 /// The longest matched source text a finding carries, in characters.
@@ -90,10 +90,19 @@ pub struct Scan {
 pub struct Analyzer {
     language: Language,
     rules: Vec<Rule>,
-    /// What each rule's fixed algorithm means, in the order of `rules`.
-    fixed: Vec<Option<Named>>,
+    /// What the names each rule gives mean, in the order of `rules`.
+    rule_names: Vec<RuleNames>,
     names: NameTable,
     name_constant: RuleId,
+}
+
+/// What the names a rule gives mean, read from the name table once.
+#[derive(Debug)]
+struct RuleNames {
+    /// The algorithm the rule fixes.
+    fixed: Option<Named>,
+    /// The engine its class builds for itself when given none.
+    default_engine: Option<Named>,
 }
 
 /// Code a rule might match: a call made on something, or a constructor.
@@ -163,20 +172,24 @@ impl Analyzer {
     fn with_tables(rules: &str, names: &str) -> Result<Self, RuleError> {
         let rules = rules::parse(rules)?;
         let names = NameTable::parse(names)?;
-        let mut fixed = Vec::with_capacity(rules.len());
+        let mut rule_names = Vec::with_capacity(rules.len());
         for rule in &rules {
-            fixed.push(match &rule.algorithm {
-                AlgorithmSource::Fixed(name) => {
-                    let meaning = names.resolve(rules::NameSyntax::Plain, name);
-                    if matches!(meaning.algorithm, Algorithm::Other(_)) {
-                        return Err(RuleError::Rule {
-                            rule: rule.id.to_string(),
-                            reason: format!("algorithm `{name}` is not in the name table"),
-                        });
-                    }
-                    Some(meaning)
+            let meaning = |name: &str| {
+                let meaning = names.resolve(rules::NameSyntax::Plain, name);
+                if matches!(meaning.algorithm, Algorithm::Other(_)) {
+                    return Err(RuleError::Rule {
+                        rule: rule.id.to_string(),
+                        reason: format!("algorithm `{name}` is not in the name table"),
+                    });
                 }
-                AlgorithmSource::Argument { .. } => None,
+                Ok(meaning)
+            };
+            rule_names.push(RuleNames {
+                fixed: match &rule.algorithm {
+                    AlgorithmSource::Fixed(name) => Some(meaning(name)?),
+                    AlgorithmSource::Argument { .. } | AlgorithmSource::Engine => None,
+                },
+                default_engine: rule.default_engine.as_deref().map(meaning).transpose()?,
             });
         }
         let language = Language::new(tree_sitter_java::LANGUAGE);
@@ -186,7 +199,7 @@ impl Analyzer {
         Ok(Self {
             language,
             rules,
-            fixed,
+            rule_names,
             names,
             name_constant: RuleId::new(NAME_CONSTANT_RULE),
         })
@@ -251,9 +264,12 @@ impl Analyzer {
             let indexes = rule.into_iter().flat_map(|rule| {
                 let algorithm = match rule.algorithm {
                     AlgorithmSource::Argument { index, .. } => Some(index),
-                    AlgorithmSource::Fixed(_) => None,
+                    AlgorithmSource::Fixed(_) | AlgorithmSource::Engine => None,
                 };
-                algorithm.into_iter().chain(rule.curve_argument)
+                algorithm
+                    .into_iter()
+                    .chain(rule.curve_argument)
+                    .chain(rule.key_size_argument)
             });
             for index in indexes {
                 uses.extend(argument(found.candidate.arguments, index).and_then(name_used));
@@ -276,7 +292,13 @@ impl Analyzer {
             .iter()
             .map(|found| file.finding(found, &mut used_constants))
             .collect();
-        file.initialize(&matches, &initializations, &mut findings);
+        let by_match: HashMap<usize, usize> = matches
+            .iter()
+            .enumerate()
+            .map(|(index, found)| (found.candidate.node.id(), index))
+            .collect();
+        file.assemble(&matches, &by_match, &mut findings, &mut used_constants);
+        file.initialize(&matches, &by_match, &initializations, &mut findings);
         let mut findings: Vec<(usize, Finding)> = findings.into_iter().flatten().collect();
         findings.extend(file.name_constants(&used_constants));
         // Calls come in the order of the file already; constants join them
@@ -366,7 +388,7 @@ impl Analyzer {
         let method = node.child_by_field_name("name")?;
         let named = self.rules.iter().any(|rule| match &rule.target {
             Target::Call { method: name } => is_text(method, name, source),
-            Target::New => false,
+            Target::New => is_text(method, FACTORY_METHOD, source),
         });
         if !named {
             return None;
@@ -438,7 +460,9 @@ impl Analyzer {
                 let same_target = match (&rule.target, candidate.method) {
                     (Target::Call { method }, Some(node)) => is_text(node, method, source),
                     (Target::New, None) => true,
-                    _ => false,
+                    // A constructor rule matches the class's factory too.
+                    (Target::New, Some(node)) => is_text(node, FACTORY_METHOD, source),
+                    (Target::Call { .. }, None) => false,
                 };
                 if !same_target {
                     return None;
@@ -493,18 +517,28 @@ impl<'tree> File<'_, 'tree> {
             }
             // The class itself names the algorithm.
             AlgorithmSource::Fixed(_) => (
-                analyzer.fixed.get(found.rule).cloned().flatten(),
+                analyzer
+                    .rule_names
+                    .get(found.rule)
+                    .and_then(|named| named.fixed.clone()),
                 Confidence::High,
             ),
+            // The engine it is given names it; see `assemble`.
+            AlgorithmSource::Engine => (None, Confidence::High),
         };
-        if let (Some(named), Some(index)) = (&mut named, rule.curve_argument)
-            && named.parameters.curve.is_none()
-            && let Some(written) =
-                self.text_argument(found.candidate.arguments, index, used_constants)
-        {
-            named.parameters.curve = Some(analyzer.names.curve(&written));
+        if let Some(named) = &mut named {
+            self.configure(
+                rule,
+                found.candidate.arguments,
+                &mut named.parameters,
+                used_constants,
+            );
         }
 
+        let symbol = match (&rule.target, found.candidate.method) {
+            (Target::New, Some(_)) => format!("{}.{FACTORY_METHOD}", class.simple),
+            _ => rule.symbol(class),
+        };
         let mut finding = Finding::new(
             rule.id.clone(),
             FindingKind::SourceCall,
@@ -512,7 +546,7 @@ impl<'tree> File<'_, 'tree> {
             confidence,
         )
         .with_functions(rule.functions.iter().copied())
-        .with_symbol(rule.symbol(class))
+        .with_symbol(symbol)
         .with_snippet(snippet(node, self.source));
         // What the API does comes first: `Signature.getInstance` signs
         // with RSA, though RSA on its own would encrypt.
@@ -528,6 +562,194 @@ impl<'tree> File<'_, 'tree> {
         Some((node.start_byte(), finding))
     }
 
+    /// Adds to `parameters` what the rule and the code's arguments fix: a
+    /// curve, a key size, a mode, a padding.
+    fn configure(
+        &self,
+        rule: &Rule,
+        arguments: Node<'_>,
+        parameters: &mut Parameters,
+        used_constants: &mut HashSet<usize>,
+    ) {
+        if let Some(index) = rule.curve_argument
+            && parameters.curve.is_none()
+            && let Some(written) = self.text_argument(arguments, index, used_constants)
+        {
+            parameters.curve = Some(self.analyzer.names.curve(&written));
+        }
+        // A size the code passes wins over one the name fixes, and one it
+        // passes but that cannot be read leaves the size unknown.
+        if let Some(index) = rule.key_size_argument
+            && let Some(given) = argument(arguments, index)
+        {
+            parameters.key_size = self.number(given);
+            parameters.truncated_from = None;
+        }
+        if let Some(mode) = &rule.mode {
+            parameters.mode = Some(mode.clone());
+        }
+        if let Some(padding) = &rule.padding {
+            parameters.padding = Some(padding.clone());
+        }
+    }
+
+    /// Folds each match built inline as an argument with a role into the
+    /// finding of the code it is passed to: `new GCMBlockCipher(new
+    /// AESEngine())` is one finding, AES in GCM.
+    ///
+    /// - An engine gives its algorithm to a finding whose class fixes
+    ///   none; where the class fixes one, it only folds in.
+    /// - A digest becomes the finding's digest.
+    /// - A part folds in and changes nothing.
+    ///
+    /// A finding that takes its algorithm from an engine not built inline
+    /// is dropped: the engine is found where it is built. Its default
+    /// engine stands in only when the code passes no engine at all. Over
+    /// an engine built inline by a class no rule matches, the finding
+    /// stays, with no algorithm, and folds in nothing else.
+    fn assemble(
+        &self,
+        matches: &[Match<'tree>],
+        by_match: &HashMap<usize, usize>,
+        findings: &mut [Option<(usize, Finding)>],
+        used_constants: &mut HashSet<usize>,
+    ) {
+        // Code nested in an argument comes after the code around it in
+        // file order. Going backward, each finding is complete before the
+        // one it folds into takes from it.
+        for (index, found) in matches.iter().enumerate().rev() {
+            let Some(rule) = self.analyzer.rules.get(found.rule) else {
+                continue;
+            };
+            if !rule.has_roles() {
+                continue;
+            }
+            let arguments = found.candidate.arguments;
+            let held = |position: usize| {
+                let given = argument(arguments, position).map(unwrapped)?;
+                let inner = by_match.get(&given.id()).copied()?;
+                findings
+                    .get(inner)
+                    .is_some_and(Option::is_some)
+                    .then_some(inner)
+            };
+            let engines: Vec<usize> = rule
+                .engine_arguments
+                .iter()
+                .filter_map(|&position| held(position))
+                .collect();
+            let parts: Vec<usize> = rule
+                .part_arguments
+                .iter()
+                .filter_map(|&position| held(position))
+                .collect();
+            let digest = rule.digest_argument.and_then(held).and_then(|inner| {
+                let (_, hash) = findings.get(inner)?.as_ref()?;
+                Some((
+                    inner,
+                    hash_digest(hash.algorithm.as_ref()?, &hash.parameters)?,
+                ))
+            });
+
+            if rule.algorithm == AlgorithmSource::Engine {
+                let Some((algorithm, mut parameters, confidence)) =
+                    self.engine_named(found, rule, &engines, findings)
+                else {
+                    // An engine no rule names is reported nowhere else,
+                    // whether it is built here or has folded in a finding
+                    // that has no algorithm either. The finding stays, as
+                    // it is: a mode on it would split the one component
+                    // such findings share, and a weak digest folded into
+                    // it would lose its verdict.
+                    let unnamed =
+                        !engines.is_empty() || self.builds_unmatched_engine(found, rule, by_match);
+                    if let Some(slot) = findings.get_mut(index) {
+                        match slot {
+                            Some((_, finding)) if unnamed => {
+                                finding.confidence = Confidence::Medium;
+                            }
+                            _ => *slot = None,
+                        }
+                    }
+                    for inner in engines {
+                        if let Some(slot) = findings.get_mut(inner) {
+                            *slot = None;
+                        }
+                    }
+                    continue;
+                };
+                self.configure(rule, arguments, &mut parameters, used_constants);
+                if let Some(Some((_, finding))) = findings.get_mut(index) {
+                    finding.algorithm = Some(algorithm);
+                    finding.parameters = parameters;
+                    finding.confidence = confidence;
+                }
+            }
+            let mut folded = engines;
+            folded.extend(parts);
+            if let Some((inner, hash)) = digest {
+                if let Some(Some((_, finding))) = findings.get_mut(index) {
+                    finding.parameters.digest = Some(hash);
+                }
+                folded.push(inner);
+            }
+            for inner in folded {
+                if let Some(slot) = findings.get_mut(inner) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    /// What names the algorithm of `found`, which takes it from an engine:
+    /// the first of `engines`, the engines folding into it, or else the
+    /// rule's default engine when the code passes no engine at all.
+    fn engine_named(
+        &self,
+        found: &Match<'tree>,
+        rule: &Rule,
+        engines: &[usize],
+        findings: &[Option<(usize, Finding)>],
+    ) -> Option<(Algorithm, Parameters, Confidence)> {
+        let engine = engines
+            .first()
+            .and_then(|&engine| findings.get(engine)?.as_ref());
+        if let Some((_, engine)) = engine {
+            return Some((
+                engine.algorithm.clone()?,
+                engine.parameters.clone(),
+                engine.confidence,
+            ));
+        }
+        let no_engine_given = rule
+            .engine_arguments
+            .iter()
+            .all(|&position| argument(found.candidate.arguments, position).is_none());
+        self.analyzer
+            .rule_names
+            .get(found.rule)
+            .and_then(|named| named.default_engine.clone())
+            .filter(|_| no_engine_given)
+            .map(|named| (named.algorithm, named.parameters, Confidence::High))
+    }
+
+    /// Whether `found` is given an engine built inline, as `new Engine()`
+    /// or `Engine.newInstance()`, by a class no rule matches.
+    fn builds_unmatched_engine(
+        &self,
+        found: &Match<'tree>,
+        rule: &Rule,
+        by_match: &HashMap<usize, usize>,
+    ) -> bool {
+        rule.engine_arguments.iter().any(|&position| {
+            argument(found.candidate.arguments, position)
+                .map(unwrapped)
+                .is_some_and(|given| {
+                    builds_inline(given, self.source) && !by_match.contains_key(&given.id())
+                })
+        })
+    }
+
     /// Adds what initializer calls set to the findings of the generators
     /// they are made on, and drops the findings that fold into them.
     ///
@@ -538,14 +760,10 @@ impl<'tree> File<'_, 'tree> {
     fn initialize(
         &self,
         matches: &[Match<'tree>],
+        by_match: &HashMap<usize, usize>,
         initializations: &[Initialization<'tree>],
         findings: &mut [Option<(usize, Finding)>],
     ) {
-        let by_match: HashMap<usize, usize> = matches
-            .iter()
-            .enumerate()
-            .map(|(index, found)| (found.candidate.node.id(), index))
-            .collect();
         let mut on: HashMap<usize, Vec<&Initialization<'tree>>> = HashMap::new();
         for initialization in initializations {
             if let Some(variable) = self.resolved.variable(initialization.object) {
@@ -586,7 +804,7 @@ impl<'tree> File<'_, 'tree> {
             let settings: Vec<Setting> = calls
                 .iter()
                 .filter(|call| is_text(call.method, initializer, self.source))
-                .map(|call| self.setting(call, &generator, &by_match, findings))
+                .map(|call| self.setting(call, &generator, by_match, findings))
                 .collect();
             let Some(Setting::Known {
                 key_size, curve, ..
@@ -776,6 +994,7 @@ impl<'tree> File<'_, 'tree> {
     /// The number `given` fixes: an integer literal, or a same-file
     /// constant or once-assigned local that holds one.
     fn number(&self, given: Node<'_>) -> Option<u32> {
+        let given = unwrapped(given);
         if given.kind() == "decimal_integer_literal" {
             return integer(given, self.source);
         }
@@ -1061,9 +1280,48 @@ fn argument(arguments: Node<'_>, index: usize) -> Option<Node<'_>> {
         .nth(index)
 }
 
+/// The expression inside any parentheses and casts around `node`:
+/// `new AESEngine()` in `((BlockCipher) new AESEngine())`.
+fn unwrapped(node: Node<'_>) -> Node<'_> {
+    let mut current = node;
+    loop {
+        let inner = match current.kind() {
+            "parenthesized_expression" => {
+                let mut walker = current.walk();
+                current
+                    .named_children(&mut walker)
+                    .find(|child| !child.is_extra())
+            }
+            "cast_expression" => current.child_by_field_name("value"),
+            _ => None,
+        };
+        match inner {
+            Some(inner) => current = inner,
+            None => return current,
+        }
+    }
+}
+
+/// Whether `given` makes an object where it stands: `new Engine()`, or a
+/// factory call such as `Engine.newInstance()`.
+fn builds_inline(given: Node<'_>, source: &[u8]) -> bool {
+    match given.kind() {
+        "object_creation_expression" => true,
+        "method_invocation" => {
+            given.child_by_field_name("object").is_some()
+                && given
+                    .child_by_field_name("name")
+                    .is_some_and(|name| is_text(name, FACTORY_METHOD, source))
+        }
+        _ => false,
+    }
+}
+
 /// The name in `given` that has to be looked up to read it: the name
-/// itself, or the first part of a path such as `Crypto.NAME`.
+/// itself, or the first part of a path such as `Crypto.NAME`, also inside
+/// parentheses or a cast.
 fn name_used(given: Node<'_>) -> Option<Node<'_>> {
+    let given = unwrapped(given);
     match given.kind() {
         "identifier" => Some(given),
         "field_access" => leftmost(given),
@@ -1822,21 +2080,33 @@ mod tests {
     fn the_rules_that_ship_load_in_the_order_of_their_table() {
         let analyzer = Analyzer::new().unwrap();
         let ids: Vec<&str> = analyzer.rule_ids().map(RuleId::as_str).collect();
+        // The calls of both tables, then the constructors of both.
         assert_eq!(
-            ids,
-            [
-                "java/jca/cipher",
-                "java/jca/signature",
-                "java/jca/key-pair-generator",
-                "java/jca/key-agreement",
-                "java/jca/key-factory",
-                "java/jca/message-digest",
-                "java/jca/mac",
-                "java/jca/key-generator",
-                "java/jca/ec-gen-parameter-spec",
-                "java/name-constant",
-            ]
+            ids.get(..14),
+            Some(
+                &[
+                    "java/jca/cipher",
+                    "java/jca/signature",
+                    "java/jca/key-pair-generator",
+                    "java/jca/key-agreement",
+                    "java/jca/key-factory",
+                    "java/jca/message-digest",
+                    "java/jca/mac",
+                    "java/jca/key-generator",
+                    "java/bc/custom-named-curves",
+                    "java/bc/sec-named-curves",
+                    "java/bc/ec-named-curve-table",
+                    "java/bc/jce-ec-named-curve-table",
+                    "java/jca/ec-gen-parameter-spec",
+                    "java/bc/rsa-engine",
+                ][..]
+            )
         );
+        assert_eq!(
+            ids.get(ids.len().saturating_sub(2)..),
+            Some(&["java/bc/sha3-digest", "java/name-constant"][..])
+        );
+        assert_eq!(ids.len(), 72);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.
@@ -2698,5 +2968,487 @@ class A {
             error.to_string(),
             "rule `test/made-up`: algorithm `Blowfish` is not in the name table"
         );
+
+        let default = r#"
+            [[new]]
+            id = "test/made-up"
+            classes = ["org.example.Thing"]
+            engine_argument = 0
+            default_engine = "Blowfish"
+        "#;
+        let error = Analyzer::with_tables(default, crate::NAMES).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "rule `test/made-up`: algorithm `Blowfish` is not in the name table"
+        );
+    }
+
+    /// The imports of BouncyCastle's lightweight API that the tests use.
+    const BC: &str = "import org.bouncycastle.crypto.engines.*;\n\
+                      import org.bouncycastle.crypto.modes.*;\n\
+                      import org.bouncycastle.crypto.encodings.*;\n\
+                      import org.bouncycastle.crypto.signers.*;\n\
+                      import org.bouncycastle.crypto.macs.*;\n\
+                      import org.bouncycastle.crypto.digests.*;\n";
+
+    #[test]
+    fn code_built_inline_in_a_role_folds_into_what_it_is_passed_to() {
+        let source = format!(
+            "{BC}class A {{ void a() {{
+    GCMBlockCipher.newInstance(AESEngine.newInstance());
+    new OCBBlockCipher(new AESEngine(), new AESEngine());
+    new GCMSIVBlockCipher();
+    new ChaCha20Poly1305();
+    new ChaCha20Poly1305(new Poly1305());
+    new OAEPEncoding(new RSABlindedEngine());
+    new PSSSigner(new RSAEngine(), new SHA256Digest(), 32);
+    new DSADigestSigner(new ECDSASigner(), new SHA256Digest());
+    new RSADigestSigner(new SHA256Digest());
+    new HMac(new SHA256Digest());
+    new CMac(new AESEngine());
+    new GMac(GCMBlockCipher.newInstance(AESEngine.newInstance()));
+    new Poly1305();
+    new ECDSASigner(new HMacDSAKCalculator(new SHA256Digest()));
+}} }}
+"
+        );
+        assert_eq!(
+            seen(&source),
+            [
+                named("AES-GCM", 8),
+                named("AES-OCB", 9),
+                named("AES-GCM-SIV", 10),
+                named("ChaCha20-Poly1305", 11),
+                named("ChaCha20-Poly1305", 12),
+                named("RSA-OAEP", 13),
+                named("SHA256withRSA-PSS", 14),
+                named("SHA256withECDSA", 15),
+                named("SHA256withRSA", 16),
+                named("HMAC-SHA256", 17),
+                named("AES-CMAC", 18),
+                named("AES-GMAC", 19),
+                named("Poly1305", 20),
+                // The digest derives the nonce, and is not the signature's.
+                named("ECDSA", 21),
+                named("SHA-256", 21),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folded_finding_keeps_the_outer_codes_rule_symbol_and_use() {
+        let source = format!(
+            "{BC}class A {{ Object a() {{ return GCMBlockCipher.newInstance(AESEngine.newInstance()); }} }}\n"
+        );
+        let scanned = scan(&source);
+        let [finding] = scanned.findings.as_slice() else {
+            panic!("expected one finding, got {:?}", scanned.findings);
+        };
+        assert_eq!(finding.rule_id.as_str(), "java/bc/gcm-block-cipher");
+        assert_eq!(
+            finding.symbol.as_deref(),
+            Some("GCMBlockCipher.newInstance")
+        );
+        assert_eq!(finding.confidence, Confidence::High);
+        assert_eq!(finding.resolved_primitive(), Some(Primitive::Ae));
+        assert_eq!(
+            finding.functions,
+            BTreeSet::from([Function::Encrypt, Function::Decrypt])
+        );
+
+        let source = format!("{BC}class A {{ Object a() {{ return new AESEngine(); }} }}\n");
+        let symbols: Vec<Option<String>> = scan(&source)
+            .findings
+            .into_iter()
+            .map(|finding| finding.symbol)
+            .collect();
+        assert_eq!(symbols, [Some("new AESEngine".to_owned())]);
+    }
+
+    #[test]
+    fn a_wrapper_given_an_engine_built_elsewhere_is_not_reported() {
+        let source = format!(
+            "{BC}class A {{ void a(BlockCipher engine, Mac mac) {{
+    new GCMBlockCipher(engine);
+    BlockCipher aes = new AESEngine();
+    CBCBlockCipher.newInstance(aes);
+    new GCMSIVBlockCipher(engine);
+    new OAEPEncoding(engine, new SHA256Digest());
+    new GMac(new GCMBlockCipher(engine));
+    new DSADigestSigner(signer(), new SHA1Digest());
+    new ChaCha20Poly1305(mac);
+}} }}
+"
+        );
+        // The engine is found where it is built. What a dropped wrapper
+        // was also given is reported on its own, and a class that fixes
+        // its algorithm is reported whatever it is given.
+        assert_eq!(
+            seen(&source),
+            [
+                named("AES", 9),
+                named("SHA-256", 12),
+                named("SHA-1", 14),
+                named("ChaCha20-Poly1305", 15),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_second_engine_names_the_algorithm_when_the_first_is_built_elsewhere() {
+        let source = format!(
+            "{BC}class A {{ void a(BlockCipher engine) {{ new OCBBlockCipher(engine, new DESedeEngine()); }} }}\n"
+        );
+        assert_eq!(seen(&source), [named("3DES-OCB", 7)]);
+    }
+
+    #[test]
+    fn a_class_that_fixes_its_algorithm_needs_no_engine_built_inline() {
+        let source = format!(
+            "{BC}class A {{ void a(AsymmetricBlockCipher engine) {{ new PSSSigner(engine, new SHA512Digest(), 64); }} }}\n"
+        );
+        assert_eq!(seen(&source), [named("SHA512withRSA-PSS", 7)]);
+    }
+
+    #[test]
+    fn the_first_engine_that_folds_in_names_the_algorithm() {
+        // BouncyCastle refuses both at run time; what is built still shows.
+        let source = format!(
+            "{BC}class A {{ void a(BlockCipher engine) {{
+    new OCBBlockCipher(new AESEngine(), new DESedeEngine());
+    new OCBBlockCipher(new CBCBlockCipher(engine), new DESedeEngine());
+}} }}
+"
+        );
+        assert_eq!(seen(&source), [named("AES-OCB", 8), named("3DES-OCB", 9)]);
+    }
+
+    #[test]
+    fn a_default_engine_needs_every_engine_argument_left_out() {
+        let rules = r#"
+            [[new]]
+            id = "test/engine"
+            classes = ["org.example.Engine"]
+            algorithm = "DES"
+
+            [[new]]
+            id = "test/pair"
+            classes = ["org.example.Pair"]
+            engine_argument = [0, 1]
+            default_engine = "AES"
+        "#;
+        let analyzer = Analyzer::with_tables(rules, crate::NAMES).unwrap();
+        let source = "import org.example.*;\n\
+                      class A { void a(Engine engine) {\n\
+                      new Pair();\n\
+                      new Pair(engine);\n\
+                      new Pair(new Engine());\n\
+                      } }\n";
+        let names: Vec<String> = analyzer
+            .scan(Path::new("Sample.java"), source.as_bytes())
+            .unwrap()
+            .findings
+            .iter()
+            .map(Finding::variant_name)
+            .collect();
+        assert_eq!(names, ["AES", "DES"]);
+    }
+
+    #[test]
+    fn an_engine_in_parentheses_or_a_cast_still_folds() {
+        let source = format!(
+            "{BC}class A {{ void a() {{
+    new GCMBlockCipher((BlockCipher) (new AESEngine()));
+    new HMac(((Digest) new SHA1Digest()));
+    new CMac(( /* the engine */ new DESedeEngine()));
+}} }}
+"
+        );
+        assert_eq!(
+            seen(&source),
+            [
+                named("AES-GCM", 8),
+                named("HMAC-SHA1", 9),
+                named("3DES-CMAC", 10)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mask_generation_digest_folds_in_as_a_part() {
+        let source = format!(
+            "{BC}class A {{ void a() {{
+    new OAEPEncoding(new RSAEngine(), new SHA256Digest(), new SHA1Digest(), null);
+    new PSSSigner(new RSAEngine(), new SHA256Digest(), new SHA1Digest(), 32);
+}} }}
+"
+        );
+        assert_eq!(names_seen(&source), ["RSA-OAEP", "SHA256withRSA-PSS"]);
+    }
+
+    #[test]
+    fn a_digest_folds_in_with_its_length_and_truncation() {
+        let source = format!(
+            "{BC}class A {{ void a() {{
+    new HMac(new SHA3Digest(512));
+    new HMac(new MD5Digest());
+}} }}
+"
+        );
+        assert_eq!(names_seen(&source), ["HMAC-SHA3-512", "HMAC-MD5"]);
+
+        let rules = r#"
+            [[new]]
+            id = "test/cut"
+            classes = ["org.example.Cut"]
+            algorithm = "SHA-512/256"
+
+            [[new]]
+            id = "test/tagger"
+            classes = ["org.example.Tagger"]
+            algorithm = "HMAC"
+            digest_argument = 0
+        "#;
+        let analyzer = Analyzer::with_tables(rules, crate::NAMES).unwrap();
+        let source = "import org.example.*;\n\
+                      class A { void a() { new Tagger(new Cut()); } }\n";
+        let names: Vec<String> = analyzer
+            .scan(Path::new("Sample.java"), source.as_bytes())
+            .unwrap()
+            .findings
+            .iter()
+            .map(Finding::variant_name)
+            .collect();
+        assert_eq!(names, ["HMAC-SHA512/256"]);
+    }
+
+    #[test]
+    fn a_digest_role_takes_only_a_hash() {
+        // Java would not compile this. A digest role still folds in only
+        // a hash, so nothing is lost.
+        let source = format!("{BC}class A {{ void a() {{ new HMac(new AESEngine()); }} }}\n");
+        assert_eq!(seen(&source), [named("HMAC", 7), named("AES", 7)]);
+    }
+
+    #[test]
+    fn a_nested_match_outside_any_role_is_its_own_finding() {
+        let source =
+            format!("{BC}class A {{ void a() {{ new SM2Signer(new SHA256Digest()); }} }}\n");
+        assert_eq!(seen(&source), [named("SM2", 7), named("SHA-256", 7)]);
+    }
+
+    #[test]
+    fn a_default_engine_stands_in_only_when_no_engine_is_passed() {
+        let source = format!(
+            "{BC}class A {{ void a(BlockCipher engine) {{
+    new GCMSIVBlockCipher();
+    new GCMSIVBlockCipher(new DESedeEngine());
+    new GCMSIVBlockCipher(engine);
+    new GCMSIVBlockCipher(new BlowfishEngine());
+}} }}
+"
+        );
+        assert_eq!(
+            seen(&source),
+            [
+                named("AES-GCM-SIV", 8),
+                named("3DES-GCM-SIV", 9),
+                named("unknown", 11)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_inline_engine_no_rule_names_leaves_a_finding_with_no_algorithm() {
+        let source = format!(
+            "{BC}class A {{ void a(BlockCipher engine, Engines engines) {{
+    new CBCBlockCipher(new BlowfishEngine());
+    new CMac((BlockCipher) (TwofishEngine.newInstance()));
+    new GCMBlockCipher(new BlockCipher() {{ }});
+    new GMac(new GCMBlockCipher(new CamelliaEngine()));
+    new CBCBlockCipher(engine);
+    new GMac(new GCMBlockCipher(engine));
+    new CBCBlockCipher(engines.next());
+    new CBCBlockCipher(newInstance());
+}} }}
+"
+        );
+        let scan = scan(&source);
+        let found: Vec<(&str, u32)> = scan
+            .findings
+            .iter()
+            .map(|finding| {
+                (
+                    finding.rule_id.as_str(),
+                    finding.location.line.map_or(0, LineNumber::get),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("java/bc/cbc-block-cipher", 8),
+                ("java/bc/cmac", 9),
+                ("java/bc/gcm-block-cipher", 10),
+                ("java/bc/gmac", 11)
+            ]
+        );
+        // No mode either: findings with no algorithm share one component.
+        for finding in &scan.findings {
+            assert_eq!(finding.algorithm, None);
+            assert_eq!(finding.parameters, Parameters::default());
+            assert_eq!(finding.confidence, Confidence::Medium);
+        }
+        assert_eq!(
+            scan.findings.first().and_then(|f| f.snippet.as_deref()),
+            Some("new CBCBlockCipher(new BlowfishEngine())")
+        );
+    }
+
+    #[test]
+    fn a_finding_with_no_algorithm_folds_in_nothing_but_its_engine() {
+        // The SHA-1 here must keep its own verdict.
+        let source = format!(
+            "{BC}class A {{ void a() {{
+    new DSADigestSigner(new GOST3410Signer(), new SHA1Digest());
+    new OAEPEncoding(new NaccacheSternEngine(), new SHA256Digest());
+    new CBCBlockCipher(new Logged(new AESEngine()));
+}} }}
+"
+        );
+        assert_eq!(
+            seen(&source),
+            [
+                named("unknown", 8),
+                named("SHA-1", 8),
+                named("unknown", 9),
+                named("SHA-256", 9),
+                named("unknown", 10),
+                named("AES", 10)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_size_argument_wins_over_the_size_the_name_fixes() {
+        let source = format!(
+            "{BC}class A {{
+    static final int SIZE = 384;
+    void a(int bits, byte[] state) {{
+        new SHA3Digest();
+        new SHA3Digest(512);
+        new SHA3Digest(SIZE);
+        new SHA3Digest((224));
+        new SHA3Digest((int) (SIZE));
+        new SHA3Digest(bits);
+        new SHA3Digest(state);
+    }}
+}}
+"
+        );
+        assert_eq!(
+            names_seen(&source),
+            [
+                "SHA3-256", "SHA3-512", "SHA3-384", "SHA3-224", "SHA3-384", "SHA-3", "SHA-3"
+            ]
+        );
+
+        // A size the code passes replaces a truncation the name fixes too.
+        let rules = r#"
+            [[new]]
+            id = "test/cut"
+            classes = ["org.example.Cut"]
+            algorithm = "SHA-512/256"
+            key_size_argument = 0
+        "#;
+        let analyzer = Analyzer::with_tables(rules, crate::NAMES).unwrap();
+        let source = "import org.example.Cut;\n\
+                      class A { void a() { new Cut(); new Cut(384); } }\n";
+        let names: Vec<String> = analyzer
+            .scan(Path::new("Sample.java"), source.as_bytes())
+            .unwrap()
+            .findings
+            .iter()
+            .map(Finding::variant_name)
+            .collect();
+        assert_eq!(names, ["SHA-512/256", "SHA-384"]);
+    }
+
+    #[test]
+    fn rsa_key_generation_parameters_fold_into_the_generator_they_initialize() {
+        let source = "import java.math.BigInteger;
+import java.security.SecureRandom;
+import org.bouncycastle.crypto.generators.RSAKeyPairGenerator;
+import org.bouncycastle.crypto.params.RSAKeyGenerationParameters;
+class A {
+    void a(BigInteger e, SecureRandom random) {
+        RSAKeyPairGenerator inline = new RSAKeyPairGenerator();
+        inline.init(new RSAKeyGenerationParameters(e, random, 2048, 80));
+    }
+    void b(BigInteger e, SecureRandom random) {
+        RSAKeyGenerationParameters parameters = new RSAKeyGenerationParameters(e, random, 3072, 80);
+        RSAKeyPairGenerator local = new RSAKeyPairGenerator();
+        local.init(parameters);
+    }
+    Object c(BigInteger e, SecureRandom random) {
+        return new RSAKeyGenerationParameters(e, random, 1024, 80);
+    }
+}
+";
+        assert_eq!(
+            seen(source),
+            [
+                named("RSA-2048", 7),
+                named("RSA-3072", 12),
+                named("RSA-1024", 16)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_curve_looked_up_by_name_is_ec_on_that_curve() {
+        let source = "import org.bouncycastle.crypto.ec.CustomNamedCurves;
+import org.bouncycastle.asn1.x9.X9ECParameters;
+class A {
+    static final X9ECParameters CURVE = CustomNamedCurves.getByName(\"secp256k1\");
+    Object a() { return org.bouncycastle.asn1.sec.SECNamedCurves.getByName(\"P-256\"); }
+    Object b() { return org.bouncycastle.jce.ECNamedCurveTable.getParameterSpec(\"prime256v1\"); }
+    Object c(String name) { return org.bouncycastle.asn1.x9.ECNamedCurveTable.getByName(name); }
+}
+";
+        assert_eq!(
+            seen(source),
+            [
+                named("EC-secp256k1", 4),
+                named("EC-secp256r1", 5),
+                named("EC-secp256r1", 6),
+                named("EC", 7),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_post_quantum_class_matches_under_its_old_package_too() {
+        let source = "import java.security.SecureRandom;
+import org.bouncycastle.pqc.crypto.mlkem.MLKEMGenerator;
+class A { Object a(SecureRandom random) { return new MLKEMGenerator(random); } }
+";
+        assert_eq!(seen(source), [named("ML-KEM", 3)]);
+    }
+
+    #[test]
+    fn a_factory_matches_only_by_its_own_name_on_a_class_a_rule_constructs() {
+        let source = format!(
+            "{BC}import javax.crypto.Cipher;
+class A {{ void a() throws Exception {{
+    AESEngine.create();
+    AESEngine.getInstance(\"AES\");
+    Cipher.newInstance(\"AES\");
+    new AESEngine().newInstance();
+    org.bouncycastle.crypto.engines.DESEngine.newInstance();
+}} }}
+"
+        );
+        assert_eq!(seen(&source), [named("AES", 12), named("DES", 13)]);
     }
 }

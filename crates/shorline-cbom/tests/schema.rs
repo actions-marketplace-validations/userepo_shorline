@@ -70,7 +70,7 @@ fn finding(line: u32, algorithm: Algorithm, parameters: Parameters) -> Finding {
 
 /// One finding for every algorithm family, at parameters that exercise each field the writer sets.
 ///
-/// 24 assets: the 22 families, a free-form name, and a call with no algorithm.
+/// 26 assets: the 24 families, a free-form name, and a call with no algorithm.
 fn every_family() -> Vec<Finding> {
     let plain = Parameters::default;
     let bits = |bits| Parameters::default().with_key_size(bits);
@@ -99,6 +99,8 @@ fn every_family() -> Vec<Finding> {
         finding(21, Algorithm::Ec, curve("secp384r1")),
         finding(22, Algorithm::Rc2, bits(40)),
         finding(23, Algorithm::Poly1305, plain()),
+        finding(24, Algorithm::ElGamal, plain()),
+        finding(25, Algorithm::Sm2, plain()),
     ];
     let unresolved = Finding::new(
         RuleId::new("java/jca/get-instance"),
@@ -195,7 +197,7 @@ fn an_empty_document_passes_the_official_schema() {
 fn a_document_with_every_family_passes_the_official_schema() {
     let document = document(&every_family(), &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 24);
+    assert_eq!(document["components"].as_array().unwrap().len(), 26);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 
@@ -241,6 +243,11 @@ fn the_document_for_the_java_fixtures_passes_the_official_schema() {
         "RSA-3072",
         "EC-secp256r1",
         "RSA-PSS",
+        "SHA256withRSA-PSS",
+        "AES-GMAC",
+        "ElGamal",
+        "SM2",
+        "EC-secp256k1",
         "unknown",
     ] {
         assert!(
