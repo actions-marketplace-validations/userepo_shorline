@@ -122,7 +122,7 @@ rules/java/jca/message-digest/Match.java
        MessageDigest.getInstance: MessageDigest.getInstance("SHA-512")
    17  java/jca/message-digest  SHA3-256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
        MessageDigest.getInstance: MessageDigest.getInstance("SHA3-256")
-   21  java/jca/message-digest  SHA-2  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+   21  java/jca/message-digest  SHA-512/256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
        MessageDigest.getInstance: MessageDigest.getInstance("SHA-512/256")
    25  java/jca/message-digest  SHA-1  primitive=hash  functions=[digest]  verdict=weak-now  confidence=high
        MessageDigest.getInstance: MessageDigest.getInstance("SHA-1")

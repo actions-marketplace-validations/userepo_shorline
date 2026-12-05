@@ -106,7 +106,8 @@ impl Algorithm {
     /// The parts appear in a fixed order: family, curve, key size, mode, padding.
     ///
     /// - SHA-2 and SHA-3 take the names their standards give each digest
-    ///   length: `SHA-256`, `SHA3-256`.
+    ///   length: `SHA-256`, `SHA3-256`, and `SHA-512/256` for SHA-512 cut
+    ///   down to 256 bits.
     /// - A signature scheme with a digest is named digest first, as Java
     ///   does: `SHA256withECDSA`. An HMAC is named `HMAC-SHA256`.
     /// - A padding of none is a part like any other: `RSA-NoPadding`.
@@ -123,7 +124,8 @@ impl Algorithm {
     ///   cipher under another derivation get the same name.
     #[must_use]
     pub fn variant_name(&self, parameters: &Parameters) -> String {
-        let family = match (self, parameters.key_size) {
+        let length = parameters.length();
+        let family = match (self, &length) {
             (Self::Sha2, Some(_)) => "SHA".to_owned(),
             (Self::Sha3, Some(_)) => "SHA3".to_owned(),
             _ => self.to_string(),
@@ -142,10 +144,10 @@ impl Algorithm {
             push(curve);
         }
         // A password-based name holds the key size already.
-        if let Some(bits) = parameters.key_size
+        if let Some(length) = &length
             && parameters.derivation.is_none()
         {
-            push(&bits.to_string());
+            push(length);
         }
         if let Some(mode) = &parameters.mode {
             push(&mode.to_string());
@@ -168,8 +170,8 @@ impl Algorithm {
             (Self::TripleDes, _) => "DESede".to_owned(),
             _ => self.to_string(),
         };
-        if let Some(bits) = parameters.key_size {
-            cipher = format!("{cipher}_{bits}");
+        if let Some(length) = parameters.length() {
+            cipher = format!("{cipher}_{length}");
         }
         match &parameters.digest {
             Some(digest) if derivation == KeyDerivation::Pbkdf2 => {
@@ -283,6 +285,15 @@ fn is_authenticated(mode: &Mode) -> bool {
     )
 }
 
+/// A length as names write it; see [`Parameters::length`].
+fn length_text(bits: Option<u32>, truncated_from: Option<u32>) -> Option<String> {
+    match (truncated_from, bits) {
+        (Some(from), Some(bits)) => Some(format!("{from}/{bits}")),
+        (Some(from), None) => Some(format!("{from}/t")),
+        (None, bits) => bits.map(|bits| bits.to_string()),
+    }
+}
+
 /// A hash function at a digest length, such as SHA-256, used inside another scheme.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
@@ -291,6 +302,9 @@ pub struct Digest {
     pub algorithm: Algorithm,
     /// The digest length in bits, when the name gives one.
     pub bits: Option<u32>,
+    /// For a hash cut down from a longer one, the length it was cut from:
+    /// 512 for SHA-512/256.
+    pub truncated_from: Option<u32>,
 }
 
 impl Digest {
@@ -300,6 +314,7 @@ impl Digest {
         Self {
             algorithm,
             bits: None,
+            truncated_from: None,
         }
     }
 
@@ -310,13 +325,21 @@ impl Digest {
         self
     }
 
-    /// The name without the hyphen Java leaves out: `SHA256`, `SHA1`, `SHA3-256`.
+    /// The same digest cut down from a longer one of `bits` bits.
+    #[must_use]
+    pub fn with_truncated_from(mut self, bits: u32) -> Self {
+        self.truncated_from = Some(bits);
+        self
+    }
+
+    /// The name without the hyphen Java leaves out: `SHA256`, `SHA1`,
+    /// `SHA3-256`, `SHA512/256`.
     fn compact_name(&self) -> String {
-        match (&self.algorithm, self.bits) {
+        match (&self.algorithm, length_text(self.bits, self.truncated_from)) {
             (Algorithm::Sha1, _) => "SHA1".to_owned(),
-            (Algorithm::Sha2, Some(bits)) => format!("SHA{bits}"),
+            (Algorithm::Sha2, Some(length)) => format!("SHA{length}"),
             (Algorithm::Sha2, None) => "SHA2".to_owned(),
-            (Algorithm::Sha3, Some(bits)) => format!("SHA3-{bits}"),
+            (Algorithm::Sha3, Some(length)) => format!("SHA3-{length}"),
             (algorithm, _) => algorithm.to_string(),
         }
     }
@@ -326,6 +349,7 @@ impl fmt::Display for Digest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let length = Parameters {
             key_size: self.bits,
+            truncated_from: self.truncated_from,
             ..Parameters::default()
         };
         f.write_str(&self.algorithm.variant_name(&length))
@@ -451,6 +475,9 @@ pub struct Parameters {
     /// symmetric ciphers, the digest length for hashes. For ML-KEM and
     /// ML-DSA, the number in the parameter set's name, as in ML-KEM-768.
     pub key_size: Option<u32>,
+    /// For a hash cut down from a longer one, the length it was cut from:
+    /// 512 for SHA-512/256, whose `key_size` is 256.
+    pub truncated_from: Option<u32>,
     /// The named curve, such as `secp256r1` or `X25519`.
     pub curve: Option<String>,
     /// The chaining mode of a block cipher.
@@ -464,10 +491,27 @@ pub struct Parameters {
 }
 
 impl Parameters {
+    /// The key size as names write it: `256`, or `512/256` for a hash cut
+    /// down from SHA-512. `None` when neither is known.
+    ///
+    /// A truncation with no length reads `512/t`, as FIPS 180-4 names the
+    /// whole set.
+    #[must_use]
+    pub fn length(&self) -> Option<String> {
+        length_text(self.key_size, self.truncated_from)
+    }
+
     /// The same parameters with a key size in bits.
     #[must_use]
     pub fn with_key_size(mut self, bits: u32) -> Self {
         self.key_size = Some(bits);
+        self
+    }
+
+    /// The same parameters for a hash cut down from a longer one of `bits` bits.
+    #[must_use]
+    pub fn with_truncated_from(mut self, bits: u32) -> Self {
+        self.truncated_from = Some(bits);
         self
     }
 
@@ -898,6 +942,56 @@ mod tests {
         assert_eq!(
             Algorithm::Des.default_primitive(&pbe(&md5, KeyDerivation::Pbkdf1)),
             Some(Primitive::BlockCipher)
+        );
+    }
+
+    #[test]
+    fn a_truncated_sha2_is_named_with_the_length_it_was_cut_from() {
+        let sha512_256 = bits(256).with_truncated_from(512);
+        let sha512_224 = bits(224).with_truncated_from(512);
+        assert_eq!(sha512_256.length().as_deref(), Some("512/256"));
+        assert_eq!(bits(256).length().as_deref(), Some("256"));
+        assert_eq!(Parameters::default().length(), None);
+        let no_length = Parameters::default().with_truncated_from(512);
+        assert_eq!(no_length.length().as_deref(), Some("512/t"));
+
+        assert_eq!(Algorithm::Sha2.variant_name(&sha512_256), "SHA-512/256");
+        assert_eq!(Algorithm::Sha2.variant_name(&sha512_224), "SHA-512/224");
+        assert_eq!(Algorithm::Sha2.variant_name(&no_length), "SHA-512/t");
+        assert_eq!(Algorithm::Sha2.variant_name(&bits(256)), "SHA-256");
+        assert_eq!(
+            Algorithm::Sha2.default_primitive(&sha512_256),
+            Some(Primitive::Hash)
+        );
+
+        let digest = Digest::new(Algorithm::Sha2)
+            .with_bits(256)
+            .with_truncated_from(512);
+        assert_eq!(digest.to_string(), "SHA-512/256");
+        let over = Parameters::default().with_digest(digest.clone());
+        assert_eq!(Algorithm::Rsa.variant_name(&over), "SHA512/256withRSA");
+        assert_eq!(Algorithm::Hmac.variant_name(&over), "HMAC-SHA512/256");
+        let pbe = over
+            .with_key_size(128)
+            .with_derivation(KeyDerivation::Pbkdf2);
+        assert_eq!(
+            Algorithm::Aes.variant_name(&pbe),
+            "PBEWithHmacSHA512/256AndAES_128"
+        );
+        let no_length_digest = Digest::new(Algorithm::Sha2).with_truncated_from(512);
+        assert_eq!(
+            Algorithm::Rsa.variant_name(&Parameters::default().with_digest(no_length_digest)),
+            "SHA512/twithRSA"
+        );
+
+        // A truncation shows wherever a length does, so parameters that
+        // differ still give names that differ.
+        let cut_cipher = bits(128)
+            .with_truncated_from(512)
+            .with_derivation(KeyDerivation::Pbkdf2);
+        assert_eq!(
+            Algorithm::Aes.variant_name(&cut_cipher),
+            "PBEWithAES_512/128"
         );
     }
 

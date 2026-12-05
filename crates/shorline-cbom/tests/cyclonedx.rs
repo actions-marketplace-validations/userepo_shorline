@@ -310,6 +310,59 @@ fn an_asset_with_nothing_more_known_leaves_the_optional_fields_out() {
 }
 
 #[test]
+fn each_truncated_sha2_is_its_own_asset_with_its_own_parameter_set() {
+    let hash = |line, parameters| {
+        finding(
+            "java/jca/message-digest",
+            "A.java",
+            line,
+            Some(Algorithm::Sha2),
+        )
+        .with_parameters(parameters)
+    };
+    let sized = |bits| Parameters::default().with_key_size(bits);
+    let findings = [
+        hash(1, sized(256).with_truncated_from(512)),
+        hash(2, sized(224).with_truncated_from(512)),
+        hash(3, sized(256)),
+    ];
+
+    let components = components(&findings, &BomOptions::default());
+
+    let summary: Vec<(&str, &str, &str, Option<u64>)> = components
+        .iter()
+        .map(|component| {
+            let properties = &component["cryptoProperties"]["algorithmProperties"];
+            (
+                component["bom-ref"].as_str().unwrap(),
+                component["name"].as_str().unwrap(),
+                properties["parameterSetIdentifier"].as_str().unwrap(),
+                properties["nistQuantumSecurityLevel"].as_u64(),
+            )
+        })
+        .collect();
+    // The security level follows the digest length, as for SHA-224 and SHA-256.
+    assert_eq!(
+        summary,
+        [
+            ("crypto/algorithm/sha-256", "SHA-256", "256", Some(2)),
+            (
+                "crypto/algorithm/sha-512-224",
+                "SHA-512/224",
+                "512/224",
+                None
+            ),
+            (
+                "crypto/algorithm/sha-512-256",
+                "SHA-512/256",
+                "512/256",
+                Some(2)
+            ),
+        ]
+    );
+}
+
+#[test]
 fn the_same_algorithm_put_to_two_uses_is_two_assets() {
     let findings = [
         finding(

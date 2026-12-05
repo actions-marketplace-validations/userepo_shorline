@@ -408,7 +408,7 @@ fn crypto_properties(
         asset_type: CryptoAssetType::Algorithm,
         algorithm_properties: Some(AlgorithmProperties {
             primitive: Some(primitive),
-            parameter_set_identifier: parameters.key_size.map(|bits| bits.to_string()),
+            parameter_set_identifier: parameters.length(),
             curve: parameters.curve.clone(),
             mode: parameters.mode.as_ref().map(mode),
             padding: parameters.padding.as_ref().map(padding),
@@ -551,6 +551,14 @@ mod tests {
         assert_eq!(level(Algorithm::Aes, &bits(100)), None);
         assert_eq!(level(Algorithm::Aes, &Parameters::default()), None);
         assert_eq!(level(Algorithm::Sha2, &bits(384)), Some(4));
+        assert_eq!(
+            level(Algorithm::Sha2, &bits(256).with_truncated_from(512)),
+            Some(2)
+        );
+        assert_eq!(
+            level(Algorithm::Sha2, &bits(224).with_truncated_from(512)),
+            None
+        );
         assert_eq!(level(Algorithm::Sha1, &bits(160)), None);
         assert_eq!(level(Algorithm::MlKem, &bits(768)), Some(3));
         assert_eq!(level(Algorithm::MlDsa, &bits(87)), Some(5));

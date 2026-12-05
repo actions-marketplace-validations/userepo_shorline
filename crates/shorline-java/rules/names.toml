@@ -2,13 +2,14 @@
 #
 # Each [[algorithm]] maps one or more names to a family:
 #
-#   names      the spellings, matched without regard to case
-#   family     the family, by the name Shorline reports it under
-#   key_size   the key size, digest length or parameter set the name fixes
-#   curve      the curve the name fixes
-#   mode       the mode the name fixes
-#   padding    the padding the name fixes
-#   primitive  what the name does, when the family alone does not say
+#   names           the spellings, matched without regard to case
+#   family          the family, by the name Shorline reports it under
+#   key_size        the key size, digest length or parameter set the name fixes
+#   truncated_from  512, for SHA-512 cut down to `key_size` bits
+#   curve           the curve the name fixes
+#   mode            the mode the name fixes
+#   padding         the padding the name fixes
+#   primitive       what the name does, when the family alone does not say
 #
 # These names need no entry of their own: their parts are looked up here.
 #
@@ -150,11 +151,17 @@ names = ["SHA-512", "SHA512"]
 family = "SHA-2"
 key_size = 512
 
-# The truncated variants are SHA-2 at a length the family's plain names
-# would confuse with SHA-224 and SHA-256, so no length is recorded.
 [[algorithm]]
-names = ["SHA-512/224", "SHA512/224", "SHA-512/256", "SHA512/256"]
+names = ["SHA-512/224", "SHA512/224"]
 family = "SHA-2"
+key_size = 224
+truncated_from = 512
+
+[[algorithm]]
+names = ["SHA-512/256", "SHA512/256"]
+family = "SHA-2"
+key_size = 256
+truncated_from = 512
 
 [[algorithm]]
 names = ["SHA3-224"]

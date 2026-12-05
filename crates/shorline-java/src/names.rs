@@ -43,6 +43,7 @@ struct RawName {
     names: Vec<String>,
     family: String,
     key_size: Option<u32>,
+    truncated_from: Option<u32>,
     curve: Option<String>,
     mode: Option<String>,
     padding: Option<String>,
@@ -247,10 +248,11 @@ impl NameTable {
             named.algorithm,
             Algorithm::Md5 | Algorithm::Sha1 | Algorithm::Sha2 | Algorithm::Sha3
         );
-        let digest = Digest::new(named.algorithm.clone());
-        is_hash.then(|| match named.parameters.key_size {
-            Some(bits) => digest.with_bits(bits),
-            None => digest,
+        is_hash.then(|| {
+            let mut digest = Digest::new(named.algorithm.clone());
+            digest.bits = named.parameters.key_size;
+            digest.truncated_from = named.parameters.truncated_from;
+            digest
         })
     }
 
@@ -368,8 +370,24 @@ fn read_entry(raw: &RawName) -> Result<Named, String> {
         .transpose()
         .map_err(|error| error.to_string())?;
 
+    if let Some(from) = raw.truncated_from {
+        // FIPS 180-4 cuts SHA-512 down to a shorter length; nothing else
+        // in the table is truncated.
+        if algorithm != Algorithm::Sha2 || from != 512 {
+            return Err(format!(
+                "`truncated_from = {from}` is not SHA-2 cut down from SHA-512"
+            ));
+        }
+        if raw.key_size.is_none_or(|bits| bits >= from) {
+            return Err(format!(
+                "`truncated_from = {from}` needs a `key_size` below it"
+            ));
+        }
+    }
+
     let mut parameters = Parameters::default();
     parameters.key_size = raw.key_size;
+    parameters.truncated_from = raw.truncated_from;
     parameters.curve.clone_from(&raw.curve);
     parameters.mode = mode;
     parameters.padding = padding;
@@ -517,7 +535,8 @@ mod tests {
     fn names_that_fix_a_size_or_a_curve_carry_it() {
         assert_eq!(reported(NameSyntax::Plain, "SHA-256"), "SHA-256");
         assert_eq!(reported(NameSyntax::Plain, "SHA3-512"), "SHA3-512");
-        assert_eq!(reported(NameSyntax::Plain, "SHA-512/256"), "SHA-2");
+        assert_eq!(reported(NameSyntax::Plain, "SHA-512/256"), "SHA-512/256");
+        assert_eq!(reported(NameSyntax::Plain, "sha512/224"), "SHA-512/224");
         assert_eq!(reported(NameSyntax::Plain, "X25519"), "ECDH-X25519");
         assert_eq!(reported(NameSyntax::Plain, "Ed448"), "EdDSA-Ed448");
         assert_eq!(reported(NameSyntax::Plain, "ML-KEM-768"), "ML-KEM-768");
@@ -529,6 +548,14 @@ mod tests {
         assert_eq!(reported(NameSyntax::Plain, "HMACSHA1"), "HMAC-SHA1");
         assert_eq!(reported(NameSyntax::Plain, "HmacMD5"), "HMAC-MD5");
         assert_eq!(reported(NameSyntax::Plain, "HmacSHA3-384"), "HMAC-SHA3-384");
+        assert_eq!(
+            reported(NameSyntax::Plain, "HmacSHA512/256"),
+            "HMAC-SHA512/256"
+        );
+        assert_eq!(
+            reported(NameSyntax::Plain, "HmacSHA512/224"),
+            "HMAC-SHA512/224"
+        );
         for written in ["HMAC-SHA512", "HMAC/SHA512"] {
             let named = table().resolve(NameSyntax::Plain, written);
             assert_eq!(named.algorithm, Algorithm::Hmac, "{written}");
@@ -705,7 +732,8 @@ mod tests {
         assert_eq!(reported("SHA1withDSA"), "SHA1withDSA");
         assert_eq!(reported("MD5withRSA"), "MD5withRSA");
         assert_eq!(reported("SHA3-256withRSA"), "SHA3-256withRSA");
-        assert_eq!(reported("SHA512/256withRSA"), "SHA2withRSA");
+        assert_eq!(reported("SHA512/256withRSA"), "SHA512/256withRSA");
+        assert_eq!(reported("SHA512/224withRSA"), "SHA512/224withRSA");
         assert_eq!(reported("NONEwithRSA"), "RSA");
         assert_eq!(reported("SHA256withECDSAinP1363Format"), "SHA256withECDSA");
     }
@@ -950,14 +978,14 @@ mod tests {
             reported("PBEWithSHA1AndARCFOUR_128"),
             "PBEWithSHA1AndRC4_128"
         );
-        // A truncated SHA-2 keeps its slash, and loses its length as elsewhere.
+        // A truncated SHA-2 keeps its slash and its length.
         assert_eq!(
             reported("PBEWithHmacSHA512/224AndAES_128"),
-            "PBEWithHmacSHA2AndAES_128"
+            "PBEWithHmacSHA512/224AndAES_128"
         );
         assert_eq!(
             reported("PBEWithHmacSHA512/256AndAES_256/CBC/PKCS5Padding"),
-            "PBEWithHmacSHA2AndAES_256-CBC-PKCS5"
+            "PBEWithHmacSHA512/256AndAES_256-CBC-PKCS5"
         );
         // A transformation adds its mode and padding, as for any cipher.
         assert_eq!(
@@ -1094,6 +1122,46 @@ mod tests {
         assert_eq!(
             entry_fault("[[algorithm]]\nnames = [\"X\"]\nfamily = \"RSA\"\nprimitive = \"sig\""),
             "unknown primitive `sig`"
+        );
+    }
+
+    #[test]
+    fn a_truncation_fits_only_sha512_cut_shorter() {
+        let entry = |family: &str, rest: &str| {
+            entry_fault(&format!(
+                "[[algorithm]]\nnames = [\"X\"]\nfamily = \"{family}\"\n{rest}"
+            ))
+        };
+        let misfit = "`truncated_from = 512` is not SHA-2 cut down from SHA-512";
+        assert_eq!(
+            entry("SHA-3", "key_size = 256\ntruncated_from = 512"),
+            misfit
+        );
+        assert_eq!(entry("AES", "key_size = 128\ntruncated_from = 512"), misfit);
+        assert_eq!(
+            entry("SHA-2", "key_size = 224\ntruncated_from = 256"),
+            "`truncated_from = 256` is not SHA-2 cut down from SHA-512"
+        );
+        let no_length = "`truncated_from = 512` needs a `key_size` below it";
+        assert_eq!(entry("SHA-2", "truncated_from = 512"), no_length);
+        assert_eq!(
+            entry("SHA-2", "key_size = 512\ntruncated_from = 512"),
+            no_length
+        );
+        assert_eq!(
+            entry("SHA-2", "key_size = 1024\ntruncated_from = 512"),
+            no_length
+        );
+
+        let table = NameTable::parse(
+            "[[algorithm]]\nnames = [\"X\"]\nfamily = \"SHA-2\"\nkey_size = 256\ntruncated_from = 512",
+        )
+        .unwrap();
+        assert_eq!(
+            table.resolve(NameSyntax::Plain, "X").parameters,
+            Parameters::default()
+                .with_key_size(256)
+                .with_truncated_from(512)
         );
     }
 
