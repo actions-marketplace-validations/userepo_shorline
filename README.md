@@ -13,6 +13,7 @@ Status: early development
 - It reads the key size or curve a generator is given, such as `initialize(2048)`.
 - It reports string constants that name an algorithm, even when no call it sees uses them.
 - Each algorithm becomes one CBOM component, with a verdict and every place it was seen.
+- In Maven `pom.xml` files, it finds dependencies on about 20 crypto libraries, such as BouncyCastle, Tink, Conscrypt, Nimbus JOSE+JWT and Apache MINA SSHD. A version written as a property, or left to `dependencyManagement`, is read from the POM and from its parent POMs in the scanned tree. Dependencies on the build's own modules are left out.
 
 Not yet:
 
@@ -20,7 +21,10 @@ Not yet:
 - A BouncyCastle mode, padding, `CMac`, `GMac` or `DSADigestSigner` given an engine or signer built elsewhere: the engine is reported where it is built, without the class that uses it.
 - BouncyCastle engines other than RSA, ElGamal, AES, DES, Triple DES, RC4 and ChaCha20. A mode, padding or MAC given one inline is reported with the algorithm as `unknown`. Given one built elsewhere, nothing is reported.
 - The curve of a BouncyCastle EC key: the curve lookup is reported on its own, and the key pair generator as EC with no curve.
-- Libraries declared in build files.
+- Gradle build files, version catalogs and lockfiles.
+- A library version set by an imported BOM, by a parent POM outside the scanned tree, or by a profile's properties. The library is reported without a version.
+- Libraries that other dependencies bring in.
+- A `pom.xml` in an encoding other than UTF-8. It is skipped with a warning.
 
 ## Build
 
@@ -52,7 +56,7 @@ A summary goes to standard error:
 files scanned: 42, skipped: 0, findings: 7
 ```
 
-`skipped` counts files and directories Shorline could not read. They do not fail the scan.
+`skipped` counts files and directories Shorline could not read, including a `pom.xml` that cannot be read as a POM or is over 4 MiB. They do not fail the scan.
 
 Files are scanned in parallel, one thread per logical CPU. To use fewer, set `RAYON_NUM_THREADS`, such as `RAYON_NUM_THREADS=4`. The output is the same on any number of threads.
 
@@ -64,8 +68,11 @@ Each algorithm is a component of type `cryptographic-asset`. Its `evidence` list
 | --- | --- |
 | `shorline:verdict` | `fine`, `quantum-vulnerable`, `weak-now` or `unknown` |
 | `shorline:nist-transition` | NIST's transition dates, on quantum-vulnerable assets |
-| `shorline:confidence` | `high` when a call names the algorithm, `medium` when it does not, `low` when only a constant was seen; the highest across every place |
+| `shorline:confidence` | `high` when a call names the algorithm, `medium` when it does not, `low` when only a constant or a library declaration was seen; the highest across every place |
 | `shorline:rule` | the rule that matched, once per rule |
+| `shorline:scope` | on libraries: each Maven scope the library is declared in, such as `compile` or `test` |
+
+Each crypto library a build file declares, at each version, is a component of type `library`. Its `bom-ref` and `purl` are its package URL, such as `pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86`, and its `description` says what the library is for. Its `evidence` lists every declaration, with the coordinates as the file writes them. A library has no verdict: the build file names it, not which of its algorithms the code uses.
 
 `weak-now` means broken or too weak today, quantum computers aside: MD5, SHA-1, DES, 3DES, RC2, RC4, and signatures or password-based keys built on MD5 or SHA-1. HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBKDF2, which uses HMAC.
 

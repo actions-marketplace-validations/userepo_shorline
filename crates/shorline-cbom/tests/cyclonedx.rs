@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 use shorline_cbom::{BomOptions, WriteError, write_cyclonedx_json};
 use shorline_core::{
-    Algorithm, Confidence, Digest, Finding, FindingKind, Function, LineNumber, Location, Mode,
-    Padding, Parameters, Policy, Primitive, RuleId,
+    Algorithm, Confidence, Digest, Finding, FindingKind, Function, Library, LineNumber, Location,
+    Mode, Padding, Parameters, Policy, Primitive, RuleId,
 };
 
 fn finding(rule: &str, path: &str, line: u32, algorithm: Option<Algorithm>) -> Finding {
@@ -590,11 +590,115 @@ fn a_bad_timestamp_is_refused() {
     );
 }
 
+/// A dependency on `library`, declared in `path` at `line`.
+fn dependency(path: &str, line: u32, library: Library) -> Finding {
+    let location = Location::new(path).with_line(LineNumber::new(line).unwrap());
+    let symbol = library.to_string();
+    Finding::new(
+        RuleId::new("java/maven/dependency"),
+        FindingKind::Dependency,
+        location,
+        Confidence::Low,
+    )
+    .with_symbol(symbol)
+    .with_library(library)
+}
+
+fn bcprov(version: Option<&str>, scope: &str) -> Library {
+    let library = Library::maven("org.bouncycastle", "bcprov-jdk18on")
+        .with_scope(scope)
+        .with_description("BouncyCastle: general-purpose provider");
+    match version {
+        Some(version) => library.with_version(version),
+        None => library,
+    }
+}
+
 #[test]
-fn a_finding_kind_the_writer_does_not_know_is_refused() {
+fn a_library_is_a_component_named_by_its_package_url() {
+    let findings = [
+        dependency("app/pom.xml", 40, bcprov(Some("1.86"), "compile")),
+        finding("java/jca/cipher", "src/Crypt.java", 8, Some(Algorithm::Aes)),
+    ];
+
+    insta::assert_snapshot!(render(&findings, &BomOptions::default()));
+}
+
+#[test]
+fn declarations_of_one_library_at_one_version_are_one_component() {
+    let findings = [
+        dependency("b/pom.xml", 12, bcprov(Some("1.86"), "test")),
+        dependency("a/pom.xml", 30, bcprov(Some("1.86"), "compile")),
+        dependency("a/pom.xml", 30, bcprov(Some("1.86"), "compile")),
+        dependency("c/pom.xml", 5, bcprov(Some("1.78"), "compile")),
+        dependency("d/pom.xml", 9, bcprov(None, "provided")),
+    ];
+
+    let components = components(&findings, &BomOptions::default());
+
+    let refs: Vec<&str> = components
+        .iter()
+        .map(|component| component["bom-ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        refs,
+        [
+            "pkg:maven/org.bouncycastle/bcprov-jdk18on",
+            "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.78",
+            "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86",
+        ]
+    );
+    let unversioned = &components[0];
+    assert_eq!(unversioned.get("version"), None);
+    assert_eq!(property(unversioned, "shorline:scope"), ["provided"]);
+    let current = &components[2];
+    assert_eq!(current["type"], "library");
+    assert_eq!(current["group"], "org.bouncycastle");
+    assert_eq!(current["name"], "bcprov-jdk18on");
+    assert_eq!(current["version"], "1.86");
+    assert_eq!(current["purl"], current["bom-ref"]);
+    assert_eq!(
+        current["description"],
+        "BouncyCastle: general-purpose provider"
+    );
+    assert_eq!(property(current, "shorline:scope"), ["compile", "test"]);
+    assert_eq!(property(current, "shorline:confidence"), ["low"]);
+    assert_eq!(
+        property(current, "shorline:rule"),
+        ["java/maven/dependency"]
+    );
+    assert_eq!(property(current, "shorline:verdict"), Vec::<String>::new());
+    let locations: Vec<&str> = current["evidence"]["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|occurrence| occurrence["location"].as_str().unwrap())
+        .collect();
+    assert_eq!(locations, ["a/pom.xml", "b/pom.xml"]);
+}
+
+#[test]
+fn a_version_range_stays_one_valid_package_url() {
+    let findings = [dependency(
+        "pom.xml",
+        3,
+        bcprov(Some("[1.78,2.0)"), "compile"),
+    )];
+
+    let component = component(&findings);
+
+    assert_eq!(
+        component["bom-ref"],
+        "pkg:maven/org.bouncycastle/bcprov-jdk18on@%5B1.78%2C2.0%29"
+    );
+    assert_eq!(component["version"], "[1.78,2.0)");
+}
+
+#[test]
+fn a_dependency_finding_with_no_library_is_refused() {
     let location = Location::new("pom.xml");
     let dependency = Finding::new(
-        RuleId::new("java/deps/bouncycastle"),
+        RuleId::new("java/maven/dependency"),
         FindingKind::Dependency,
         location,
         Confidence::Low,
@@ -603,9 +707,13 @@ fn a_finding_kind_the_writer_does_not_know_is_refused() {
     let error =
         write_cyclonedx_json(&[dependency], &BomOptions::default(), Vec::new()).unwrap_err();
 
+    assert!(
+        matches!(error, WriteError::MissingLibrary { .. }),
+        "{error}"
+    );
     assert_eq!(
         error.to_string(),
-        "unsupported finding kind `dependency` from rule java/deps/bouncycastle"
+        "dependency finding from rule java/maven/dependency names no library"
     );
 }
 

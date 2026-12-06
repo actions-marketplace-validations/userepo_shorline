@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use crate::algorithm::{Algorithm, Function, Parameters, Primitive};
+use crate::library::Library;
 
 /// Identifies the rule that produced a finding, such as `java/jca/signature`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -173,8 +174,9 @@ pub struct Finding {
     /// What the call can do with the algorithm, such as sign and verify.
     pub functions: BTreeSet<Function>,
     /// What in the code the finding points at: the API a call went through,
-    /// such as `Signature.getInstance`, or a constant's field, such as
-    /// `Crypto.TRANSFORMATION`.
+    /// such as `Signature.getInstance`, a constant's field, such as
+    /// `Crypto.TRANSFORMATION`, or a dependency's coordinates as the build
+    /// file writes them.
     pub symbol: Option<String>,
     /// Where the use sits.
     pub location: Location,
@@ -182,6 +184,9 @@ pub struct Finding {
     pub confidence: Confidence,
     /// The matched source text, when the analyzer captured it.
     pub snippet: Option<String>,
+    /// The library a build file declares; set on [`FindingKind::Dependency`]
+    /// findings, which name no algorithm.
+    pub library: Option<Library>,
 }
 
 impl Finding {
@@ -204,6 +209,7 @@ impl Finding {
             location,
             confidence,
             snippet: None,
+            library: None,
         }
     }
 
@@ -246,6 +252,13 @@ impl Finding {
     #[must_use]
     pub fn with_snippet(mut self, snippet: impl Into<String>) -> Self {
         self.snippet = Some(snippet.into());
+        self
+    }
+
+    /// The same finding, naming the library a build file declares.
+    #[must_use]
+    pub fn with_library(mut self, library: Library) -> Self {
+        self.library = Some(library);
         self
     }
 

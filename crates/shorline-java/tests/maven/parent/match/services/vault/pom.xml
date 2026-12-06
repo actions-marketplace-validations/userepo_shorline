@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.harborline</groupId>
+    <artifactId>harbor-services</artifactId>
+    <version>2.0</version>
+  </parent>
+  <artifactId>vault</artifactId>
+
+  <dependencies>
+    <!-- From the parent, which overrides the grandparent. -->
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+      <version>${bc.version}</version>
+    </dependency>
+    <!-- From the grandparent. -->
+    <dependency>
+      <groupId>com.google.crypto.tink</groupId>
+      <artifactId>tink</artifactId>
+      <version>${tink.version}</version>
+    </dependency>
+  </dependencies>
+</project>

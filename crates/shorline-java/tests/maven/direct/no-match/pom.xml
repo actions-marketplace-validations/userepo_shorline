@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.harborline</groupId>
+  <artifactId>tide-ledger</artifactId>
+  <version>1.4.0</version>
+
+  <!-- Not in dependencies: not a declaration. -->
+  <dependency>
+    <groupId>org.bouncycastle</groupId>
+    <artifactId>bcprov-jdk18on</artifactId>
+    <version>1.86</version>
+  </dependency>
+
+  <dependencies>
+    <!-- Not a crypto library. -->
+    <dependency>
+      <groupId>org.apache.commons</groupId>
+      <artifactId>commons-lang3</artifactId>
+      <version>3.20.0</version>
+    </dependency>
+    <!-- A group the table lists, with an artifact it does not. -->
+    <dependency>
+      <groupId>io.jsonwebtoken</groupId>
+      <artifactId>jjwt-gson</artifactId>
+      <version>0.13.0</version>
+    </dependency>
+    <!-- Groups that only look like a listed one. -->
+    <dependency>
+      <groupId>org.bouncycastle.extra</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+      <version>1.86</version>
+    </dependency>
+    <dependency>
+      <groupId>ORG.BOUNCYCASTLE</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+      <version>1.86</version>
+    </dependency>
+    <!-- No artifact. -->
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <version>1.86</version>
+    </dependency>
+    <!-- Commented out. -->
+    <!--
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+    </dependency>
+    -->
+  </dependencies>
+</project>

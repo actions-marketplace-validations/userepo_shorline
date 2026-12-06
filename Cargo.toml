@@ -27,9 +27,11 @@ shorline-cbom = { path = "crates/shorline-cbom" }
 ignore = "0.4.35"
 thiserror = "2.0.21"
 
-# shorline-java: the Java parser and its grammar; the rule and name tables.
+# shorline-java: the Java parser and its grammar; the POM parser; the rule,
+# name and library tables.
 tree-sitter = "0.27.2"
 tree-sitter-java = "0.23.5"
+roxmltree = "0.21.2"
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 serde = { version = "1.0.229", features = ["derive"] }
 

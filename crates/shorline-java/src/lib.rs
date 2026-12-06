@@ -60,14 +60,26 @@
 //!   class of the same name: a member type that a class inherits, and a
 //!   class in the file's own package, which hides an on-demand import.
 //!   Neither is seen.
+//!
+//! # Maven build files
+//!
+//! A [`MavenAnalyzer`] reports, at low confidence, each dependency a
+//! `pom.xml` declares on a library that implements cryptography, from a
+//! table of about twenty that ships inside the crate. Each [`Pom`] is read
+//! on its own, then the analyzer works out versions across all of them;
+//! [`MavenAnalyzer::findings`] says how, and what it leaves unknown.
 
 mod analyzer;
+mod libraries;
+mod maven;
 mod names;
 mod rules;
 mod scope;
 
 #[doc(inline)]
 pub use analyzer::{Analyzer, Scan, ScanError};
+#[doc(inline)]
+pub use maven::{MAX_BUILD_FILE_BYTES, MavenAnalyzer, Pom, PomError, is_pom};
 #[doc(inline)]
 pub use rules::RuleError;
 
@@ -80,3 +92,6 @@ const RULES: &str = concat!(
 
 /// The algorithm names that ship with Shorline.
 const NAMES: &str = include_str!("../rules/names.toml");
+
+/// The crypto libraries that ship with Shorline, by Maven coordinates.
+const LIBRARIES: &str = include_str!("../rules/libraries.toml");

@@ -13,6 +13,7 @@ publish.workspace = true
 shorline-core.workspace = true
 tree-sitter.workspace = true
 tree-sitter-java.workspace = true
+roxmltree.workspace = true
 toml.workspace = true
 serde.workspace = true
 thiserror.workspace = true

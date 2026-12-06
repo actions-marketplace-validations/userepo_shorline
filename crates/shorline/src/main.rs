@@ -1,14 +1,15 @@
 //! `shorline`: finds quantum-vulnerable cryptography in code and writes a CycloneDX CBOM.
 //!
 //! This crate parses the arguments, walks the tree, runs the Java analyzer
-//! over each `.java` file, hands the findings to the writer, and turns the
-//! outcome into the exit code.
+//! over each `.java` file, reads each `pom.xml` for the crypto libraries it
+//! declares, hands the findings to the writer, and turns the outcome into
+//! the exit code.
 //!
 //! The scan uses one thread per logical CPU. `RAYON_NUM_THREADS` sets
 //! another number; the output is the same on any number.
 
-use std::fs;
-use std::io::{self, Write};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -17,7 +18,9 @@ use clap::{Parser, Subcommand};
 use rayon::prelude::*;
 use shorline_cbom::{BomOptions, write_cyclonedx_json};
 use shorline_core::Finding;
-use shorline_java::{Analyzer, Scan, ScanError};
+use shorline_java::{
+    Analyzer, MAX_BUILD_FILE_BYTES, MavenAnalyzer, Pom, PomError, Scan, ScanError, is_pom,
+};
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
@@ -58,11 +61,11 @@ fn run_scan(path: &Path, output: Option<&Path>) -> anyhow::Result<()> {
     for skipped in &listing.skipped {
         eprintln!("warning: skipped {skipped}");
     }
-    let JavaScan {
+    let TreeScan {
         scanned,
         unreadable,
         findings,
-    } = scan_java(path, &listing.files)?;
+    } = scan_tree(path, &listing.files)?;
     let skipped = listing.skipped.len().saturating_add(unreadable);
 
     // The document is complete before the output is opened, so a scan that
@@ -89,49 +92,67 @@ fn run_scan(path: &Path, output: Option<&Path>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What the Java analyzer made of a tree's files.
-struct JavaScan {
-    /// The `.java` files read and scanned.
+/// What the analyzers made of a tree's files.
+struct TreeScan {
+    /// The `.java` and `pom.xml` files read and scanned.
     scanned: usize,
-    /// The `.java` files that could not be read.
+    /// The files that could not be read, or are no POM Shorline can read.
     unreadable: usize,
     findings: Vec<Finding>,
 }
 
 /// What one file gave.
 enum FileScan {
-    /// The file was read and scanned.
-    Scanned(Scan),
+    /// A `.java` file, read and scanned.
+    Java(Scan),
+    /// A `pom.xml`, read. Boxed: a POM is far larger than the other
+    /// outcomes.
+    Pom(Box<Pom>),
+    /// A `pom.xml` that is too large, or not a POM that can be read.
+    BadPom(PomError),
     /// The file could not be read.
     Unreadable(io::Error),
 }
 
-/// Runs the Java analyzer over the `.java` files among `files`, which are
-/// relative to `root`.
+/// Runs the analyzers over the `.java` and `pom.xml` files among `files`,
+/// which are relative to `root`.
 ///
-/// Files are scanned in parallel, one thread per logical CPU. What each
-/// gives comes back in the order of `files`, so warnings print in path
-/// order and findings keep that order on every run, whatever the scheduling.
+/// Files are read in parallel, one thread per logical CPU. What each gives
+/// comes back in the order of `files`, so warnings print in path order and
+/// findings keep that order on every run, whatever the scheduling. The
+/// findings of the POMs come after those of the Java files: a POM's
+/// versions may come from another POM, so they are worked out once every
+/// POM is read.
 ///
 /// A file that cannot be read is skipped with a warning, as the walk does
-/// for a directory it cannot enter. So is the part of a file that does not
-/// parse: the rest is still scanned.
-fn scan_java(root: &Path, files: &[PathBuf]) -> anyhow::Result<JavaScan> {
+/// for a directory it cannot enter. So is a `pom.xml` that does not parse,
+/// and the part of a Java file that does not parse: the rest is still
+/// scanned.
+fn scan_tree(root: &Path, files: &[PathBuf]) -> anyhow::Result<TreeScan> {
     let analyzer = Analyzer::new().context("loading the Java rules")?;
-    let java: Vec<&PathBuf> = files.iter().filter(|file| is_java(file)).collect();
-    let outcomes = scan_each(root, &analyzer, &java);
+    let maven = MavenAnalyzer::new().context("loading the library table")?;
+    let wanted: Vec<&PathBuf> = files
+        .iter()
+        .filter(|file| is_java(file) || is_pom(file))
+        .collect();
+    let outcomes = scan_each(root, &analyzer, &wanted);
 
     let mut scanned = 0_usize;
     let mut unreadable = 0_usize;
     let mut findings = Vec::new();
-    for (file, outcome) in java.iter().zip(outcomes) {
+    let mut poms = Vec::new();
+    for (file, outcome) in wanted.iter().zip(outcomes) {
         let outcome = outcome.with_context(|| format!("scanning {}", file.display()))?;
         match outcome {
             FileScan::Unreadable(error) => {
                 eprintln!("warning: skipped {}: {error}", file.display());
                 unreadable = unreadable.saturating_add(1);
             }
-            FileScan::Scanned(scan) => {
+            FileScan::BadPom(error) => {
+                eprintln!("warning: skipped {}: {error}", file.display());
+                unreadable = unreadable.saturating_add(1);
+            }
+            FileScan::Java(scan) => {
                 if scan.syntax_errors {
                     eprintln!(
                         "warning: {} has syntax errors; findings in it may be incomplete",
@@ -141,9 +162,14 @@ fn scan_java(root: &Path, files: &[PathBuf]) -> anyhow::Result<JavaScan> {
                 scanned = scanned.saturating_add(1);
                 findings.extend(scan.findings);
             }
+            FileScan::Pom(pom) => {
+                scanned = scanned.saturating_add(1);
+                poms.push(*pom);
+            }
         }
     }
-    Ok(JavaScan {
+    findings.extend(maven.findings(&poms));
+    Ok(TreeScan {
         scanned,
         unreadable,
         findings,
@@ -161,14 +187,35 @@ fn scan_each(
     analyzer: &Analyzer,
     files: &[&PathBuf],
 ) -> Vec<Result<FileScan, ScanError>> {
-    let scan = |file: &&PathBuf| match fs::read(root.join(file)) {
-        Ok(source) => analyzer.scan(file, &source).map(FileScan::Scanned),
-        Err(error) => Ok(FileScan::Unreadable(error)),
+    let scan = |file: &&PathBuf| {
+        let path = root.join(file);
+        if is_pom(file) {
+            return Ok(match read_at_most(&path, MAX_BUILD_FILE_BYTES) {
+                Ok(source) => Pom::parse(file, &source)
+                    .map_or_else(FileScan::BadPom, |pom| FileScan::Pom(Box::new(pom))),
+                Err(error) => FileScan::Unreadable(error),
+            });
+        }
+        match fs::read(path) {
+            Ok(source) => analyzer.scan(file, &source).map(FileScan::Java),
+            Err(error) => Ok(FileScan::Unreadable(error)),
+        }
     };
     match rayon::ThreadPoolBuilder::new().build() {
         Ok(pool) => pool.install(|| files.par_iter().map(scan).collect()),
         Err(_) => files.iter().map(scan).collect(),
     }
+}
+
+/// The file at `path`, read up to one byte past `limit`: enough for the
+/// reader to tell that the file is over the limit, without reading all of
+/// a huge one.
+fn read_at_most(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let mut source = Vec::new();
+    File::open(path)?
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut source)?;
+    Ok(source)
 }
 
 fn is_java(file: &Path) -> bool {

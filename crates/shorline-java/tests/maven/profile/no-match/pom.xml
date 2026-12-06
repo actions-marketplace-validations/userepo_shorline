@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.harborline</groupId>
+  <artifactId>tide-gateway</artifactId>
+  <version>3.1</version>
+
+  <dependencies>
+    <!-- Set only by a profile, which may not be active: unknown. -->
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+      <version>${bc.version}</version>
+    </dependency>
+  </dependencies>
+
+  <profiles>
+    <profile>
+      <id>bc</id>
+      <properties>
+        <bc.version>1.86</bc.version>
+      </properties>
+    </profile>
+  </profiles>
+</project>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <!-- The POM at ../pom.xml is version 2.0 of this parent, not the 1.0
+       asked for, which comes from a repository. -->
+  <parent>
+    <groupId>org.harborline</groupId>
+    <artifactId>harbor-parent</artifactId>
+    <version>1.0</version>
+  </parent>
+  <artifactId>old</artifactId>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcpg-jdk18on</artifactId>
+      <version>${bc.version}</version>
+    </dependency>
+  </dependencies>
+</project>

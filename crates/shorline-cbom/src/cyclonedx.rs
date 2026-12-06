@@ -3,9 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io::Write;
+use std::str::FromStr;
 
 use cyclonedx_bom::external_models::date_time::DateTime;
 use cyclonedx_bom::external_models::normalized_string::NormalizedString;
+use cyclonedx_bom::external_models::uri::Purl;
 use cyclonedx_bom::models::bom::{Bom, SpecVersion, UrnUuid};
 use cyclonedx_bom::models::component::{
     Classification, Component, ComponentEvidence, Components, Occurrence, Occurrences,
@@ -20,8 +22,8 @@ use cyclonedx_bom::models::property::{Properties, Property};
 use cyclonedx_bom::models::tool::Tools;
 use cyclonedx_bom::validation::Validate;
 use shorline_core::{
-    Algorithm, Confidence, Finding, FindingKind, Function, LineNumber, Mode, Padding, Parameters,
-    Policy, Primitive, RuleId, Verdict,
+    Algorithm, Confidence, Ecosystem, Finding, FindingKind, Function, Library, LineNumber, Mode,
+    Padding, Parameters, Policy, Primitive, RuleId, Verdict,
 };
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -104,6 +106,12 @@ pub enum WriteError {
         /// The kind the writer does not know.
         kind: String,
     },
+    /// A dependency finding names no library; a bug in the analyzer.
+    #[error("dependency finding from rule {rule_id} names no library")]
+    MissingLibrary {
+        /// The rule that produced the finding.
+        rule_id: String,
+    },
     /// The document failed the specification's validation; a bug in this writer.
     #[error("the document is not valid CycloneDX 1.6: {0}")]
     Invalid(String),
@@ -132,14 +140,21 @@ pub enum WriteError {
 ///   algorithm shows it is in use, whatever weaker sightings join it.
 /// - `shorline:rule`: one per rule that reported the asset.
 ///
+/// Dependency findings that name the same library at the same version
+/// become one `library` component, with its package URL as its bom-ref,
+/// and every declaration of it as evidence. It carries the confidence and
+/// rule properties, one `shorline:scope` per scope it is declared in, and
+/// no verdict: a build file names a library, not the algorithms the
+/// application uses from it.
+///
 /// Components, dependencies, properties and occurrences are sorted, so the
 /// same findings always produce the same document.
 ///
 /// # Errors
 ///
 /// Returns [`WriteError`] when an option is malformed, a finding carries a
-/// kind this writer does not know, the document fails validation, or the
-/// output cannot be written.
+/// kind this writer does not know, a dependency finding names no library,
+/// the document fails validation, or the output cannot be written.
 pub fn write_cyclonedx_json(
     findings: &[Finding],
     options: &BomOptions,
@@ -200,6 +215,10 @@ fn build(findings: &[Finding], options: &BomOptions) -> Result<Bom, WriteError> 
 /// and the kind of use it is put to.
 type AssetKey<'a> = (Option<&'a Algorithm>, &'a Parameters, Option<Primitive>);
 
+/// What makes two dependency findings the same library: its coordinates
+/// and version.
+type LibraryKey<'a> = (Ecosystem, &'a str, &'a str, Option<&'a str>);
+
 /// A place a finding was seen: path, line, symbol, and the matched source text.
 type OccurrenceKey = (String, Option<u32>, Option<String>, Option<String>);
 
@@ -209,6 +228,8 @@ struct Sightings<'a> {
     occurrences: BTreeSet<OccurrenceKey>,
     functions: BTreeSet<Function>,
     rules: BTreeSet<&'a RuleId>,
+    /// The scopes a library is declared in.
+    scopes: BTreeSet<&'a str>,
     /// The highest confidence among the findings.
     confidence: Option<Confidence>,
 }
@@ -223,6 +244,12 @@ impl<'a> Sightings<'a> {
         ));
         self.functions.extend(&finding.functions);
         self.rules.insert(&finding.rule_id);
+        self.scopes.extend(
+            finding
+                .library
+                .as_ref()
+                .and_then(|library| library.scope.as_deref()),
+        );
         self.confidence = Some(self.confidence.map_or(finding.confidence, |highest| {
             highest.max(finding.confidence)
         }));
@@ -238,24 +265,45 @@ fn collect_assets(
     policy: &Policy,
 ) -> Result<Vec<(String, Component)>, WriteError> {
     let mut groups: BTreeMap<AssetKey<'_>, Sightings<'_>> = BTreeMap::new();
+    let mut libraries: BTreeMap<LibraryKey<'_>, (&Library, Sightings<'_>)> = BTreeMap::new();
     for finding in findings {
-        if !matches!(
-            finding.kind,
-            FindingKind::SourceCall | FindingKind::NameConstant
-        ) {
-            return Err(WriteError::UnsupportedFinding {
-                rule_id: finding.rule_id.to_string(),
-                kind: finding.kind.to_string(),
-            });
+        match finding.kind {
+            FindingKind::SourceCall | FindingKind::NameConstant => {
+                groups
+                    .entry((
+                        finding.algorithm.as_ref(),
+                        &finding.parameters,
+                        finding.resolved_primitive(),
+                    ))
+                    .or_default()
+                    .add(finding);
+            }
+            FindingKind::Dependency => {
+                let library =
+                    finding
+                        .library
+                        .as_ref()
+                        .ok_or_else(|| WriteError::MissingLibrary {
+                            rule_id: finding.rule_id.to_string(),
+                        })?;
+                libraries
+                    .entry((
+                        library.ecosystem,
+                        &library.group,
+                        &library.artifact,
+                        library.version.as_deref(),
+                    ))
+                    .or_insert_with(|| (library, Sightings::default()))
+                    .1
+                    .add(finding);
+            }
+            _ => {
+                return Err(WriteError::UnsupportedFinding {
+                    rule_id: finding.rule_id.to_string(),
+                    kind: finding.kind.to_string(),
+                });
+            }
         }
-        groups
-            .entry((
-                finding.algorithm.as_ref(),
-                &finding.parameters,
-                finding.resolved_primitive(),
-            ))
-            .or_default()
-            .add(finding);
     }
 
     let mut used_refs = BTreeSet::new();
@@ -289,13 +337,40 @@ fn collect_assets(
                 primitive,
                 &sightings.functions,
             ));
-            component.properties = Some(properties(verdict, &sightings));
+            component.properties = Some(properties(Some(verdict), &sightings));
             component.evidence = Some(evidence(sightings.occurrences));
             (bom_ref, component)
         })
         .collect();
+    assets.extend(
+        libraries
+            .into_values()
+            .map(|(library, sightings)| library_component(library, sightings)),
+    );
     assets.sort_by(|(left, _), (right, _)| left.cmp(right));
     Ok(assets)
+}
+
+/// The component of one library at one version; its package URL is its
+/// bom-ref.
+///
+/// A library carries no verdict: the build file says it is there, not
+/// which of its algorithms the application uses.
+fn library_component(library: &Library, sightings: Sightings<'_>) -> (String, Component) {
+    let purl = library.purl();
+    let mut component = Component::new(
+        Classification::Library,
+        &library.artifact,
+        "",
+        Some(purl.clone()),
+    );
+    component.version = library.version.as_deref().map(NormalizedString::new);
+    component.group = Some(NormalizedString::new(&library.group));
+    component.purl = Purl::from_str(&purl).ok();
+    component.description = library.description.as_deref().map(NormalizedString::new);
+    component.properties = Some(properties(None, &sightings));
+    component.evidence = Some(evidence(sightings.occurrences));
+    (purl, component)
 }
 
 /// A bom-ref for the asset called `name` that no earlier asset holds.
@@ -317,11 +392,15 @@ fn unique_ref(name: &str, used: &mut BTreeSet<String>) -> String {
     candidate
 }
 
-/// What Shorline concluded about an asset, as name and value pairs.
-fn properties(verdict: Verdict, sightings: &Sightings<'_>) -> Properties {
-    let mut properties = vec![Property::new("shorline:verdict", &verdict.to_string())];
-    if let Some(deadline) = verdict.deadline() {
-        properties.push(Property::new("shorline:nist-transition", deadline));
+/// What Shorline concluded about an asset or a library, as name and value
+/// pairs.
+fn properties(verdict: Option<Verdict>, sightings: &Sightings<'_>) -> Properties {
+    let mut properties = Vec::new();
+    if let Some(verdict) = verdict {
+        properties.push(Property::new("shorline:verdict", &verdict.to_string()));
+        if let Some(deadline) = verdict.deadline() {
+            properties.push(Property::new("shorline:nist-transition", deadline));
+        }
     }
     if let Some(confidence) = sightings.confidence {
         properties.push(Property::new(
@@ -331,6 +410,9 @@ fn properties(verdict: Verdict, sightings: &Sightings<'_>) -> Properties {
     }
     for rule in &sightings.rules {
         properties.push(Property::new("shorline:rule", rule.as_str()));
+    }
+    for scope in &sightings.scopes {
+        properties.push(Property::new("shorline:scope", scope));
     }
     Properties(properties)
 }

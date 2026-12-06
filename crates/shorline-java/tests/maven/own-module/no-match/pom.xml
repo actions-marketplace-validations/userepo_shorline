@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <!-- The library's own build: its modules are not dependencies on it. -->
+  <groupId>io.jsonwebtoken</groupId>
+  <artifactId>jjwt-root</artifactId>
+  <version>0.13.0</version>
+  <packaging>pom</packaging>
+</project>

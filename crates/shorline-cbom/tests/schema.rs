@@ -4,16 +4,17 @@
 
 #![allow(clippy::unwrap_used, reason = "test crate")]
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use shorline_cbom::{BomOptions, write_cyclonedx_json};
 use shorline_core::{
-    Algorithm, Confidence, Digest, Finding, FindingKind, Function, KeyDerivation, LineNumber,
-    Location, Mode, Padding, Parameters, Primitive, RuleId, walk,
+    Algorithm, Confidence, Digest, Finding, FindingKind, Function, KeyDerivation, Library,
+    LineNumber, Location, Mode, Padding, Parameters, Primitive, RuleId, walk,
 };
-use shorline_java::Analyzer;
+use shorline_java::{Analyzer, MavenAnalyzer, Pom, is_pom};
 
 fn parse(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
@@ -255,6 +256,73 @@ fn the_document_for_the_java_fixtures_passes_the_official_schema() {
             "no component named {name}"
         );
     }
+}
+
+/// Libraries at a version, at none, and at a range, beside algorithms.
+#[test]
+fn a_document_with_libraries_passes_the_official_schema() {
+    let library = |version: Option<&str>, scope: &str| {
+        let library = Library::maven("org.bouncycastle", "bcprov-jdk18on")
+            .with_scope(scope)
+            .with_description("BouncyCastle: general-purpose provider");
+        let library = match version {
+            Some(version) => library.with_version(version),
+            None => library,
+        };
+        let location = Location::new("app/pom.xml").with_line(LineNumber::new(7).unwrap());
+        Finding::new(
+            RuleId::new("java/maven/dependency"),
+            FindingKind::Dependency,
+            location,
+            Confidence::Low,
+        )
+        .with_symbol(library.to_string())
+        .with_library(library)
+    };
+    let mut findings = every_family();
+    findings.push(library(Some("1.86"), "compile"));
+    findings.push(library(Some("1.86"), "test"));
+    findings.push(library(None, "compile"));
+    findings.push(library(Some("[1.78,2.0)"), "provided"));
+    findings.push(library(Some("${bc.version}"), "compile"));
+
+    let document = document(&findings, &full_options());
+
+    assert_eq!(document["components"].as_array().unwrap().len(), 26 + 4);
+    assert_eq!(schema_errors(&document), Vec::<String>::new());
+}
+
+/// The whole path for build files: every Maven fixture tree, the library
+/// table, the writer, the official schema.
+#[test]
+fn the_document_for_the_maven_fixtures_passes_the_official_schema() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../shorline-java/tests/maven");
+    // Each tree, `<form>/<match or no-match>`, is a scan of its own; one
+    // document holds them all.
+    let mut trees: BTreeMap<PathBuf, Vec<Pom>> = BTreeMap::new();
+    for file in walk(&root).unwrap().files {
+        assert!(is_pom(&file), "{}", file.display());
+        let tree: PathBuf = file.components().take(2).collect();
+        let relative = file.strip_prefix(&tree).unwrap();
+        let pom = Pom::parse(relative, &fs::read(root.join(&file)).unwrap()).unwrap();
+        trees.entry(tree).or_default().push(pom);
+    }
+    let analyzer = MavenAnalyzer::new().unwrap();
+    let findings: Vec<Finding> = trees
+        .values()
+        .flat_map(|poms| analyzer.findings(poms))
+        .collect();
+    assert_eq!(trees.len(), 14);
+
+    let document = document(&findings, &full_options());
+
+    assert_eq!(schema_errors(&document), Vec::<String>::new());
+    let components = document["components"].as_array().unwrap();
+    assert!(
+        components.iter().any(|component| component["bom-ref"]
+            == "pkg:maven/org.bouncycastle/bcpkix-jdk18on@%5B1.78%2C2.0%29"),
+        "{components:?}"
+    );
 }
 
 #[test]

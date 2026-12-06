@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.harborline</groupId>
+    <artifactId>harbor-parent</artifactId>
+    <version>2.0</version>
+  </parent>
+  <artifactId>ledger</artifactId>
+
+  <dependencies>
+    <!-- Version and scope from the parent's dependencyManagement. -->
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+    </dependency>
+    <!-- Version from the parent; the scope written here wins. -->
+    <dependency>
+      <groupId>com.google.crypto.tink</groupId>
+      <artifactId>tink</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+</project>

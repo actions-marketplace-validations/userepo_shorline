@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.harborline</groupId>
+  <artifactId>tide-keys</artifactId>
+  <version>1.86</version>
+
+  <properties>
+    <bc.version>1.86</bc.version>
+    <pkix.version>${bc.version}</pkix.version>
+    <bc.artifact>bcutil-jdk18on</bc.artifact>
+    <tink.group>com.google.crypto.tink</tink.group>
+    <tink.version>1.20.0</tink.version>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <project.crypto.version>0.9.6</project.crypto.version>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+      <version>${bc.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcpkix-jdk18on</artifactId>
+      <version>${pkix.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>${bc.artifact}</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>${tink.group}</groupId>
+      <artifactId>tink</artifactId>
+      <version>${tink.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.bitbucket.b_c</groupId>
+      <artifactId>jose4j</artifactId>
+      <version>${project.crypto.version}</version>
+    </dependency>
+  </dependencies>
+</project>

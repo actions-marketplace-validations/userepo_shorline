@@ -122,6 +122,106 @@ fn a_java_file_that_does_not_parse_is_scanned_with_a_warning() {
     );
 }
 
+#[test]
+fn scan_reports_the_crypto_libraries_poms_declare() {
+    let root = fresh_tree("cli-maven");
+    fs::write(
+        root.join("pom.xml"),
+        "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">
+           <groupId>org.harborline</groupId>
+           <artifactId>harbor-parent</artifactId>
+           <version>2.0</version>
+           <properties><bc.version>1.86</bc.version></properties>
+           <dependencyManagement><dependencies>
+             <dependency>
+               <groupId>org.bouncycastle</groupId>
+               <artifactId>bcprov-jdk18on</artifactId>
+               <version>${bc.version}</version>
+             </dependency>
+           </dependencies></dependencyManagement>
+         </project>
+",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("ledger")).unwrap();
+    fs::write(
+        root.join("ledger/pom.xml"),
+        "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">
+           <parent>
+             <groupId>org.harborline</groupId>
+             <artifactId>harbor-parent</artifactId>
+             <version>2.0</version>
+           </parent>
+           <artifactId>ledger</artifactId>
+           <dependencies>
+             <dependency>
+               <groupId>org.bouncycastle</groupId>
+               <artifactId>bcprov-jdk18on</artifactId>
+             </dependency>
+             <dependency>
+               <groupId>org.harborline</groupId>
+               <artifactId>harbor-parent</artifactId>
+             </dependency>
+           </dependencies>
+         </project>
+",
+    )
+    .unwrap();
+    // Neither is read: a POM that is not XML, and one over the size limit.
+    fs::create_dir_all(root.join("broken")).unwrap();
+    fs::write(root.join("broken/pom.xml"), "<project>").unwrap();
+    fs::create_dir_all(root.join("huge")).unwrap();
+    let mut huge = b"<project>".to_vec();
+    huge.resize(4 * 1024 * 1024 + 1, b' ');
+    fs::write(root.join("huge/pom.xml"), huge).unwrap();
+    // Only files named `pom.xml` are POMs.
+    fs::write(root.join("settings.xml"), "<settings/>").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
+        .arg("scan")
+        .arg(&root)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("warning: "))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{stderr}");
+    assert!(
+        warnings[0].starts_with("warning: skipped broken"),
+        "{stderr}"
+    );
+    assert!(warnings[0].contains("not readable as XML"), "{stderr}");
+    assert!(warnings[1].starts_with("warning: skipped huge"), "{stderr}");
+    assert!(
+        warnings[1].contains("larger than the 4194304-byte limit"),
+        "{stderr}"
+    );
+    // `Main.java` and the two POMs that parse.
+    assert!(
+        stderr.contains("files scanned: 3, skipped: 2, findings: 1"),
+        "{stderr}"
+    );
+    let bom: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let components = bom["components"].as_array().unwrap();
+    assert_eq!(components.len(), 1, "{components:?}");
+    assert_eq!(
+        components[0]["bom-ref"],
+        "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86"
+    );
+    assert_eq!(
+        components[0]["evidence"]["occurrences"],
+        serde_json::json!([{
+            "location": "ledger/pom.xml",
+            "line": 9,
+            "symbol": "org.bouncycastle:bcprov-jdk18on",
+        }])
+    );
+}
+
 /// Scans `root` on `threads` threads: its CBOM, without what changes on
 /// every run, and its standard error.
 fn scan_on(root: &Path, threads: usize) -> (serde_json::Value, String) {

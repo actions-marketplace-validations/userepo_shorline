@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.harborline</groupId>
+    <artifactId>harbor-parent</artifactId>
+    <version>2.0</version>
+  </parent>
+  <artifactId>harbor-services</artifactId>
+  <packaging>pom</packaging>
+
+  <properties>
+    <!-- Nearer than the parent's: the services use this one. -->
+    <bc.version>1.85</bc.version>
+  </properties>
+</project>

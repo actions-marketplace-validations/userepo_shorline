@@ -49,6 +49,17 @@ pub enum RuleError {
         /// What is wrong with it.
         reason: String,
     },
+    /// The library table holds no libraries.
+    #[error("the library table holds no libraries")]
+    NoLibraries,
+    /// An entry of the library table holds a value that makes no sense.
+    #[error("library `{name}`: {reason}")]
+    Library {
+        /// The entry at fault, by its name.
+        name: String,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// The parser rejected the Java grammar.
     #[error("cannot set up the Java parser")]
     Parser(#[source] Box<dyn Error + Send + Sync + 'static>),

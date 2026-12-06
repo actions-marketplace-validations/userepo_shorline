@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.harborline</groupId>
+  <artifactId>tide-keys</artifactId>
+  <version>1.0</version>
+
+  <properties>
+    <first>${second}</first>
+    <second>${first}</second>
+  </properties>
+
+  <dependencies>
+    <!-- No such property: the version is unknown. -->
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+      <version>${bc.version}</version>
+    </dependency>
+    <!-- Properties that refer to each other. -->
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcpkix-jdk18on</artifactId>
+      <version>${first}</version>
+    </dependency>
+    <!-- Set outside the POM, by the environment. -->
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcutil-jdk18on</artifactId>
+      <version>${env.BC_VERSION}</version>
+    </dependency>
+    <!-- A group that does not resolve names no library. -->
+    <dependency>
+      <groupId>${crypto.group}</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+      <version>1.86</version>
+    </dependency>
+  </dependencies>
+</project>

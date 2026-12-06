@@ -1,0 +1,137 @@
+# Libraries that implement cryptography, by their Maven coordinates.
+#
+# A build file that declares one of these is reported at low confidence:
+# the application can do cryptography through it, though the build file
+# names no algorithm.
+#
+# `group` must match exactly. `artifacts` lists the artifacts that count;
+# without it, every artifact of the group does.
+
+# General-purpose providers and toolkits.
+
+[[library]]
+name = "BouncyCastle"
+group = "org.bouncycastle"
+about = "general-purpose provider"
+
+[[library]]
+name = "Google Tink"
+group = "com.google.crypto.tink"
+about = "general-purpose toolkit"
+
+[[library]]
+name = "Conscrypt"
+group = "org.conscrypt"
+about = "TLS and JCA provider"
+
+[[library]]
+name = "Amazon Corretto Crypto Provider"
+group = "software.amazon.cryptools"
+artifacts = ["AmazonCorrettoCryptoProvider"]
+about = "JCA provider"
+
+[[library]]
+name = "AWS Encryption SDK"
+group = "com.amazonaws"
+artifacts = ["aws-encryption-sdk-java"]
+about = "envelope encryption"
+
+[[library]]
+name = "Apache Commons Crypto"
+group = "org.apache.commons"
+artifacts = ["commons-crypto"]
+about = "ciphers and random numbers"
+
+[[library]]
+name = "Spring Security Crypto"
+group = "org.springframework.security"
+artifacts = ["spring-security-crypto"]
+about = "password hashing and encryption"
+
+[[library]]
+name = "Jasypt"
+group = "org.jasypt"
+artifacts = ["jasypt"]
+about = "password-based encryption"
+
+[[library]]
+name = "EdDSA-Java"
+group = "net.i2p.crypto"
+artifacts = ["eddsa"]
+about = "EdDSA signatures"
+
+# JWT and JOSE.
+
+[[library]]
+name = "Nimbus JOSE+JWT"
+group = "com.nimbusds"
+artifacts = ["nimbus-jose-jwt"]
+about = "JWT and JOSE"
+
+[[library]]
+name = "JJWT"
+group = "io.jsonwebtoken"
+artifacts = ["jjwt", "jjwt-api", "jjwt-impl"]
+about = "JWT and JOSE"
+
+[[library]]
+name = "Auth0 java-jwt"
+group = "com.auth0"
+artifacts = ["java-jwt"]
+about = "JWT"
+
+[[library]]
+name = "jose4j"
+group = "org.bitbucket.b_c"
+artifacts = ["jose4j"]
+about = "JWT and JOSE"
+
+# XML and web services.
+
+[[library]]
+name = "Apache Santuario"
+group = "org.apache.santuario"
+artifacts = ["xmlsec"]
+about = "XML signature and encryption"
+
+[[library]]
+name = "Apache WSS4J"
+group = "org.apache.wss4j"
+about = "web services security"
+
+# SSH, OpenPGP and Kerberos.
+
+[[library]]
+name = "JSch"
+group = "com.jcraft"
+artifacts = ["jsch"]
+about = "SSH"
+
+[[library]]
+name = "JSch"
+group = "com.github.mwiede"
+artifacts = ["jsch"]
+about = "SSH"
+
+[[library]]
+name = "Apache MINA SSHD"
+group = "org.apache.sshd"
+about = "SSH"
+
+[[library]]
+name = "sshj"
+group = "com.hierynomus"
+artifacts = ["sshj"]
+about = "SSH"
+
+[[library]]
+name = "PGPainless"
+group = "org.pgpainless"
+artifacts = ["pgpainless-core"]
+about = "OpenPGP"
+
+[[library]]
+name = "Apache Kerby"
+group = "org.apache.kerby"
+artifacts = ["kerb-crypto"]
+about = "Kerberos encryption"

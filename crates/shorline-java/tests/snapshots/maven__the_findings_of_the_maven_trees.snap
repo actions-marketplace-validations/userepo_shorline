@@ -1,0 +1,74 @@
+---
+source: crates/shorline-java/tests/maven.rs
+expression: report
+---
+direct/match
+  pom.xml:9  java/maven/dependency  org.bouncycastle:bcprov-jdk18on:1.86
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86  scope=compile  low
+  pom.xml:14  java/maven/dependency  com.nimbusds:nimbus-jose-jwt:10.6
+       -> pkg:maven/com.nimbusds/nimbus-jose-jwt@10.6  scope=test  low
+  pom.xml:20  java/maven/dependency  org.apache.sshd:sshd-core:2.16.0
+       -> pkg:maven/org.apache.sshd/sshd-core@2.16.0  scope=compile  low
+  pom.xml:25  java/maven/dependency  org.bouncycastle:bcpkix-jdk18on:[1.78,2.0)
+       -> pkg:maven/org.bouncycastle/bcpkix-jdk18on@%5B1.78%2C2.0%29  scope=compile  low
+direct/no-match
+managed/match
+  ledger/pom.xml:13  java/maven/dependency  org.bouncycastle:bcprov-jdk18on
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86  scope=provided  low
+  ledger/pom.xml:18  java/maven/dependency  com.google.crypto.tink:tink
+       -> pkg:maven/com.google.crypto.tink/tink@1.20.0  scope=test  low
+  pom.xml:36  java/maven/dependency  org.bitbucket.b_c:jose4j
+       -> pkg:maven/org.bitbucket.b_c/jose4j@0.9.6  scope=compile  low
+managed/no-match
+  pom.xml:29  java/maven/dependency  org.bouncycastle:bcpkix-jdk18on
+       -> pkg:maven/org.bouncycastle/bcpkix-jdk18on  scope=compile  low
+own-module/match
+  pom.xml:10  java/maven/dependency  io.jsonwebtoken:jjwt-api:0.13.0
+       -> pkg:maven/io.jsonwebtoken/jjwt-api@0.13.0  scope=compile  low
+own-module/no-match
+parent/match
+  services/vault/pom.xml:13  java/maven/dependency  org.bouncycastle:bcprov-jdk18on:${bc.version}
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on@1.85  scope=compile  low
+  services/vault/pom.xml:19  java/maven/dependency  com.google.crypto.tink:tink:${tink.version}
+       -> pkg:maven/com.google.crypto.tink/tink@1.20.0  scope=compile  low
+  tools/keys/pom.xml:14  java/maven/dependency  org.bouncycastle:bcpkix-jdk18on:${bc.version}
+       -> pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.86  scope=compile  low
+parent/no-match
+  app/pom.xml:13  java/maven/dependency  org.bouncycastle:bcprov-jdk18on:${bc.version}
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on  scope=compile  low
+  cli/pom.xml:15  java/maven/dependency  org.bouncycastle:bcutil-jdk18on:${bc.version}
+       -> pkg:maven/org.bouncycastle/bcutil-jdk18on  scope=compile  low
+  lib/pom.xml:14  java/maven/dependency  org.bouncycastle:bcpkix-jdk18on:${bc.version}
+       -> pkg:maven/org.bouncycastle/bcpkix-jdk18on  scope=compile  low
+  old/pom.xml:14  java/maven/dependency  org.bouncycastle:bcpg-jdk18on:${bc.version}
+       -> pkg:maven/org.bouncycastle/bcpg-jdk18on  scope=compile  low
+plugin/match
+  pom.xml:9  java/maven/dependency  org.bouncycastle:bcprov-jdk18on:1.86
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86  scope=compile  low
+plugin/no-match
+profile/match
+  pom.xml:10  java/maven/dependency  org.bitbucket.b_c:jose4j
+       -> pkg:maven/org.bitbucket.b_c/jose4j@0.9.6  scope=compile  low
+  pom.xml:20  java/maven/dependency  org.bouncycastle:bc-fips:2.1.3
+       -> pkg:maven/org.bouncycastle/bc-fips@2.1.3  scope=compile  low
+profile/no-match
+  pom.xml:10  java/maven/dependency  org.bouncycastle:bcprov-jdk18on:${bc.version}
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on  scope=compile  low
+property/match
+  pom.xml:19  java/maven/dependency  org.bouncycastle:bcprov-jdk18on:${bc.version}
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86  scope=compile  low
+  pom.xml:24  java/maven/dependency  org.bouncycastle:bcpkix-jdk18on:${pkix.version}
+       -> pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.86  scope=compile  low
+  pom.xml:29  java/maven/dependency  org.bouncycastle:${bc.artifact}:${project.version}
+       -> pkg:maven/org.bouncycastle/bcutil-jdk18on@1.86  scope=compile  low
+  pom.xml:34  java/maven/dependency  ${tink.group}:tink:${tink.version}
+       -> pkg:maven/com.google.crypto.tink/tink@1.20.0  scope=compile  low
+  pom.xml:39  java/maven/dependency  org.bitbucket.b_c:jose4j:${project.crypto.version}
+       -> pkg:maven/org.bitbucket.b_c/jose4j@0.9.6  scope=compile  low
+property/no-match
+  pom.xml:15  java/maven/dependency  org.bouncycastle:bcprov-jdk18on:${bc.version}
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on  scope=compile  low
+  pom.xml:21  java/maven/dependency  org.bouncycastle:bcpkix-jdk18on:${first}
+       -> pkg:maven/org.bouncycastle/bcpkix-jdk18on  scope=compile  low
+  pom.xml:27  java/maven/dependency  org.bouncycastle:bcutil-jdk18on:${env.BC_VERSION}
+       -> pkg:maven/org.bouncycastle/bcutil-jdk18on  scope=compile  low
