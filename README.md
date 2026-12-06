@@ -54,6 +54,8 @@ files scanned: 42, skipped: 0, findings: 7
 
 `skipped` counts files and directories Shorline could not read. They do not fail the scan.
 
+Files are scanned in parallel, one thread per logical CPU. To use fewer, set `RAYON_NUM_THREADS`, such as `RAYON_NUM_THREADS=4`. The output is the same on any number of threads.
+
 ## Reading the CBOM
 
 Each algorithm is a component of type `cryptographic-asset`. Its `evidence` lists the file, line, symbol and source text of every place it was seen. The symbol is the API a call went through, or the constant's name. Its `properties` carry what Shorline concluded:

@@ -5,7 +5,7 @@
 //! [`Verdict`]. Writers (the CBOM and SARIF crates) take findings and
 //! never look at source files themselves.
 //!
-//! [`walk`] lists the files of a tree, honoring `.gitignore`.
+//! [`walk()`] lists the files of a tree, honoring `.gitignore`.
 
 mod algorithm;
 mod finding;

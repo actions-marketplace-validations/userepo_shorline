@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 /// A fresh directory under the target directory, named for the test, holding one Java file.
 fn fresh_tree(name: &str) -> PathBuf {
@@ -120,6 +120,119 @@ fn a_java_file_that_does_not_parse_is_scanned_with_a_warning() {
         stderr.contains("files scanned: 2, skipped: 0, findings: 1"),
         "{stderr}"
     );
+}
+
+/// Scans `root` on `threads` threads: its CBOM, without what changes on
+/// every run, and its standard error.
+fn scan_on(root: &Path, threads: usize) -> (serde_json::Value, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
+        .arg("scan")
+        .arg(root)
+        .env("RAYON_NUM_THREADS", threads.to_string())
+        .output()
+        .unwrap();
+    comparable(&output)
+}
+
+/// What a scan that passed wrote: its CBOM, without what changes on every
+/// run, and its standard error.
+fn comparable(output: &Output) -> (serde_json::Value, String) {
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "{stderr}");
+    let mut bom: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let serial = bom.as_object_mut().unwrap().remove("serialNumber");
+    assert!(serial.is_some());
+    let timestamp = bom
+        .pointer_mut("/metadata")
+        .and_then(serde_json::Value::as_object_mut)
+        .unwrap()
+        .remove("timestamp");
+    assert!(timestamp.is_some());
+    (bom, stderr)
+}
+
+#[test]
+fn one_thread_and_many_give_the_same_output() {
+    let root = fresh_tree("cli-threads");
+    let algorithms = ["AES/GCM/NoPadding", "DES", "RC4", "AES/CBC/PKCS5Padding"];
+    for index in 0..240_usize {
+        let algorithm = algorithms.get(index % algorithms.len()).unwrap();
+        // Every seventh file does not parse, so warnings come from all over the tree.
+        let tail = if index % 7 == 0 { "void b( { }" } else { "" };
+        let directory = root.join(format!("module{}", index % 5));
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join(format!("Crypto{index}.java")),
+            format!(
+                "import javax.crypto.Cipher;\n\
+                 class Crypto{index} {{\n\
+                 \x20   void a() throws Exception {{ Cipher.getInstance(\"{algorithm}\"); }}\n\
+                 \x20   {tail}\n\
+                 }}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    let (one_bom, one_stderr) = scan_on(&root, 1);
+    assert!(
+        one_stderr.contains("files scanned: 241, skipped: 0, findings: 240"),
+        "{one_stderr}"
+    );
+    // The warnings come in path order.
+    let warned: Vec<&str> = one_stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("warning: "))
+        .filter_map(|line| line.split_once(" has syntax errors").map(|(path, _)| path))
+        .collect();
+    assert_eq!(warned.len(), 35);
+    let mut sorted = warned.clone();
+    sorted.sort_unstable();
+    assert_eq!(warned, sorted);
+
+    for _ in 0..3 {
+        let (many_bom, many_stderr) = scan_on(&root, 8);
+        assert_eq!(many_stderr, one_stderr);
+        assert_eq!(many_bom, one_bom);
+    }
+}
+
+/// A stack size no system can map, 2^60 bytes, leaves the scan no thread
+/// to start, as a limit on processes would. It applies only to threads
+/// started without a stack size of their own: give the pool one, and this
+/// test passes without its fallback ever running.
+#[test]
+fn a_scan_that_can_start_no_thread_gives_the_same_output() {
+    let root = fresh_tree("cli-no-threads");
+    for (name, tail) in [("Plain", ""), ("Broken", "void b( { }")] {
+        fs::write(
+            root.join(format!("{name}.java")),
+            format!(
+                "import javax.crypto.Cipher;\n\
+                 class {name} {{\n\
+                 \x20   void a() throws Exception {{ Cipher.getInstance(\"DES\"); }}\n\
+                 \x20   {tail}\n\
+                 }}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    let starved = Command::new(env!("CARGO_BIN_EXE_shorline"))
+        .arg("scan")
+        .arg(&root)
+        .env("RUST_MIN_STACK", (1_u64 << 60).to_string())
+        .output()
+        .unwrap();
+
+    let (bom, stderr) = comparable(&starved);
+    assert!(
+        stderr.contains("files scanned: 3, skipped: 0, findings: 2"),
+        "{stderr}"
+    );
+    let (free_bom, free_stderr) = scan_on(&root, 8);
+    assert_eq!(stderr, free_stderr);
+    assert_eq!(bom, free_bom);
 }
 
 #[test]

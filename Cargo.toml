@@ -38,9 +38,10 @@ serde = { version = "1.0.229", features = ["derive"] }
 cyclonedx-bom = "0.9.0"
 time = { version = "0.3.55", features = ["formatting"] }
 
-# shorline: the CLI.
+# shorline: the CLI, and the thread pool that scans files in parallel.
 clap = { version = "4.6.10", features = ["derive"] }
 anyhow = "1.0.105"
+rayon = "1.12.0"
 
 # Tests: snapshots of the written documents, and reading them back.
 insta = "1.49.0"
