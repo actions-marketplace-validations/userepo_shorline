@@ -460,6 +460,20 @@ functions = ["tag"]
 # Digests.
 
 [[new]]
+id = "java/bc/md2-digest"
+classes = ["org.bouncycastle.crypto.digests.MD2Digest"]
+algorithm = "MD2"
+primitive = "hash"
+functions = ["digest"]
+
+[[new]]
+id = "java/bc/md4-digest"
+classes = ["org.bouncycastle.crypto.digests.MD4Digest"]
+algorithm = "MD4"
+primitive = "hash"
+functions = ["digest"]
+
+[[new]]
 id = "java/bc/md5-digest"
 classes = ["org.bouncycastle.crypto.digests.MD5Digest"]
 algorithm = "MD5"

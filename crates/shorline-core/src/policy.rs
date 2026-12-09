@@ -67,28 +67,31 @@ impl Default for Policy {
 impl Policy {
     /// Classifies a use of `algorithm` configured with `parameters`.
     ///
-    /// A scheme built on MD5 or SHA-1, such as an RSA signature over a
-    /// SHA-1 digest or a key derived from a password with PBKDF1, is
-    /// [`Verdict::WeakNow`] whatever the algorithm. A scheme that uses the
-    /// hash through HMAC, an HMAC itself or PBKDF2, is not: HMAC stays
-    /// sound over a hash that has collisions.
+    /// A scheme built on MD2, MD4, MD5 or SHA-1, such as an RSA signature
+    /// over a SHA-1 digest or a key derived from a password with PBKDF1, is
+    /// [`Verdict::WeakNow`] whatever the algorithm. A scheme that uses MD5
+    /// or SHA-1 through HMAC, an HMAC itself or PBKDF2, is not: HMAC stays
+    /// sound over a hash that has collisions. Over MD2 or MD4 it is: both
+    /// have preimage attacks, and HMAC-MD4 itself has been attacked.
     #[must_use]
     pub fn verdict(&self, algorithm: Option<&Algorithm>, parameters: &Parameters) -> Verdict {
         let Some(algorithm) = algorithm else {
             return Verdict::Unknown;
         };
-        // MD5 and SHA-1 are weak now, and so is anything that hashes with them directly.
-        let on_broken_hash = parameters
-            .digest
-            .as_ref()
-            .is_some_and(|digest| matches!(digest.algorithm, Algorithm::Md5 | Algorithm::Sha1));
         let through_hmac =
             *algorithm == Algorithm::Hmac || parameters.derivation == Some(KeyDerivation::Pbkdf2);
-        if on_broken_hash && !through_hmac {
+        let on_broken_hash = match parameters.digest.as_ref().map(|digest| &digest.algorithm) {
+            Some(Algorithm::Md2 | Algorithm::Md4) => true,
+            Some(Algorithm::Md5 | Algorithm::Sha1) => !through_hmac,
+            _ => false,
+        };
+        if on_broken_hash {
             return Verdict::WeakNow;
         }
         match algorithm {
-            Algorithm::Md5
+            Algorithm::Md2
+            | Algorithm::Md4
+            | Algorithm::Md5
             | Algorithm::Sha1
             | Algorithm::Des
             | Algorithm::TripleDes
@@ -204,10 +207,39 @@ mod tests {
     }
 
     #[test]
+    fn a_signature_over_an_unknown_hash_is_quantum_vulnerable() {
+        let hash = Digest::new(Algorithm::Other("RIPEMD160".to_owned()));
+        let parameters = Parameters::default().with_digest(hash);
+        assert_eq!(
+            Policy::default().verdict(Some(&Algorithm::Ecdsa), &parameters),
+            Verdict::QuantumVulnerable
+        );
+    }
+
+    #[test]
     fn an_hmac_over_sha1_is_not_weak() {
         let policy = Policy::default();
         let sha1 = Parameters::default().with_digest(Digest::new(Algorithm::Sha1));
         assert_eq!(policy.verdict(Some(&Algorithm::Hmac), &sha1), Verdict::Fine);
+    }
+
+    #[test]
+    fn md2_and_md4_are_weak_now_in_every_use() {
+        let policy = Policy::default();
+        for hash in [Algorithm::Md2, Algorithm::Md4] {
+            let digest = Parameters::default().with_digest(Digest::new(hash.clone()));
+            for (algorithm, parameters) in [
+                (&hash, &Parameters::default()),
+                (&Algorithm::Rsa, &digest),
+                (&Algorithm::Hmac, &digest),
+            ] {
+                assert_eq!(
+                    policy.verdict(Some(algorithm), parameters),
+                    Verdict::WeakNow,
+                    "{algorithm} {hash}"
+                );
+            }
+        }
     }
 
     #[test]

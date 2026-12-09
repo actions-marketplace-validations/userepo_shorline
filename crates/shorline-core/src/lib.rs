@@ -6,9 +6,11 @@
 //! [`Verdict`]. Writers (the CBOM and SARIF crates) take findings and
 //! never look at source files themselves.
 //!
-//! [`walk()`] lists the files of a tree, honoring `.gitignore`.
+//! [`walk()`] lists the files of a tree, honoring `.gitignore`. [`Exclude`]
+//! tells which of them a user wants left out of the results.
 
 mod algorithm;
+mod exclude;
 mod finding;
 mod library;
 mod policy;
@@ -19,10 +21,12 @@ pub use algorithm::{
     Algorithm, Digest, Function, KeyDerivation, Mode, Padding, Parameters, Primitive, UnknownName,
 };
 #[doc(inline)]
+pub use exclude::{Exclude, PatternError};
+#[doc(inline)]
 pub use finding::{Confidence, Finding, FindingKind, LineNumber, Location, RuleId};
 #[doc(inline)]
 pub use library::{Ecosystem, Library};
 #[doc(inline)]
 pub use policy::{Policy, Verdict};
 #[doc(inline)]
-pub use walk::{Listing, WalkError, walk};
+pub use walk::{Listing, Skipped, WalkError, walk};

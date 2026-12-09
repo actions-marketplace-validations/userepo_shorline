@@ -33,8 +33,19 @@ pub enum WalkError {
 pub struct Listing {
     /// The files, relative to the root and sorted.
     pub files: Vec<PathBuf>,
-    /// One message for each entry that could not be read, naming its path.
-    pub skipped: Vec<String>,
+    /// The entries that could not be read.
+    pub skipped: Vec<Skipped>,
+}
+
+/// An entry of a tree that could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Skipped {
+    /// The entry, relative to the root; `None` where the system does not
+    /// say which one it is.
+    pub path: Option<PathBuf>,
+    /// Why it could not be read, with its path where that is known.
+    pub reason: String,
 }
 
 /// Lists the files under the directory `root`, skipping what `.gitignore` excludes.
@@ -55,15 +66,17 @@ pub struct Listing {
 ///
 /// Returns [`WalkError`] when `root` cannot be read or is not a directory.
 pub fn walk(root: &Path) -> Result<Listing, WalkError> {
-    let metadata = fs::metadata(root).map_err(|source| WalkError::Root {
+    let unreadable = |source| WalkError::Root {
         root: root.to_path_buf(),
         source,
-    })?;
-    if !metadata.is_dir() {
+    };
+    if !fs::metadata(root).map_err(unreadable)?.is_dir() {
         return Err(WalkError::NotADirectory {
             root: root.to_path_buf(),
         });
     }
+    // The walker would report a root it cannot list as one more skipped entry.
+    fs::read_dir(root).map_err(unreadable)?;
 
     // The walker stops at a repository's root only when it is told to look
     // for one; told not to, it reads every ignore file up to the drive's root.
@@ -82,16 +95,25 @@ pub fn walk(root: &Path) -> Result<Listing, WalkError> {
         match entry {
             Ok(entry) => {
                 if entry.file_type().is_some_and(|kind| kind.is_file()) {
-                    let path = entry.into_path();
-                    let relative = path.strip_prefix(root).map(Path::to_path_buf);
-                    listing.files.push(relative.unwrap_or(path));
+                    listing.files.push(relative_to(root, entry.path()));
                 }
             }
-            Err(error) => listing.skipped.push(error.to_string()),
+            Err(error) => listing.skipped.push(Skipped {
+                path: match &error {
+                    ignore::Error::WithPath { path, .. } => Some(relative_to(root, path)),
+                    _ => None,
+                },
+                reason: error.to_string(),
+            }),
         }
     }
     listing.files.sort();
     Ok(listing)
+}
+
+/// `path`, which the walk found under `root`, relative to `root`.
+fn relative_to(root: &Path, path: &Path) -> PathBuf {
+    path.strip_prefix(root).unwrap_or(path).to_path_buf()
 }
 
 /// Whether `root` or a directory above it holds a git repository.

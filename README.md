@@ -6,7 +6,7 @@ Status: early development
 
 ## What works today
 
-- `shorline scan` walks a directory, skipping hidden files and what `.gitignore` excludes, and writes a CycloneDX 1.6 CBOM in JSON.
+- `shorline scan` walks a directory, skipping hidden files and what `.gitignore` excludes. It prints a table, writes a CycloneDX 1.6 CBOM in JSON, and can fail a build.
 - In Java source, it finds the calls that pick an algorithm by name: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`, `KeyFactory`, `MessageDigest`, `Mac` and `KeyGenerator`, and curves chosen with `new ECGenParameterSpec(...)`.
 - It finds BouncyCastle's own classes: engines, modes, paddings, signers, key agreement, ML-KEM, key pair generators, MACs, digests and named curves. An engine, signer, digest or MAC built inline as an argument of the class that uses it counts as one use: `new GCMBlockCipher(new AESEngine())` is AES in GCM.
 - It reads a name written as a literal, as a constant declared in the same file, or as a local variable set once.
@@ -24,6 +24,7 @@ Not yet:
 - Names held in a constant declared in another file. The call is still reported, with the algorithm as `unknown`.
 - A BouncyCastle mode, padding, `CMac`, `GMac` or `DSADigestSigner` given an engine or signer built elsewhere: the engine is reported where it is built, without the class that uses it.
 - BouncyCastle engines other than RSA, ElGamal, AES, DES, Triple DES, RC4 and ChaCha20. A mode, padding or MAC given one inline is reported with the algorithm as `unknown`. Given one built elsewhere, nothing is reported.
+- Algorithms named by an OID, such as `1.2.840.113549.1.1.11`, and many names that only BouncyCastle gives, such as `ECCDH` for key agreement, `ECIES` for encryption, and the GOST algorithms. The call is reported, with the verdict `unknown`.
 - The curve of a BouncyCastle EC key: the curve lookup is reported on its own, and the key pair generator as EC with no curve.
 - A library version set by an imported BOM, by a parent POM outside the scanned tree, or by a profile's properties. The library is reported without a version.
 - A Gradle version set by a `platform(...)` BOM, by a property path such as `$versions.bc`, or by any other expression. The library is reported without a version. So is one with a rich version: `{ strictly = "1.78" }` in a catalog, or a block such as `{ version { strictly("1.78") } }` in a script. A `version { … }` block on a catalog library, or on a dependency created in another statement, is not read: the version first written is reported.
@@ -59,25 +60,56 @@ The binary is `target/release/shorline` (`shorline.exe` on Windows).
 
 ## Usage
 
-Scan the current directory and print the CBOM:
+Scan the current directory and print what needs attention:
 
 ```sh
 shorline scan
 ```
 
+```text
+VERDICT             ALGORITHM  USES  FIRST SEEN
+weak-now            MD5           1  src/main/java/app/Sums.java:12
+quantum-vulnerable  RSA-2048      3  src/main/java/app/Keys.java:31
+
+Also found: 4 algorithms with no known problem, 2 crypto libraries.
+```
+
 Scan another directory and write the CBOM to a file:
 
 ```sh
-shorline scan path/to/project --output cbom.cdx.json
+shorline scan path/to/project --cbom cbom.cdx.json
 ```
 
-A summary goes to standard error:
+| Option | Effect |
+| --- | --- |
+| `--cbom <file>` | Writes the CBOM. |
+| `--markdown <file>` | Writes the table as Markdown, up to 100 rows. |
+| `--exclude <pattern>` | Leaves out what is found in matching paths. May be repeated. |
+| `--fail-on weak-now` | Fails the scan if a call uses an algorithm that is weak now. |
+| `--fail-on quantum-vulnerable` | Fails the scan if a call uses one that is quantum-vulnerable or weak now. |
+| `--fail-on-skipped` | Fails the scan if a file or directory was skipped, or a Java file has syntax errors. |
+
+Both `--cbom` and `--markdown` replace the file. `--cbom -` and `--markdown -` write to standard output in place of the table. Use that to add the table to a GitHub job summary:
+
+```sh
+shorline scan --markdown - >> "$GITHUB_STEP_SUMMARY"
+```
+
+The exit code is 0 when the scan passes, 1 when one of the `--fail-on` options fails it, and 2 on an error. A scan that fails still writes its outputs. A scan that finds no Java or build file passes, with a warning.
+
+Only calls count for `--fail-on`: a library, or a constant that names an algorithm, fails nothing. Neither does a call whose algorithm Shorline does not know or cannot read. The table lists such calls as `unknown`, so a scan that passes may still have some to check by hand.
+
+The scan trusts the `.gitignore` files in the tree. A file that one of them matches is not scanned, even if git tracks it, and neither are hidden files and symbolic links. So a pull request that changes a `.gitignore` can hide code from `--fail-on`.
+
+Patterns for `--exclude` are written as in a `.gitignore` file at the top of the scanned directory, with forward slashes on every system. `**/src/test/` leaves out the test code of every module; `src/test/` only that at the top. Excluded files are not counted, but they are still read, since a build file may set a version that another one uses.
+
+A count goes to standard error:
 
 ```text
 files scanned: 42, skipped: 0, findings: 7
 ```
 
-`skipped` counts files and directories Shorline could not read, including a build file over 4 MiB, a `pom.xml` that cannot be read as a POM, and a version catalog that is not TOML. They do not fail the scan.
+`skipped` counts files and directories Shorline could not read, including a build file over 4 MiB, a `pom.xml` that cannot be read as a POM, and a version catalog that is not TOML. A Java file with syntax errors is not skipped: what parses is scanned, with a warning that findings may be missing.
 
 Files are scanned in parallel, one thread per logical CPU. To use fewer, set `RAYON_NUM_THREADS`, such as `RAYON_NUM_THREADS=4`. The output is the same on any number of threads.
 
@@ -95,7 +127,14 @@ Each algorithm is a component of type `cryptographic-asset`. Its `evidence` list
 
 Each crypto library a build file declares, at each version, is a component of type `library`. Its `bom-ref` and `purl` are its package URL, such as `pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86`, and its `description` says what the library is for. Its `evidence` lists every declaration, with the coordinates as the file writes them. A library has no verdict: the build file names it, not which of its algorithms the code uses. A library in a version catalog has no scope, since a catalog names no configuration.
 
-`weak-now` means broken or too weak today, quantum computers aside: MD5, SHA-1, DES, 3DES, RC2, RC4, and signatures or password-based keys built on MD5 or SHA-1. HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBKDF2, which uses HMAC.
+`weak-now` means broken or too weak today, quantum computers aside:
+
+- The hashes MD2, MD4, MD5 and SHA-1.
+- The ciphers DES, 3DES, RC2 and RC4.
+- RSA, DSA, DH and ElGamal keys under 2048 bits, where Shorline can read the size. Longer keys, and those of unknown size, are `quantum-vulnerable`.
+- Signatures and password-based keys built on one of those hashes, and HMAC over MD2 or MD4.
+
+HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBKDF2 over either, since it uses HMAC.
 
 ## License
 

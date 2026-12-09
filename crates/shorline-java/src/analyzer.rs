@@ -2106,7 +2106,7 @@ mod tests {
             ids.get(ids.len().saturating_sub(2)..),
             Some(&["java/bc/sha3-digest", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 72);
+        assert_eq!(ids.len(), 74);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.
@@ -2798,6 +2798,26 @@ class Crypto {
     }
 
     #[test]
+    fn a_signature_call_over_a_hash_the_table_lacks_keeps_its_algorithm() {
+        let source = r#"import java.security.Signature;
+class A {
+    static final String OLD = "RIPEMD160withRSA";
+    void a() throws Exception {
+        Signature.getInstance("RIPEMD160withRSA");
+        Signature.getInstance("SM3withSM2");
+        Signature.getInstance("DSA");
+        java.security.KeyPairGenerator.getInstance("DSA");
+    }
+}
+"#;
+        // Signing under the bare name `DSA` hashes with SHA-1; a DSA key has no hash.
+        assert_eq!(
+            names_seen(source),
+            ["RIPEMD160withRSA", "SM3withSM2", "SHA1withDSA", "DSA"]
+        );
+    }
+
+    #[test]
     fn a_constant_whose_name_has_other_meanings_is_not_reported() {
         for value in [
             "EC",
@@ -2807,6 +2827,10 @@ class Crypto {
             "hello",
             "Blowfish",
             "SHA256withNOTHING",
+            "PSS",
+            "DSS",
+            "signWithRSA",
+            "RIPEMD160withRSA",
         ] {
             let source = format!("class A {{ static final String NAME = \"{value}\"; }}\n");
             assert_eq!(names_seen(&source), Vec::<String>::new(), "{value}");

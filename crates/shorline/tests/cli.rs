@@ -20,7 +20,7 @@ fn scan_writes_a_cbom_to_standard_output() {
     let root = fresh_tree("cli-stdout");
 
     let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
-        .arg("scan")
+        .args(["scan", "--cbom", "-"])
         .arg(&root)
         .output()
         .unwrap();
@@ -62,7 +62,7 @@ fn scan_reports_the_cryptography_in_java_files_and_reads_no_others() {
     fs::write(root.join("src/app/Signer.java.txt"), source).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
-        .arg("scan")
+        .args(["scan", "--cbom", "-"])
         .arg(&root)
         .output()
         .unwrap();
@@ -105,7 +105,7 @@ fn a_java_file_that_does_not_parse_is_scanned_with_a_warning() {
     fs::write(root.join("Broken.java"), source).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
-        .arg("scan")
+        .args(["scan", "--cbom", "-"])
         .arg(&root)
         .output()
         .unwrap();
@@ -178,7 +178,7 @@ fn scan_reports_the_crypto_libraries_poms_declare() {
     fs::write(root.join("settings.xml"), "<settings/>").unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
-        .arg("scan")
+        .args(["scan", "--cbom", "-"])
         .arg(&root)
         .output()
         .unwrap();
@@ -261,7 +261,7 @@ fn scan_reports_the_crypto_libraries_gradle_files_name() {
     .unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
-        .arg("scan")
+        .args(["scan", "--cbom", "-"])
         .arg(&root)
         .output()
         .unwrap();
@@ -349,7 +349,7 @@ fn a_gradle_file_that_is_skipped_still_ends_its_build() {
     .unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
-        .arg("scan")
+        .args(["scan", "--cbom", "-"])
         .arg(&root)
         .output()
         .unwrap();
@@ -379,7 +379,7 @@ fn a_gradle_file_that_is_skipped_still_ends_its_build() {
 /// every run, and its standard error.
 fn scan_on(root: &Path, threads: usize) -> (serde_json::Value, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
-        .arg("scan")
+        .args(["scan", "--cbom", "-"])
         .arg(root)
         .env("RAYON_NUM_THREADS", threads.to_string())
         .output()
@@ -472,7 +472,7 @@ fn a_scan_that_can_start_no_thread_gives_the_same_output() {
     }
 
     let starved = Command::new(env!("CARGO_BIN_EXE_shorline"))
-        .arg("scan")
+        .args(["scan", "--cbom", "-"])
         .arg(&root)
         .env("RUST_MIN_STACK", (1_u64 << 60).to_string())
         .output()
@@ -497,7 +497,7 @@ fn scan_writes_a_cbom_to_the_file_given() {
     let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
         .arg("scan")
         .arg(&root)
-        .arg("--output")
+        .arg("--cbom")
         .arg(&file)
         .output()
         .unwrap();
@@ -507,7 +507,11 @@ fn scan_writes_a_cbom_to_the_file_given() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    // The table still goes to standard output.
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "Found no call to a quantum-vulnerable, weak or unknown algorithm.\n"
+    );
     let bom: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(bom["metadata"]["component"]["name"], "cli-file");
 }
@@ -521,7 +525,7 @@ fn a_cbom_written_into_the_tree_is_not_scanned_by_the_next_run() {
         let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
             .arg("scan")
             .arg(&root)
-            .arg("--output")
+            .arg("--cbom")
             .arg(&file)
             .output()
             .unwrap();
@@ -540,7 +544,7 @@ fn the_timestamp_is_in_whole_seconds() {
     let root = fresh_tree("cli-timestamp");
 
     let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
-        .arg("scan")
+        .args(["scan", "--cbom", "-"])
         .arg(&root)
         .output()
         .unwrap();
@@ -563,7 +567,7 @@ fn scan_of_a_file_fails_and_says_it_is_not_a_directory() {
         .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     assert!(stderr.contains("is not a directory"), "{stderr}");
 }
@@ -579,7 +583,7 @@ fn scan_of_a_missing_directory_fails_and_names_it() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("cli-missing"),
         "{}",
@@ -603,10 +607,20 @@ fn skipped_entries_are_counted_and_the_scan_still_succeeds() {
     let enforced = fs::read(root.join("Sealed.java")).is_err();
 
     let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
-        .arg("scan")
+        .args(["scan", "--cbom", "-"])
         .arg(&root)
         .output()
         .unwrap();
+    let excluded = run(
+        &root,
+        &[
+            "--fail-on-skipped",
+            "--exclude",
+            "locked/",
+            "--exclude",
+            "Sealed.java",
+        ],
+    );
     lock(&root.join("locked"), 0o755).unwrap();
     lock(&root.join("Sealed.java"), 0o644).unwrap();
 
@@ -617,6 +631,358 @@ fn skipped_entries_are_counted_and_the_scan_still_succeeds() {
         assert!(
             stderr.contains("files scanned: 1, skipped: 2, findings: 0"),
             "{stderr}"
+        );
+        let (code, _, stderr) = excluded;
+        assert_eq!(code, Some(0), "{stderr}");
+        assert_eq!(stderr, "files scanned: 1, skipped: 0, findings: 0\n");
+    }
+}
+
+/// Runs `shorline scan` on `root` with `options`: the exit code, standard
+/// output and standard error.
+fn run(root: &Path, options: &[&str]) -> (Option<i32>, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
+        .arg("scan")
+        .arg(root)
+        .args(options)
+        .output()
+        .unwrap();
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+/// A tree with an RSA call in its main code, an MD5 call in its test code,
+/// and a POM that does not parse in its test data.
+fn gated_tree(name: &str) -> PathBuf {
+    let root = fresh_tree(name);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "app/src/main/java/Keys.java",
+        "class Keys { Object a() throws Exception { return java.security.KeyFactory.getInstance(\"RSA\"); } }\n",
+    );
+    write(
+        "app/src/test/java/SumTest.java",
+        "class SumTest { Object a() throws Exception { return java.security.MessageDigest.getInstance(\"MD5\"); } }\n",
+    );
+    write("app/src/test/resources/pom.xml", "<project>");
+    root
+}
+
+#[test]
+fn scan_prints_a_table_and_passes_with_no_gate() {
+    let root = gated_tree("cli-table");
+    let (code, stdout, stderr) = run(&root, &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+VERDICT             ALGORITHM  USES  FIRST SEEN
+weak-now            MD5           1  app/src/test/java/SumTest.java:1
+quantum-vulnerable  RSA           1  app/src/main/java/Keys.java:1
+"
+    );
+    assert!(
+        stderr.ends_with("files scanned: 3, skipped: 1, findings: 2\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn the_gate_fails_on_its_verdict_or_a_worse_one() {
+    let root = gated_tree("cli-gate");
+    for (options, code, failure) in [
+        (
+            &["--fail-on", "weak-now"][..],
+            1,
+            "failed: 1 weak-now use (--fail-on weak-now)\n",
+        ),
+        (
+            &["--fail-on", "quantum-vulnerable"],
+            1,
+            "failed: 2 quantum-vulnerable or weak-now uses (--fail-on quantum-vulnerable)\n",
+        ),
+        (
+            &["--fail-on-skipped"],
+            1,
+            "failed: 1 file or directory skipped (--fail-on-skipped)\n",
+        ),
+        (
+            &["--fail-on", "weak-now", "--exclude", "**/src/test/"],
+            0,
+            "files scanned: 2, skipped: 0, findings: 1\n",
+        ),
+        (
+            &["--fail-on-skipped", "--exclude", "**/src/test/"],
+            0,
+            "files scanned: 2, skipped: 0, findings: 1\n",
+        ),
+        (
+            &["--fail-on", "quantum-vulnerable", "--exclude", "test/"],
+            1,
+            "failed: 1 quantum-vulnerable or weak-now use (--fail-on quantum-vulnerable)\n",
+        ),
+    ] {
+        let (found, _, stderr) = run(&root, options);
+        assert_eq!(found, Some(code), "{options:?}: {stderr}");
+        assert!(stderr.ends_with(failure), "{options:?}: {stderr}");
+    }
+}
+
+#[test]
+fn a_scan_the_gate_fails_still_writes_every_output() {
+    let root = gated_tree("cli-gate-outputs");
+    let cbom = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-gate-outputs.cdx.json");
+    let _ = fs::remove_file(&cbom);
+    let options = [
+        "--fail-on",
+        "weak-now",
+        "--cbom",
+        cbom.to_str().unwrap(),
+        "--markdown",
+        "-",
+    ];
+    let (code, stdout, stderr) = run(&root, &options);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stdout.starts_with("## Shorline\n\n**Failed:** 1 weak-now use (--fail-on weak-now).\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("\nFiles scanned: 3, skipped: 1.\n"),
+        "{stdout}"
+    );
+    // The table gives way to the output that takes its place.
+    assert!(!stdout.contains("FIRST SEEN"), "{stdout}");
+    let bom: serde_json::Value = serde_json::from_slice(&fs::read(&cbom).unwrap()).unwrap();
+    assert_eq!(bom["components"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn an_excluded_file_still_sets_the_versions_of_others() {
+    let root = fresh_tree("cli-exclude-version");
+    fs::write(
+        root.join("build.gradle"),
+        "ext.bcVersion = '1.86'\napi \"org.bouncycastle:bcutil-jdk18on:$bcVersion\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("app")).unwrap();
+    fs::write(
+        root.join("app/build.gradle"),
+        "api \"org.bouncycastle:bcprov-jdk18on:$bcVersion\"\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run(&root, &["--exclude", "/build.gradle", "--cbom", "-"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let bom: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let components = bom["components"].as_array().unwrap();
+    assert_eq!(components.len(), 1, "{components:?}");
+    assert_eq!(
+        components[0]["bom-ref"],
+        "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86"
+    );
+}
+
+#[test]
+fn options_that_cannot_work_are_errors_and_write_nothing() {
+    let root = gated_tree("cli-bad-options");
+    let file = root.join("out.txt");
+    let file = file.to_str().unwrap();
+    for (options, message) in [
+        (
+            &["--cbom", "-", "--markdown", "-"][..],
+            "--cbom and --markdown would both write to standard output",
+        ),
+        (
+            &["--cbom", file, "--markdown", file],
+            "--cbom and --markdown would both write to ",
+        ),
+        (&["--cbom", file, "--exclude", "[z-a]"], "`[z-a]`"),
+        (&["--cbom", file, "--exclude", "./app/"], "`./app/`"),
+        (&["--cbom", file, "--fail-on", "unknown"], "invalid value"),
+        (&["--output", file], "unexpected argument"),
+    ] {
+        let (code, stdout, stderr) = run(&root, options);
+        assert_eq!(code, Some(2), "{options:?}: {stderr}");
+        assert_eq!(stdout, "", "{options:?}");
+        assert!(stderr.contains(message), "{options:?}: {stderr}");
+        assert!(!Path::new(file).exists(), "{options:?}");
+    }
+}
+
+#[test]
+fn the_strict_gate_fails_on_java_that_does_not_parse() {
+    let root = fresh_tree("cli-malformed");
+    fs::write(root.join("Broken.java"), "class Broken { void a( { }\n").unwrap();
+    for (options, code, last_line) in [
+        (&[][..], 0, "files scanned: 2, skipped: 0, findings: 0"),
+        (
+            &["--fail-on-skipped"],
+            1,
+            "failed: 1 Java file with syntax errors (--fail-on-skipped)",
+        ),
+        (
+            &["--fail-on-skipped", "--exclude", "Broken.java"],
+            0,
+            "files scanned: 1, skipped: 0, findings: 0",
+        ),
+    ] {
+        let (found, _, stderr) = run(&root, options);
+        assert_eq!(found, Some(code), "{options:?}: {stderr}");
+        assert_eq!(stderr.lines().last(), Some(last_line), "{options:?}");
+    }
+}
+
+#[test]
+fn a_reader_that_stops_changes_neither_the_outputs_nor_the_exit_code() {
+    let root = gated_tree("cli-closed-pipe");
+    let cbom = root.join("out.json");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = Command::new(env!("CARGO_BIN_EXE_shorline"))
+        .arg("scan")
+        .arg(&root)
+        .args(["--fail-on", "weak-now", "--cbom"])
+        .arg(&cbom)
+        .stdout(writer.try_clone().unwrap())
+        .stderr(writer)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+    let _: serde_json::Value = serde_json::from_slice(&fs::read(&cbom).unwrap()).unwrap();
+}
+
+#[test]
+fn two_names_for_one_file_lose_no_output() {
+    let root = gated_tree("cli-two-names");
+    let file = root.join("out.json");
+    let mut names = vec![root.join("app").join("..").join("out.json")];
+    if cfg!(windows) {
+        names.push(root.join("OUT.json"));
+    }
+    for name in &names {
+        let _ = fs::remove_file(&file);
+        let options = [
+            "--cbom",
+            file.to_str().unwrap(),
+            "--markdown",
+            name.to_str().unwrap(),
+        ];
+        // The names can be told to be one once the CBOM is there.
+        let (code, stdout, stderr) = run(&root, &options);
+        assert_eq!(code, Some(2), "{stderr}");
+        assert_eq!(stdout, "");
+        assert!(
+            stderr.contains("--cbom and --markdown would both write to "),
+            "{stderr}"
+        );
+        let bom: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(bom["bomFormat"], "CycloneDX");
+        // From then on, before the scan.
+        fs::write(&file, "from an earlier run").unwrap();
+        let (code, _, stderr) = run(&root, &options);
+        assert_eq!(code, Some(2), "{stderr}");
+        // The scan itself would warn about the POM first.
+        assert!(stderr.starts_with("error: "), "{stderr}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "from an earlier run");
+    }
+}
+
+#[test]
+fn a_dash_is_standard_output_even_next_to_a_file_of_that_name() {
+    let root = gated_tree("cli-dash");
+    fs::write(root.join("-"), "").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
+        .args(["scan", "--cbom", "-", "--markdown", "./-"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let _: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let page = fs::read_to_string(root.join("-")).unwrap();
+    assert!(page.starts_with("## Shorline\n"), "{page}");
+}
+
+#[test]
+fn a_scan_of_no_file_passes_and_says_so() {
+    let root = gated_tree("cli-nothing");
+    let empty = root.join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    let gate = ["--fail-on", "quantum-vulnerable", "--fail-on-skipped"];
+    for (path, options) in [
+        (&empty, gate.to_vec()),
+        (&root, [&gate[..], &["--exclude", "*"]].concat()),
+    ] {
+        let (code, stdout, stderr) = run(path, &options);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert_eq!(stdout, "No Java or build file was scanned.\n");
+        assert!(
+            stderr.starts_with("warning: no Java or build file was scanned in "),
+            "{stderr}"
+        );
+        assert!(
+            stderr.ends_with("\nfiles scanned: 0, skipped: 0, findings: 0\n"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_name_from_the_tree_is_no_command_to_a_ci_runner() {
+    let root = fresh_tree("cli-runner-command");
+    let directory = root.join("##[set-output name=version;]x");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("pom.xml"), "<project>").unwrap();
+    fs::write(
+        directory.join("Keys.java"),
+        "class Keys { Object a() throws Exception { return java.security.KeyFactory.getInstance(\"##vso[task.complete]x\"); } }\n",
+    )
+    .unwrap();
+    for options in [&[][..], &["--markdown", "-"], &["--cbom", "-"]] {
+        let (code, stdout, stderr) = run(&root, options);
+        assert_eq!(code, Some(0), "{stderr}");
+        for text in [&stdout, &stderr] {
+            let text = text.replace("## Shorline\n", "");
+            assert!(!text.contains("##"), "{text}");
+        }
+        assert!(stderr.contains("[set-output name=version;]x"), "{stderr}");
+        if options.contains(&"--cbom") {
+            let bom: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+            assert_eq!(
+                bom["components"][0]["evidence"]["occurrences"][0]["location"],
+                "##[set-output name=version;]x/Keys.java"
+            );
+        }
+    }
+}
+
+/// Only Unix lets a file name hold a line break.
+#[cfg(unix)]
+#[test]
+fn a_file_name_starts_no_line_of_the_log() {
+    let root = fresh_tree("cli-hostile-name");
+    let directory = root.join("a\n::error::b\u{1b}[2J");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("pom.xml"), "<project>").unwrap();
+    fs::write(
+        directory.join("Keys.java"),
+        "class Keys { Object a() throws Exception { return java.security.KeyFactory.getInstance(\"RSA\"); } void b( { } }\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run(&root, &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    for text in [&stdout, &stderr] {
+        assert!(text.contains(r"a\n::error::b\u{1b}[2J"), "{text}");
+        assert!(!text.contains('\u{1b}'), "{text}");
+        assert!(
+            !text.lines().any(|line| line.trim_start().starts_with("::")),
+            "{text}"
         );
     }
 }

@@ -43,6 +43,10 @@ pub enum Algorithm {
     /// The Chinese SM2 elliptic-curve scheme, which signs, encrypts and
     /// agrees keys.
     Sm2,
+    /// The MD2 hash.
+    Md2,
+    /// The MD4 hash.
+    Md4,
     /// The MD5 hash.
     Md5,
     /// The SHA-1 hash.
@@ -79,7 +83,7 @@ pub enum Algorithm {
 
 impl Algorithm {
     /// Every family this model knows, which is every variant but [`Algorithm::Other`].
-    fn families() -> [Self; 24] {
+    fn families() -> [Self; 26] {
         [
             Self::Rsa,
             Self::Dsa,
@@ -90,6 +94,8 @@ impl Algorithm {
             Self::Ecdh,
             Self::ElGamal,
             Self::Sm2,
+            Self::Md2,
+            Self::Md4,
             Self::Md5,
             Self::Sha1,
             Self::Sha2,
@@ -123,9 +129,9 @@ impl Algorithm {
     ///
     /// Parameters that differ give names that differ, with two exceptions:
     ///
-    /// - Free-form text, a curve or a mode or padding this model has no
-    ///   value for, is shown as it is spelled, and can spell what another
-    ///   value also shows.
+    /// - Free-form text, a curve or a hash, mode or padding this model has
+    ///   no value for, is shown as it is spelled, and can spell what
+    ///   another value also shows.
     /// - A password-based name leaves the derivation out, as Java's names
     ///   do. Each Java name implies one derivation, so the same digest and
     ///   cipher under another derivation get the same name.
@@ -195,6 +201,7 @@ impl Algorithm {
     /// - RSA encrypts, unless the parameters name a digest or PSS padding,
     ///   which only a signature has. A call that signs with RSA and names
     ///   neither says so through [`Finding::primitive`](crate::Finding::primitive).
+    /// - SM2 with a digest signs.
     /// - A block cipher in an authenticated mode, such as GCM, is
     ///   authenticated encryption. So is ChaCha20 with Poly1305.
     /// - A block cipher in CMAC or GMAC is a MAC.
@@ -207,6 +214,7 @@ impl Algorithm {
             {
                 Some(Primitive::Signature)
             }
+            Self::Sm2 if parameters.digest.is_some() => Some(Primitive::Signature),
             Self::Aes | Self::TripleDes | Self::Des | Self::Rc2
                 if mode.is_some_and(is_authenticated) =>
             {
@@ -223,7 +231,9 @@ impl Algorithm {
                 Some(Primitive::Signature)
             }
             Self::Dh | Self::Ecdh => Some(Primitive::KeyAgree),
-            Self::Md5 | Self::Sha1 | Self::Sha2 | Self::Sha3 => Some(Primitive::Hash),
+            Self::Md2 | Self::Md4 | Self::Md5 | Self::Sha1 | Self::Sha2 | Self::Sha3 => {
+                Some(Primitive::Hash)
+            }
             Self::Aes | Self::TripleDes | Self::Des | Self::Rc2 => Some(Primitive::BlockCipher),
             Self::Rc4 | Self::ChaCha20 => Some(Primitive::StreamCipher),
             Self::Hmac | Self::Poly1305 => Some(Primitive::Mac),
@@ -245,6 +255,8 @@ impl fmt::Display for Algorithm {
             Self::Ecdh => "ECDH",
             Self::ElGamal => "ElGamal",
             Self::Sm2 => "SM2",
+            Self::Md2 => "MD2",
+            Self::Md4 => "MD4",
             Self::Md5 => "MD5",
             Self::Sha1 => "SHA-1",
             Self::Sha2 => "SHA-2",
@@ -827,6 +839,14 @@ mod tests {
             Some(Primitive::Pke)
         );
         assert_eq!(Algorithm::Sm2.default_primitive(&plain), None);
+        let sm3 = plain
+            .clone()
+            .with_digest(Digest::new(Algorithm::Other("SM3".to_owned())));
+        assert_eq!(
+            Algorithm::Sm2.default_primitive(&sm3),
+            Some(Primitive::Signature)
+        );
+        assert_eq!(Algorithm::Sm2.variant_name(&sm3), "SM3withSM2");
         assert_eq!(Algorithm::ElGamal.variant_name(&plain), "ElGamal");
         assert_eq!(Algorithm::Sm2.variant_name(&plain), "SM2");
     }

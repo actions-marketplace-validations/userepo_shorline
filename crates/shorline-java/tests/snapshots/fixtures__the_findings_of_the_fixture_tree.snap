@@ -163,6 +163,14 @@ rules/java/bc/jce-ec-named-curve-table/Match.java
     9  java/bc/jce-ec-named-curve-table  EC-secp521r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        ECNamedCurveTable.getParameterSpec: ECNamedCurveTable.getParameterSpec("secp521r1")
 rules/java/bc/jce-ec-named-curve-table/NoMatch.java
+rules/java/bc/md2-digest/Match.java
+    9  java/bc/md2-digest  MD2  primitive=hash  functions=[digest]  verdict=weak-now  confidence=high
+       new MD2Digest: new MD2Digest()
+rules/java/bc/md2-digest/NoMatch.java
+rules/java/bc/md4-digest/Match.java
+    9  java/bc/md4-digest  MD4  primitive=hash  functions=[digest]  verdict=weak-now  confidence=high
+       new MD4Digest: new MD4Digest()
+rules/java/bc/md4-digest/NoMatch.java
 rules/java/bc/md5-digest/Match.java
     9  java/bc/md5-digest  MD5  primitive=hash  functions=[digest]  verdict=weak-now  confidence=high
        new MD5Digest: new MD5Digest()
@@ -460,7 +468,7 @@ rules/java/jca/signature/Match.java
        Signature.getInstance: Signature.getInstance("SHA1withDSA")
    45  java/jca/signature  ML-DSA-65  primitive=signature  functions=[sign,verify]  verdict=fine  confidence=high
        Signature.getInstance: Signature.getInstance("ML-DSA-65")
-   49  java/jca/signature  SHA256WITHSM2  primitive=signature  functions=[sign,verify]  verdict=unknown  confidence=high
+   49  java/jca/signature  SHA256withSM2  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
        Signature.getInstance: Signature.getInstance("SHA256withSM2")
 rules/java/jca/signature/NoMatch.java
 rules/java/name-constant/Match.java

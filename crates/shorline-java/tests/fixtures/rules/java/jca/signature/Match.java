@@ -45,7 +45,7 @@ final class BundleSigner {
         return Signature.getInstance("ML-DSA-65");
     }
 
-    Signature unfamiliar() throws GeneralSecurityException {
+    Signature sm2() throws GeneralSecurityException {
         return Signature.getInstance("SHA256withSM2");
     }
 }

@@ -2,11 +2,15 @@
 //!
 //! This crate parses the arguments, walks the tree, runs the Java analyzer
 //! over each `.java` file, reads each `pom.xml` and Gradle build file for
-//! the crypto libraries it declares, hands the findings to the writer, and
-//! turns the outcome into the exit code.
+//! the crypto libraries it declares, hands the findings to the writers, and
+//! turns the outcome into the exit code: 0 when the scan passes, 1 when the
+//! build gate fails it, 2 on an error.
 //!
 //! The scan uses one thread per logical CPU. `RAYON_NUM_THREADS` sets
 //! another number; the output is the same on any number.
+
+mod escape;
+mod report;
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -14,14 +18,17 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use rayon::prelude::*;
 use shorline_cbom::{BomOptions, write_cyclonedx_json};
-use shorline_core::Finding;
+use shorline_core::{Exclude, Finding, Verdict};
 use shorline_java::{
     Analyzer, GradleAnalyzer, GradleError, GradleFile, MAX_BUILD_FILE_BYTES, MavenAnalyzer, Pom,
     PomError, Scan, ScanError, is_gradle_file, is_pom,
 };
+
+use crate::escape::{printable, printable_json};
+use crate::report::{Report, Run, counted};
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
@@ -32,74 +39,256 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Scan a directory and write a CycloneDX 1.6 CBOM.
-    Scan {
-        /// The directory to scan.
-        #[arg(default_value = ".")]
-        path: PathBuf,
-        /// Write the CBOM to this file instead of standard output.
-        #[arg(short, long)]
-        output: Option<PathBuf>,
-    },
+    /// Scan a directory for cryptography and print a table of what needs
+    /// attention.
+    ///
+    /// Exits with 0 when the scan passes, 1 when --fail-on or
+    /// --fail-on-skipped fails it, and 2 on an error.
+    Scan(ScanArgs),
+}
+
+#[derive(Args)]
+struct ScanArgs {
+    /// The directory to scan.
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Write a CycloneDX 1.6 CBOM to this file; `-` writes it to standard
+    /// output in place of the table.
+    #[arg(long, value_name = "FILE")]
+    cbom: Option<PathBuf>,
+    /// Write the table as Markdown to this file; `-` writes it to standard
+    /// output in place of the table.
+    #[arg(long, value_name = "FILE")]
+    markdown: Option<PathBuf>,
+    /// Leave out what is found in paths that match this pattern, written
+    /// as in a .gitignore file, such as `**/src/test/`. May be repeated.
+    #[arg(long, value_name = "PATTERN")]
+    exclude: Vec<String>,
+    /// Exit with 1 when a call has this verdict or a worse one.
+    #[arg(long, value_name = "VERDICT")]
+    fail_on: Option<FailOn>,
+    /// Exit with 1 when a file or directory could not be read, or a Java
+    /// file has syntax errors.
+    #[arg(long)]
+    fail_on_skipped: bool,
+}
+
+/// The least urgent verdict that fails the build, by its name in the CBOM.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum FailOn {
+    /// RSA, elliptic curves, DH and the like, and all that is weak now
+    QuantumVulnerable,
+    /// MD5, SHA-1, DES, short keys and the like
+    WeakNow,
+}
+
+/// How a scan that ran to its end went.
+enum Outcome {
+    Passed,
+    /// The build gate failed it.
+    Failed,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Scan { path, output } => run_scan(&path, output.as_deref()),
+        Command::Scan(args) => run_scan(&args),
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(Outcome::Passed) => ExitCode::SUCCESS,
+        Ok(Outcome::Failed) => ExitCode::from(1),
         Err(e) => {
-            eprintln!("error: {e:#}");
-            ExitCode::from(1)
+            log(&format!("error: {e:#}"));
+            ExitCode::from(2)
         }
     }
 }
 
-fn run_scan(path: &Path, output: Option<&Path>) -> anyhow::Result<()> {
+/// Prints a line to standard error. It may hold names from the scanned tree.
+///
+/// A line that cannot be written is dropped: a reader that stops early, as
+/// in `2>&1 | head`, must not stop the scan or change its exit code.
+fn log(line: &str) {
+    let line = format!("{}\n", printable(line));
+    let _ = io::stderr().write_all(line.as_bytes());
+}
+
+fn warn(message: &str) {
+    log(&format!("warning: {message}"));
+}
+
+fn run_scan(args: &ScanArgs) -> anyhow::Result<Outcome> {
+    let path = args.path.as_path();
+    check_targets(args)?;
+    let exclude = Exclude::new(&args.exclude).context("reading --exclude")?;
     let listing = shorline_core::walk(path)?;
-    for skipped in &listing.skipped {
-        eprintln!("warning: skipped {skipped}");
-    }
-    let TreeScan {
-        scanned,
-        unreadable,
-        findings,
-    } = scan_tree(path, &listing.files)?;
-    let skipped = listing.skipped.len().saturating_add(unreadable);
-
-    // The document is complete before the output is opened, so a scan that
-    // fails leaves the CBOM of an earlier run as it was.
-    let options = BomOptions::stamped(component_name(path))?;
-    let mut document = Vec::new();
-    write_cyclonedx_json(&findings, &options, &mut document)?;
-    match output {
-        Some(file) => {
-            fs::write(file, &document).with_context(|| format!("writing {}", file.display()))?;
+    let mut skipped_entries = 0_usize;
+    for entry in &listing.skipped {
+        // The error does not say what the entry is. Nearly always it is a
+        // directory.
+        let entry_path = entry.path.as_deref();
+        if !entry_path.is_some_and(|path| exclude.matches_dir(path)) {
+            warn(&format!("skipped {}", entry.reason));
+            skipped_entries = skipped_entries.saturating_add(1);
         }
-        None => io::stdout()
-            .lock()
-            .write_all(&document)
-            .context("writing the CBOM")?,
+    }
+    let mut scan = scan_tree(path, &listing.files, &exclude)?;
+    scan.skipped = scan.skipped.saturating_add(skipped_entries);
+    if scan.scanned == 0 {
+        warn(&format!(
+            "no Java or build file was scanned in {}",
+            path.display()
+        ));
     }
 
-    // Skipped entries are counted, not failed on: each already printed a
-    // warning, and the CBOM still covers everything that could be read.
-    eprintln!(
-        "files scanned: {scanned}, skipped: {skipped}, findings: {}",
-        findings.len()
+    let options = BomOptions::stamped(component_name(path))?;
+    let report = Report::new(&scan.findings, &options.policy);
+    let failures = failures(args, &report, &scan);
+    let run = Run {
+        scanned: scan.scanned,
+        skipped: scan.skipped,
+        failures: &failures,
+    };
+
+    // Every document is complete before the first output is opened, so a
+    // scan that cannot finish leaves the files of an earlier run as they
+    // were. One the gate fails still writes them all.
+    let mut outputs = Vec::new();
+    if let Some(target) = &args.cbom {
+        let mut document = Vec::new();
+        write_cyclonedx_json(&scan.findings, &options, &mut document)?;
+        let document = String::from_utf8(document).context("writing the CBOM")?;
+        outputs.push((target, printable_json(&document)));
+    }
+    if let Some(target) = &args.markdown {
+        outputs.push((target, report.markdown(&run)));
+    }
+    for (target, document) in &outputs {
+        // Once the first file exists, any other name for it can be told.
+        check_targets(args)?;
+        if is_stdout(target) {
+            io::stdout()
+                .lock()
+                .write_all(document.as_bytes())
+                .context("writing to standard output")?;
+        } else {
+            fs::write(target, document).with_context(|| format!("writing {}", target.display()))?;
+        }
+    }
+    if !outputs.iter().any(|(target, _)| is_stdout(target)) {
+        print_table(&report.table(&run))?;
+    }
+
+    log(&format!(
+        "files scanned: {}, skipped: {}, findings: {}",
+        scan.scanned,
+        scan.skipped,
+        scan.findings.len()
+    ));
+    for failure in &failures {
+        log(&format!("failed: {failure}"));
+    }
+    Ok(if failures.is_empty() {
+        Outcome::Passed
+    } else {
+        Outcome::Failed
+    })
+}
+
+/// Fails when --cbom and --markdown would write to the same place, by the
+/// same name or, for a file that exists, by two.
+fn check_targets(args: &ScanArgs) -> anyhow::Result<()> {
+    let (Some(cbom), Some(markdown)) = (&args.cbom, &args.markdown) else {
+        return Ok(());
+    };
+    let one_file = || match (cbom.canonicalize(), markdown.canonicalize()) {
+        (Ok(cbom), Ok(markdown)) => cbom == markdown,
+        _ => false,
+    };
+    let to_stdout = is_stdout(cbom) || is_stdout(markdown);
+    anyhow::ensure!(
+        cbom != markdown && (to_stdout || !one_file()),
+        "--cbom and --markdown would both write to {}",
+        if to_stdout {
+            "standard output".to_owned()
+        } else {
+            markdown.display().to_string()
+        }
     );
     Ok(())
 }
 
+/// Why the build gate fails the scan; empty when it passes or is off.
+fn failures(args: &ScanArgs, report: &Report, scan: &TreeScan) -> Vec<String> {
+    let mut failures = Vec::new();
+    if let Some(fail_on) = args.fail_on {
+        let (threshold, name, verdicts) = match fail_on {
+            FailOn::QuantumVulnerable => (
+                Verdict::QuantumVulnerable,
+                "quantum-vulnerable",
+                "quantum-vulnerable or weak-now",
+            ),
+            FailOn::WeakNow => (Verdict::WeakNow, "weak-now", "weak-now"),
+        };
+        let uses = report.uses_at_least(threshold);
+        if uses > 0 {
+            let uses = counted(
+                uses,
+                &format!("{verdicts} use"),
+                &format!("{verdicts} uses"),
+            );
+            failures.push(format!("{uses} (--fail-on {name})"));
+        }
+    }
+    if args.fail_on_skipped {
+        for (count, one, many) in [
+            (
+                scan.skipped,
+                "file or directory skipped",
+                "files or directories skipped",
+            ),
+            (
+                scan.malformed,
+                "Java file with syntax errors",
+                "Java files with syntax errors",
+            ),
+        ] {
+            if count > 0 {
+                let entries = counted(count, one, many);
+                failures.push(format!("{entries} (--fail-on-skipped)"));
+            }
+        }
+    }
+    failures
+}
+
+/// Whether an output option names standard output, as `-`.
+fn is_stdout(target: &Path) -> bool {
+    target == Path::new("-")
+}
+
+/// Prints the table. A reader that stops early, as `head` does, has seen
+/// what it wanted: that is no error.
+fn print_table(table: &str) -> anyhow::Result<()> {
+    match io::stdout().lock().write_all(table.as_bytes()) {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+            Err(error).context("writing the table")
+        }
+        _ => Ok(()),
+    }
+}
+
 /// What the analyzers made of a tree's files.
 struct TreeScan {
-    /// The `.java`, `pom.xml` and Gradle files read and scanned.
+    /// The `.java`, `pom.xml` and Gradle files read and scanned, apart from
+    /// those the user excludes.
     scanned: usize,
     /// The files that could not be read, or are no build file Shorline can
-    /// read.
-    unreadable: usize,
+    /// read, again apart from those.
+    skipped: usize,
+    /// How many of `scanned` are Java files with syntax errors, which may
+    /// hide what is in them.
+    malformed: usize,
     findings: Vec<Finding>,
 }
 
@@ -140,7 +329,11 @@ struct Analyzers {
 /// as one, and the part of a Java file that does not parse: the rest is
 /// still scanned. A Gradle file that is skipped is still known to be
 /// there, so the other Gradle files take no value past it.
-fn scan_tree(root: &Path, files: &[PathBuf]) -> anyhow::Result<TreeScan> {
+///
+/// What `exclude` matches is read all the same, since a build file may
+/// hold a version another one uses. It gives no findings and no warnings,
+/// and it is not counted.
+fn scan_tree(root: &Path, files: &[PathBuf], exclude: &Exclude) -> anyhow::Result<TreeScan> {
     let analyzers = Analyzers {
         java: Analyzer::new().context("loading the Java rules")?,
         maven: MavenAnalyzer::new().context("loading the library table")?,
@@ -153,48 +346,53 @@ fn scan_tree(root: &Path, files: &[PathBuf]) -> anyhow::Result<TreeScan> {
     let outcomes = scan_each(root, &analyzers, &wanted);
 
     let mut scanned = 0_usize;
-    let mut unreadable = 0_usize;
+    let mut skipped = 0_usize;
+    let mut malformed = 0_usize;
     let mut findings = Vec::new();
     let mut poms = Vec::new();
     let mut gradle_files = Vec::new();
     for (file, outcome) in wanted.iter().zip(outcomes) {
         let outcome = outcome.with_context(|| format!("scanning {}", file.display()))?;
+        let excluded = exclude.matches_file(file);
+        let count = usize::from(!excluded);
+        let mut skip = |error: String| {
+            if !excluded {
+                warn(&format!("skipped {}: {error}", file.display()));
+            }
+            skipped = skipped.saturating_add(count);
+            gradle_files.extend(is_gradle_file(file).then(|| GradleFile::unread(file)));
+        };
         match outcome {
-            FileScan::Unreadable(error) => {
-                eprintln!("warning: skipped {}: {error}", file.display());
-                unreadable = unreadable.saturating_add(1);
-                gradle_files.extend(is_gradle_file(file).then(|| GradleFile::unread(file)));
-            }
-            FileScan::BadBuildFile(error) => {
-                eprintln!("warning: skipped {}: {error}", file.display());
-                unreadable = unreadable.saturating_add(1);
-                gradle_files.extend(is_gradle_file(file).then(|| GradleFile::unread(file)));
-            }
+            FileScan::Unreadable(error) => skip(error.to_string()),
+            FileScan::BadBuildFile(error) => skip(error),
             FileScan::Java(scan) => {
-                if scan.syntax_errors {
-                    eprintln!(
-                        "warning: {} has syntax errors; findings in it may be incomplete",
+                if scan.syntax_errors && !excluded {
+                    warn(&format!(
+                        "{} has syntax errors; findings in it may be incomplete",
                         file.display()
-                    );
+                    ));
+                    malformed = malformed.saturating_add(1);
                 }
-                scanned = scanned.saturating_add(1);
+                scanned = scanned.saturating_add(count);
                 findings.extend(scan.findings);
             }
             FileScan::Pom(pom) => {
-                scanned = scanned.saturating_add(1);
+                scanned = scanned.saturating_add(count);
                 poms.push(*pom);
             }
             FileScan::Gradle(gradle) => {
-                scanned = scanned.saturating_add(1);
+                scanned = scanned.saturating_add(count);
                 gradle_files.push(*gradle);
             }
         }
     }
     findings.extend(analyzers.maven.findings(&poms));
     findings.extend(analyzers.gradle.findings(&gradle_files));
+    findings.retain(|finding| !exclude.matches_file(&finding.location.path));
     Ok(TreeScan {
         scanned,
-        unreadable,
+        skipped,
+        malformed,
         findings,
     })
 }

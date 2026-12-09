@@ -62,6 +62,24 @@ struct RawCurve {
     aliases: Vec<String>,
 }
 
+/// Signature names that state no hash but sign a SHA-1 digest: the JDK's
+/// `DSA` and `DSS`, and BouncyCastle's `DSA`, `ECDSA` and their
+/// deterministic forms. In lower case.
+const SHA1_BY_DEFAULT: [&str; 7] = [
+    "dsa", "dss", "ecdsa", "ddsa", "detdsa", "ecddsa", "detecdsa",
+];
+
+/// Which hashes a signature's name may start with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hashes {
+    /// Those in the table.
+    Known,
+    /// Any, for text known to name a signature, such as a call's argument.
+    /// One the table lacks is kept by name, so the signature still gets
+    /// its algorithm's verdict.
+    Any,
+}
+
 /// The names Shorline understands, keyed without regard to case.
 #[derive(Debug, Clone)]
 pub(crate) struct NameTable {
@@ -137,17 +155,15 @@ impl NameTable {
         })
     }
 
-    /// Reads `written` in whichever syntax explains it: a plain name or a
-    /// transformation first, then a signature.
+    /// Reads `written` in whichever syntax explains it: a signature first,
+    /// then a plain name or a transformation.
     ///
-    /// For text whose use is not known, such as a constant's value.
+    /// For text whose use is not known, such as a constant's value. A
+    /// signature must therefore start with a hash the table knows:
+    /// `signWithRSA` is not one over a hash called `sign`.
     pub(crate) fn resolve_any(&self, written: &str) -> Named {
-        let named = self.resolve(NameSyntax::Transformation, written);
-        if matches!(named.algorithm, Algorithm::Other(_)) {
-            self.resolve(NameSyntax::Signature, written)
-        } else {
-            named
-        }
+        self.signature(written.trim(), Hashes::Known)
+            .unwrap_or_else(|| self.resolve(NameSyntax::Transformation, written))
     }
 
     /// Whether `written` is a name that also means something other than
@@ -176,7 +192,9 @@ impl NameTable {
         match syntax {
             NameSyntax::Plain => self.plain(written),
             NameSyntax::Transformation => self.transformation(written),
-            NameSyntax::Signature => self.signature(written),
+            NameSyntax::Signature => self
+                .signature(written, Hashes::Any)
+                .unwrap_or_else(|| Named::other(written)),
         }
     }
 
@@ -275,9 +293,10 @@ impl NameTable {
             }
             _ if through_hmac => return None,
             // PKCS #5 v1.5: `PBEWithMD5AndDES`, `PBEWithSHA1AndRC2`.
-            (Algorithm::Md5 | Algorithm::Sha1, Algorithm::Des | Algorithm::Rc2) if !sized => {
-                KeyDerivation::Pbkdf1
-            }
+            (
+                Algorithm::Md2 | Algorithm::Md5 | Algorithm::Sha1,
+                Algorithm::Des | Algorithm::Rc2,
+            ) if !sized => KeyDerivation::Pbkdf1,
             // PKCS #12: `PBEWithSHA1AndRC2_40`, `PBEWithSHA1AndRC4_128`,
             // `PBEWithSHA1AndDESede`.
             (Algorithm::Sha1, Algorithm::Rc2 | Algorithm::Rc4) if sized => KeyDerivation::Pkcs12,
@@ -372,56 +391,83 @@ impl NameTable {
     }
 
     /// A name of its own, such as `Ed25519`, or `<digest>with<algorithm>`.
-    fn signature(&self, written: &str) -> Named {
+    fn signature(&self, written: &str, hashes: Hashes) -> Option<Named> {
         let lower = written.to_ascii_lowercase();
-        self.by_name
-            .get(&lower)
-            .cloned()
-            .or_else(|| self.digest_with_algorithm(&lower))
-            .unwrap_or_else(|| Named::other(written))
+        let Some(named) = self.by_name.get(&lower) else {
+            return self.digest_with_algorithm(&lower, hashes);
+        };
+        let mut named = named.clone();
+        // A call that signs under one of these names hashes with SHA-1,
+        // though the name does not say so. In a constant, `DSA` may be a
+        // key type, which has no hash.
+        if hashes == Hashes::Any && SHA1_BY_DEFAULT.contains(&lower.as_str()) {
+            named.parameters.digest = self.digest("sha1");
+        }
+        Some(named)
     }
 
     /// `<digest>with<algorithm>`, then an optional `and<mask function>` or
-    /// `/PSS`, then an optional `in<format>`.
-    fn digest_with_algorithm(&self, lower: &str) -> Option<Named> {
-        let (digest, scheme) = lower.split_once("with")?;
+    /// `/<padding>`, then an optional `in<format>`.
+    ///
+    /// Two older forms read the same: `SHA1/DSA` and `DSAwithSHA1`.
+    fn digest_with_algorithm(&self, lower: &str, hashes: Hashes) -> Option<Named> {
+        let (digest, scheme) = lower
+            .split_once("with")
+            .or_else(|| lower.split_once('/'))
+            .map(|(first, second)| match self.digest(second) {
+                Some(_) => (second, first),
+                None => (first, second),
+            })?;
         // `SHA256withECDSAinP1363Format` names how the signature is
         // encoded, which does not change the algorithm.
         let scheme = match scheme.rsplit_once("in") {
             Some((scheme, format)) if format.ends_with("format") => scheme,
             _ => scheme,
         };
-        let (scheme, is_pss) = if let Some((scheme, mask)) = scheme.split_once("and") {
-            // MGF1 is the one mask function PSS is used with.
-            if mask != "mgf1" {
+        let (scheme, padding) = if let Some((scheme, mask)) = scheme.split_once("and") {
+            // The mask functions PSS is used with.
+            if !matches!(mask, "mgf1" | "shake128" | "shake256") {
                 return None;
             }
-            (scheme, true)
-        } else if let Some(scheme) = scheme.strip_suffix("/pss") {
-            (scheme, true)
+            (scheme, Some(Padding::Pss))
+        } else if let Some((scheme, padding)) = scheme.split_once('/') {
+            let padding = match padding {
+                "pss" => Padding::Pss,
+                "iso9796-2" | "x9.31" => Padding::Other(padding.to_ascii_uppercase()),
+                _ => return None,
+            };
+            (scheme, Some(padding))
         } else {
-            (scheme, false)
+            (scheme, None)
         };
 
         let mut named = self.by_name.get(scheme)?.clone();
-        let signs_a_digest = matches!(
-            named.algorithm,
-            Algorithm::Rsa | Algorithm::Dsa | Algorithm::Ecdsa
-        ) && named.parameters == Parameters::default();
-        if !signs_a_digest {
-            return None;
+        // `NONEwithRSA` signs data the caller has already hashed, or, as
+        // `NONEwithEdDSA`, data the algorithm hashes itself.
+        let is_hashed = digest != "none";
+        match named.algorithm {
+            Algorithm::Rsa => {}
+            Algorithm::Dsa | Algorithm::Ecdsa | Algorithm::Sm2 if padding.is_none() => {}
+            Algorithm::EdDsa if padding.is_none() && !is_hashed => {}
+            _ => return None,
         }
-        if is_pss {
-            if named.algorithm != Algorithm::Rsa {
-                return None;
-            }
-            named.parameters.padding = Some(Padding::Pss);
+        if padding.is_some() {
+            named.parameters.padding = padding;
         }
-        // `NONEwithRSA` signs data the caller has already hashed.
-        if digest != "none" {
-            named.parameters.digest = Some(self.digest(digest)?);
+        if is_hashed {
+            named.parameters.digest = Some(self.signed_digest(digest, hashes)?);
         }
         Some(named)
+    }
+
+    /// The hash a signature's name starts with. A name the table has for
+    /// something else, such as a cipher, is not one.
+    fn signed_digest(&self, lower: &str, hashes: Hashes) -> Option<Digest> {
+        match self.by_name.get(lower) {
+            Some(named) => hash_digest(&named.algorithm, &named.parameters),
+            None => (hashes == Hashes::Any && !lower.is_empty())
+                .then(|| Digest::new(Algorithm::Other(lower.to_ascii_uppercase()))),
+        }
     }
 }
 
@@ -568,7 +614,12 @@ fn padding(written: &str) -> Option<Padding> {
 pub(crate) fn hash_digest(algorithm: &Algorithm, parameters: &Parameters) -> Option<Digest> {
     let is_hash = matches!(
         algorithm,
-        Algorithm::Md5 | Algorithm::Sha1 | Algorithm::Sha2 | Algorithm::Sha3
+        Algorithm::Md2
+            | Algorithm::Md4
+            | Algorithm::Md5
+            | Algorithm::Sha1
+            | Algorithm::Sha2
+            | Algorithm::Sha3
     );
     is_hash.then(|| {
         let mut digest = Digest::new(algorithm.clone());
@@ -661,6 +712,7 @@ mod tests {
         assert_eq!(reported(NameSyntax::Plain, "HmacSHA256"), "HMAC-SHA256");
         assert_eq!(reported(NameSyntax::Plain, "HMACSHA1"), "HMAC-SHA1");
         assert_eq!(reported(NameSyntax::Plain, "HmacMD5"), "HMAC-MD5");
+        assert_eq!(reported(NameSyntax::Plain, "HmacMD4"), "HMAC-MD4");
         assert_eq!(reported(NameSyntax::Plain, "HmacSHA3-384"), "HMAC-SHA3-384");
         assert_eq!(
             reported(NameSyntax::Plain, "HmacSHA512/256"),
@@ -845,6 +897,7 @@ mod tests {
         assert_eq!(reported("sha256WITHecdsa"), "SHA256withECDSA");
         assert_eq!(reported("SHA1withDSA"), "SHA1withDSA");
         assert_eq!(reported("MD5withRSA"), "MD5withRSA");
+        assert_eq!(reported("MD2withRSA"), "MD2withRSA");
         assert_eq!(reported("SHA3-256withRSA"), "SHA3-256withRSA");
         assert_eq!(reported("SHA512/256withRSA"), "SHA512/256withRSA");
         assert_eq!(reported("SHA512/224withRSA"), "SHA512/224withRSA");
@@ -877,19 +930,119 @@ mod tests {
     #[test]
     fn a_signature_name_this_reader_cannot_take_apart_is_kept_whole() {
         for written in [
-            "SHA256withSM2",
             "Whirlpoolwith RSA",
             "SHA256withSHA256",
+            "SHA256withFoo",
             "SHA256withECDSAandMGF1",
+            "SHA256withECDSA/PSS",
             "SHA256withRSAandMGF2",
+            "SHA256withRSA/OAEP",
             "SHA256withEd25519",
+            "HSS/LMS",
+            // A name for something else is not a hash.
+            "AESwithRSA",
+            "ML-DSA-65withRSA",
+            "RSA/ECB/PKCS1Padding",
             // An `in…` that names no signature format.
             "SHA256withRSAinDER",
             "withRSA",
+            "/RSA",
         ] {
             assert_eq!(
                 table().resolve(NameSyntax::Signature, written),
                 Named::other(written),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_signature_over_a_hash_the_table_lacks_keeps_its_algorithm() {
+        let named = table().resolve(NameSyntax::Signature, "ripemd160WITHrsa");
+        assert_eq!(named.algorithm, Algorithm::Rsa);
+        assert_eq!(
+            named.parameters.digest,
+            Some(Digest::new(Algorithm::Other("RIPEMD160".to_owned())))
+        );
+
+        let reported = |written| reported(NameSyntax::Signature, written);
+        for written in [
+            "RIPEMD160withRSA",
+            "RIPEMD160withDSA",
+            "SHAKE128withECDSA",
+            "SM3withSM2",
+        ] {
+            assert_eq!(reported(written), written);
+        }
+        assert_eq!(reported("SHAKE256withRSA/PSS"), "SHAKE256withRSA-PSS");
+    }
+
+    #[test]
+    fn a_signature_reads_the_same_under_each_name_a_provider_gives_it() {
+        for (written, name) in [
+            ("SHA256withSM2", "SHA256withSM2"),
+            ("SHA256withRSASSA-PSS", "SHA256withRSA-PSS"),
+            ("SHA256withRSAPSS", "SHA256withRSA-PSS"),
+            ("SHA256withRSAandSHAKE128", "SHA256withRSA-PSS"),
+            ("NONEwithRSAPSS", "RSA-PSS"),
+            ("PSS", "RSA-PSS"),
+            ("RawRSASSA-PSS", "RSA-PSS"),
+            ("SHA1withRSA/ISO9796-2", "SHA1withRSA-ISO9796-2"),
+            ("SHA256withRSA/X9.31", "SHA256withRSA-X9.31"),
+            ("SHA512(256)withRSA", "SHA512/256withRSA"),
+            ("MD5andSHA1withRSA", "SHA1withRSA"),
+            ("SHA256withPLAIN-ECDSA", "SHA256withECDSA"),
+            ("SHA256withCVC-ECDSA", "SHA256withECDSA"),
+            ("SHA256withECDDSA", "SHA256withECDSA"),
+            ("SHA256withDETECDSA", "SHA256withECDSA"),
+            ("SHA256withDDSA", "SHA256withDSA"),
+            ("SHA256withDETDSA", "SHA256withDSA"),
+            ("SHA256/ECDSA", "SHA256withECDSA"),
+            ("SHA/DSA", "SHA1withDSA"),
+            ("DSAwithSHA1", "SHA1withDSA"),
+            ("RawDSA", "DSA"),
+            ("NONEwithDSA", "DSA"),
+            // Bare names that sign a SHA-1 digest.
+            ("DSA", "SHA1withDSA"),
+            ("dss", "SHA1withDSA"),
+            ("DDSA", "SHA1withDSA"),
+            ("DETDSA", "SHA1withDSA"),
+            ("ECDSA", "SHA1withECDSA"),
+            ("ECDDSA", "SHA1withECDSA"),
+            ("DETECDSA", "SHA1withECDSA"),
+            ("RawRSA", "RSA"),
+            ("NONEwithEdDSA", "EdDSA"),
+        ] {
+            assert_eq!(reported(NameSyntax::Signature, written), name, "{written}");
+        }
+    }
+
+    #[test]
+    fn text_of_unknown_use_is_a_signature_only_over_a_known_hash() {
+        let table = table();
+        for written in ["signWithRSA", "RIPEMD160withRSA", "docs/RSA", "withRSA"] {
+            assert_eq!(table.resolve_any(written), Named::other(written));
+        }
+        // A key type has no hash: `DSA` alone is no SHA-1 signature here.
+        for written in ["DSA", "ECDSA"] {
+            assert_eq!(table.resolve_any(written).parameters.digest, None);
+        }
+        assert_eq!(
+            table.resolve(NameSyntax::Plain, "DSA").parameters.digest,
+            None
+        );
+        for (written, name) in [
+            (" SHA256withRSA ", "SHA256withRSA"),
+            ("SHA1/DSA", "SHA1withDSA"),
+            ("SHA512/256", "SHA-512/256"),
+            ("HMAC/SHA256", "HMAC-SHA256"),
+            ("AES/CBC/PKCS5Padding", "AES-CBC-PKCS5"),
+            ("RSA/ECB/PKCS1Padding", "RSA-PKCS1"),
+        ] {
+            let named = table.resolve_any(written);
+            assert_eq!(
+                named.algorithm.variant_name(&named.parameters),
+                name,
                 "{written}"
             );
         }
@@ -1077,6 +1230,8 @@ mod tests {
     fn a_password_based_name_is_rebuilt_in_javas_form() {
         let reported = |written| reported(NameSyntax::Transformation, written);
         for written in [
+            "PBEWithMD2AndDES",
+            "PBEWithMD2AndRC2",
             "PBEWithMD5AndDES",
             "PBEWithMD5AndTripleDES",
             "PBEWithSHA1AndDESede",
@@ -1120,8 +1275,10 @@ mod tests {
             "PBEWithSHAAnd3-KeyTripleDES-CBC",
             "PBEWithSHAAnd40BitRC2-CBC",
             // A digest this reader does not know.
-            "PBEWithMD2AndDES",
+            "PBEWithRIPEMD160AndDES",
             // Pairs no scheme uses.
+            "PBEWithMD4AndDES",
+            "PBEWithMD2AndTripleDES",
             "PBEWithSHA256AndDES",
             "PBEWithMD5AndAES_256",
             "PBEWithSHA256AndAES_256",

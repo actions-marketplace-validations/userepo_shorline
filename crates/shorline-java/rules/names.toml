@@ -20,6 +20,8 @@
 #   <cipher>CMAC, <cipher>GMAC AESCMAC, DESEDECMAC, AES-GMAC
 #   POLY1305-<cipher>          POLY1305-AES
 #   PBEWith<hash>And<cipher>   PBEWithMD5AndDES, PBEWithHmacSHA256AndAES_256
+#   <hash>with<algorithm>      SHA256withRSA; in a call, the hash may be
+#                              one with no entry, as in RIPEMD160withRSA
 #
 # A name with no entry is reported as written, in upper case, with a verdict
 # of unknown.
@@ -27,27 +29,32 @@
 # Public-key algorithms.
 
 [[algorithm]]
-names = ["RSA", "RSAEncryption"]
+names = ["RSA", "RSAEncryption", "RawRSA"]
 family = "RSA"
 ambiguous = ["RSA"]
 
 [[algorithm]]
-names = ["RSASSA-PSS"]
+names = ["RSASSA-PSS", "RSAPSS", "PSS", "RawRSASSA-PSS", "RawRSAPSS"]
 family = "RSA"
 padding = "PSS"
 primitive = "signature"
+ambiguous = ["PSS"]
 
+# DDSA and DETDSA derive the nonce from the message.
 [[algorithm]]
-names = ["DSA"]
+names = ["DSA", "DSS", "RawDSA", "DDSA", "DETDSA"]
 family = "DSA"
+ambiguous = ["DSS"]
 
 [[algorithm]]
 names = ["EC"]
 family = "EC"
 ambiguous = ["EC"]
 
+# ECDDSA and DETECDSA derive the nonce from the message. PLAIN-ECDSA and
+# CVC-ECDSA encode the signature in another way.
 [[algorithm]]
-names = ["ECDSA"]
+names = ["ECDSA", "ECDDSA", "DETECDSA", "PLAIN-ECDSA", "CVC-ECDSA"]
 family = "ECDSA"
 
 [[algorithm]]
@@ -138,11 +145,21 @@ family = "SLH-DSA"
 # Hashes.
 
 [[algorithm]]
+names = ["MD2"]
+family = "MD2"
+
+[[algorithm]]
+names = ["MD4"]
+family = "MD4"
+
+[[algorithm]]
 names = ["MD5"]
 family = "MD5"
 
+# TLS 1.0 and 1.1 sign an MD5 and a SHA-1 hash together, which is hardly
+# stronger than SHA-1 alone.
 [[algorithm]]
-names = ["SHA-1", "SHA1", "SHA"]
+names = ["SHA-1", "SHA1", "SHA", "MD5andSHA1"]
 family = "SHA-1"
 ambiguous = ["SHA"]
 
@@ -167,13 +184,13 @@ family = "SHA-2"
 key_size = 512
 
 [[algorithm]]
-names = ["SHA-512/224", "SHA512/224"]
+names = ["SHA-512/224", "SHA512/224", "SHA512(224)"]
 family = "SHA-2"
 key_size = 224
 truncated_from = 512
 
 [[algorithm]]
-names = ["SHA-512/256", "SHA512/256"]
+names = ["SHA-512/256", "SHA512/256", "SHA512(256)"]
 family = "SHA-2"
 key_size = 256
 truncated_from = 512

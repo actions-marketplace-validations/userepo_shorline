@@ -52,7 +52,7 @@ fn it_lists_files_relative_and_sorted_and_skips_ignored_and_hidden_ones() {
             "src/main/java/app/Main.java",
         ]
     );
-    assert_eq!(listing.skipped, Vec::<String>::new());
+    assert_eq!(listing.skipped, []);
 }
 
 #[test]
@@ -120,6 +120,27 @@ fn a_file_as_the_root_is_an_error() {
 
 #[cfg(unix)]
 #[test]
+fn a_root_that_cannot_be_listed_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = fresh_tree("walk-locked-root");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).unwrap();
+    // A superuser reads the directory anyway, so there is nothing to observe.
+    let enforced = fs::read_dir(&root).is_err();
+
+    let listing = walk(&root);
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+
+    if enforced {
+        assert!(
+            matches!(listing, Err(WalkError::Root { .. })),
+            "{listing:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn an_unreadable_directory_is_skipped_and_reported() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -138,10 +159,8 @@ fn an_unreadable_directory_is_skipped_and_reported() {
     if enforced {
         assert_eq!(listing.files, [Path::new("open/Main.java")]);
         assert_eq!(listing.skipped.len(), 1, "{:?}", listing.skipped);
-        assert!(
-            listing.skipped[0].contains("locked"),
-            "{:?}",
-            listing.skipped
-        );
+        let skipped = &listing.skipped[0];
+        assert_eq!(skipped.path.as_deref(), Some(Path::new("locked")));
+        assert!(skipped.reason.contains("locked"), "{skipped:?}");
     }
 }
