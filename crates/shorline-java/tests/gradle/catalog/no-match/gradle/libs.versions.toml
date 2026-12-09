@@ -1,0 +1,10 @@
+# Versions a BOM, a rich version or a missing entry leave unknown.
+[versions]
+bouncycastle = { strictly = "[1.78, 2.0[", prefer = "1.78" }
+
+[libraries]
+bouncycastle-bcprov = { module = "org.bouncycastle:bcprov-jdk18on" }
+bouncycastle-bcpkix = { module = "org.bouncycastle:bcpkix-jdk18on", version.ref = "bouncycastle" }
+bouncycastle-bcutil = { module = "org.bouncycastle:bcutil-jdk18on", version.ref = "missing" }
+bouncycastle-bctls = { module = "org.bouncycastle:bctls-jdk18on", version = { require = "1.78" } }
+harbor-core = "org.harborline:harbor-core:2.0"

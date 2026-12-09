@@ -1,0 +1,5 @@
+// Map notation in Groovy, with and without parentheses.
+dependencies {
+    implementation group: 'org.bouncycastle', name: 'bcprov-jdk18on', version: '1.78'
+    testImplementation(group: 'org.conscrypt', name: 'conscrypt-openjdk-uber', version: '2.5.2')
+}

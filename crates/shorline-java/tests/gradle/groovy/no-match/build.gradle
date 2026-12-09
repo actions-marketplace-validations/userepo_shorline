@@ -1,0 +1,9 @@
+// Commented out, not a crypto library, or a version that is not known.
+dependencies {
+    // api 'org.bouncycastle:bcprov-jdk18on:1.78'
+    /* implementation 'org.bouncycastle:bcpkix-jdk18on:1.78' */
+    implementation 'org.harborline:harbor-core:2.0'
+    implementation "org.bouncycastle:bcprov-jdk18on:$versions.bouncycastle"
+    implementation platform('org.harborline:harbor-bom:2.0')
+    implementation 'org.bouncycastle:bcutil-jdk18on'
+}

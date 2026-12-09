@@ -14,6 +14,10 @@ Status: early development
 - It reports string constants that name an algorithm, even when no call it sees uses them.
 - Each algorithm becomes one CBOM component, with a verdict and every place it was seen.
 - In Maven `pom.xml` files, it finds dependencies on about 20 crypto libraries, such as BouncyCastle, Tink, Conscrypt, Nimbus JOSE+JWT and Apache MINA SSHD. A version written as a property, or left to `dependencyManagement`, is read from the POM and from its parent POMs in the scanned tree. Dependencies on the build's own modules are left out.
+- In Gradle builds, it finds the same libraries in three places:
+  - Build scripts in Groovy (`*.gradle`) or Kotlin (`*.gradle.kts`): coordinates written as a string, such as `"org.bouncycastle:bcprov-jdk18on:$bcVersion"`, or as `group`, `name` and `version`, either by key or, in a Kotlin `dependencies` block, in that order with no keys. It also reads `library("alias", "group", "name")` in a catalog that a settings script builds. What a build passes to `exclude` is left out, and so are capabilities, as in `withCapability(...)`. A version written as `$name` is read from the `def` or `val` that declares the name in the script. Any other name, such as one set with `ext` or in `gradle.properties`, counts only when every script and `gradle.properties` of the build that sets it gives it the same value. A Kotlin script reads such a name through a declaration, such as `val bcVersion: String by project`. A build is everything below its `settings.gradle` or `settings.gradle.kts`, apart from builds inside it, `buildSrc`, and source sets such as `src/test`, which hold test data. A convention plugin counts as part of the build that holds its `buildSrc`, or, in an included build such as `build-logic`, as part of every build scanned.
+  - Version catalogs (`gradle/*.versions.toml`): each library under `[libraries]`, with `version.ref` read from `[versions]`.
+  - Lockfiles (`gradle.lockfile`): each library Gradle resolved, including those other libraries bring in. A script's library with no known version, or one Gradle picks, such as `1.+` or a range, takes the one its directory's lockfile pins, when the lockfile pins only one. A library in a block that configures other projects, such as `subprojects { }`, or in the `buildscript` classpath does not.
 
 Not yet:
 
@@ -21,10 +25,27 @@ Not yet:
 - A BouncyCastle mode, padding, `CMac`, `GMac` or `DSADigestSigner` given an engine or signer built elsewhere: the engine is reported where it is built, without the class that uses it.
 - BouncyCastle engines other than RSA, ElGamal, AES, DES, Triple DES, RC4 and ChaCha20. A mode, padding or MAC given one inline is reported with the algorithm as `unknown`. Given one built elsewhere, nothing is reported.
 - The curve of a BouncyCastle EC key: the curve lookup is reported on its own, and the key pair generator as EC with no curve.
-- Gradle build files, version catalogs and lockfiles.
 - A library version set by an imported BOM, by a parent POM outside the scanned tree, or by a profile's properties. The library is reported without a version.
-- Libraries that other dependencies bring in.
-- A `pom.xml` in an encoding other than UTF-8. It is skipped with a warning.
+- A Gradle version set by a `platform(...)` BOM, by a property path such as `$versions.bc`, or by any other expression. The library is reported without a version. So is one with a rich version: `{ strictly = "1.78" }` in a catalog, or a block such as `{ version { strictly("1.78") } }` in a script. A `version { … }` block on a catalog library, or on a dependency created in another statement, is not read: the version first written is reported.
+- A Gradle version that stands in for another: the `_` of the refreshVersions plugin, `%s`, `{{bcVersion}}`, or any text in coordinates changed with `.replace(...)` or `.format(...)`. The library is reported without a version. Coordinates changed in any other way after they are written, such as `"…:1.7".concat("8")` or `map.version = "1.78"`, are reported as first written. So is a version changed with `++`.
+- A catalog version that a settings script replaces, as with `version("bc", "1.78")`. If the two differ, the library is reported without a version.
+- A Gradle version changed while Gradle resolves, as with `resolutionStrategy.eachDependency { useVersion("1.78") }`. The declared version is reported; a `gradle.lockfile` lists the one resolved.
+- A Gradle version held in a name that the build's scripts and `gradle.properties` files give two different values, even where each project sets its own. The library is reported without a version. So is one whose name is changed with an operator such as `+=`, or is a parameter, a loop variable or an imported constant. After `import static Versions.*` in a Groovy script, any name not declared there may be one.
+- A Gradle version whose name is also set somewhere Shorline does not look. The version reported may not be the one Gradle takes. These places are:
+  - the command line, the `gradle.properties` of your home directory, and a plugin's code;
+  - a script applied from a URL, another build, a source set, a hidden directory or a path that `.gitignore` excludes, or one not named `*.gradle` or `*.gradle.kts`;
+  - the rest of the build, for a project that is not in its directory, as with `includeFlat`, or that has a settings file of its own or is in a source set;
+  - a computed name, as in `ext[key] = value`, or an assignment inside a string, as in `"${ext.bc = '1.78'}"`;
+  - in a Kotlin script, what a block works on: a `val version` at the top of the script is not the `$version` inside `subprojects { }`, where each project has its own;
+  - in `gradle.properties`, a line such as `systemProp.org.gradle.project.bc=1.78`, or a name with an escape in it.
+- Gradle libraries added to a catalog with the older `alias("…").to("group", "name")`. Those with one string, `to("group:name:version")`, are found.
+- Gradle libraries in a `dependencySet` of Spring's dependency management plugin. One that a script also declares itself is reported, without the version set there.
+- A Gradle version joined on from a variable, such as `"org.bouncycastle:bcprov-jdk18on:" + bcVersion`. The library is reported without a version.
+- Gradle coordinates held whole in a variable such as `"$coordinates"`, or with a name Shorline cannot work out, such as `"org.bouncycastle:$module:1.78"` in a loop or `"org.bouncycastle:bcprov-" + jdk`. The same goes for coordinates held in a constant in `buildSrc` or a plugin's code, such as `implementation(Deps.bc)`.
+- A Groovy slashy string, `/…/`, that runs over several lines. It is read as code. A version set after it may not be seen, so a library is reported without a version or with an earlier one. A `'''`, `"""` or `\/*` in the string can hide the libraries after it.
+- Telling a library that a Gradle build uses from one that only a rule names, as with `replacedBy(...)`, `withModule(...)` or `substitute(...)`. Both are reported.
+- Libraries that other dependencies bring in, unless a `gradle.lockfile` lists them.
+- A build file in an encoding other than UTF-8. It is skipped with a warning. If it is a Gradle script, a version written as `$name` elsewhere in its build is known only from a `def` or `val`. `gradle.properties` is read as ISO 8859-1, as Gradle reads it.
 
 ## Build
 
@@ -56,7 +77,7 @@ A summary goes to standard error:
 files scanned: 42, skipped: 0, findings: 7
 ```
 
-`skipped` counts files and directories Shorline could not read, including a `pom.xml` that cannot be read as a POM or is over 4 MiB. They do not fail the scan.
+`skipped` counts files and directories Shorline could not read, including a build file over 4 MiB, a `pom.xml` that cannot be read as a POM, and a version catalog that is not TOML. They do not fail the scan.
 
 Files are scanned in parallel, one thread per logical CPU. To use fewer, set `RAYON_NUM_THREADS`, such as `RAYON_NUM_THREADS=4`. The output is the same on any number of threads.
 
@@ -70,9 +91,9 @@ Each algorithm is a component of type `cryptographic-asset`. Its `evidence` list
 | `shorline:nist-transition` | NIST's transition dates, on quantum-vulnerable assets |
 | `shorline:confidence` | `high` when a call names the algorithm, `medium` when it does not, `low` when only a constant or a library declaration was seen; the highest across every place |
 | `shorline:rule` | the rule that matched, once per rule |
-| `shorline:scope` | on libraries: each Maven scope the library is declared in, such as `compile` or `test` |
+| `shorline:scope` | on libraries: each Maven scope or Gradle configuration the library is declared in, such as `compile`, `implementation` or `runtimeClasspath`; in a Gradle script, other calls given coordinates count too, such as `force` |
 
-Each crypto library a build file declares, at each version, is a component of type `library`. Its `bom-ref` and `purl` are its package URL, such as `pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86`, and its `description` says what the library is for. Its `evidence` lists every declaration, with the coordinates as the file writes them. A library has no verdict: the build file names it, not which of its algorithms the code uses.
+Each crypto library a build file declares, at each version, is a component of type `library`. Its `bom-ref` and `purl` are its package URL, such as `pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86`, and its `description` says what the library is for. Its `evidence` lists every declaration, with the coordinates as the file writes them. A library has no verdict: the build file names it, not which of its algorithms the code uses. A library in a version catalog has no scope, since a catalog names no configuration.
 
 `weak-now` means broken or too weak today, quantum computers aside: MD5, SHA-1, DES, 3DES, RC2, RC4, and signatures or password-based keys built on MD5 or SHA-1. HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBKDF2, which uses HMAC.
 

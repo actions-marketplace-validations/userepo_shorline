@@ -1,0 +1,15 @@
+// Each quoting style Groovy has, in the calls that declare dependencies.
+plugins {
+    id 'java-library'
+}
+
+dependencies {
+    api 'org.bouncycastle:bcprov-jdk18on:1.78'
+    implementation "com.nimbusds:nimbus-jose-jwt:9.40"
+    testImplementation '''org.bouncycastle:bcpkix-jdk18on:1.78'''
+    runtimeOnly("org.conscrypt:conscrypt-openjdk-uber:2.5.2") {
+        because 'the platform provider lacks ChaCha20 on older runtimes'
+    }
+    implementation 'org.harborline:harbor-core:2.0',
+        'org.bouncycastle:bcutil-jdk18on:1.78@jar'
+}

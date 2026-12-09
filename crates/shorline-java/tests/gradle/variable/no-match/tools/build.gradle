@@ -1,0 +1,2 @@
+// Not the value the root script gives this name.
+ext.sharedVersion = '1.78'

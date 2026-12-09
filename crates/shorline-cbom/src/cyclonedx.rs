@@ -244,12 +244,10 @@ impl<'a> Sightings<'a> {
         ));
         self.functions.extend(&finding.functions);
         self.rules.insert(&finding.rule_id);
-        self.scopes.extend(
-            finding
-                .library
-                .as_ref()
-                .and_then(|library| library.scope.as_deref()),
-        );
+        if let Some(library) = &finding.library {
+            self.scopes
+                .extend(library.scopes.iter().map(String::as_str));
+        }
         self.confidence = Some(self.confidence.map_or(finding.confidence, |highest| {
             highest.max(finding.confidence)
         }));

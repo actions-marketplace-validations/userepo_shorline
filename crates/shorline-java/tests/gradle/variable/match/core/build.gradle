@@ -1,0 +1,8 @@
+// Versions from this script, the root script and gradle.properties.
+def nimbusVersion = '9.40'
+
+dependencies {
+    api "org.bouncycastle:bcprov-jdk18on:$bouncycastleVersion"
+    api "com.google.crypto.tink:tink:${tinkVersion}"
+    api "com.nimbusds:nimbus-jose-jwt:$nimbusVersion"
+}

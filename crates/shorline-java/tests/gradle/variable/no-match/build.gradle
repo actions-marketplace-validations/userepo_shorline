@@ -1,0 +1,8 @@
+// The root script sets one version, which the separate build under
+// samples/ does not see.
+allprojects {
+    group = 'org.harborline'
+}
+
+ext.pkixVersion = '1.78'
+ext.sharedVersion = '1.79'

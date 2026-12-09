@@ -1,0 +1,4 @@
+// The version is set above this build's settings file, out of its reach.
+dependencies {
+    implementation "org.bouncycastle:bcpkix-jdk18on:$pkixVersion"
+}

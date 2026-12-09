@@ -1,0 +1,7 @@
+# This is a Gradle generated file for dependency locking.
+# Manual edits can break the build and are not advised.
+# This file is expected to be part of source control.
+org.bouncycastle:bcprov-jdk18on:1.78=compileClasspath,runtimeClasspath
+org.bouncycastle:bcutil-jdk18on:1.78=runtimeClasspath
+org.harborline:harbor-core:2.0=compileClasspath,runtimeClasspath
+empty=annotationProcessor

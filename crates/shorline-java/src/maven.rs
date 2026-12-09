@@ -14,12 +14,10 @@ use std::path::{Component, Path, PathBuf};
 use roxmltree::{Document, Node, ParsingOptions};
 use shorline_core::{Confidence, Finding, FindingKind, Library, LineNumber, Location, RuleId};
 
+use crate::MAX_BUILD_FILE_BYTES;
 use crate::libraries::LibraryTable;
+use crate::lines::LineStarts;
 use crate::rules::RuleError;
-
-/// The largest build file Shorline reads, in bytes. A larger file is
-/// skipped: real POMs are well under 1 MB.
-pub const MAX_BUILD_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The most XML nodes one POM may hold, a bound on the memory one file can
 /// take.
@@ -229,23 +227,6 @@ fn read_dependencies(
                 line: lines.line_of(dependency.range().start),
             });
         }
-    }
-}
-
-/// Where each line of a text starts, to find the line of an offset
-/// without counting from the top each time.
-struct LineStarts(Vec<usize>);
-
-impl LineStarts {
-    fn new(text: &str) -> Self {
-        let after_newlines = text.match_indices('\n').map(|(at, _)| at.saturating_add(1));
-        Self(std::iter::once(0).chain(after_newlines).collect())
-    }
-
-    /// The line, counted from 1, that the byte at `offset` is on.
-    fn line_of(&self, offset: usize) -> Option<LineNumber> {
-        let line = self.0.partition_point(|&start| start <= offset);
-        LineNumber::new(u32::try_from(line).ok()?)
     }
 }
 
@@ -1082,7 +1063,7 @@ mod tests {
 
         let unmanaged = library(dependency(""));
         assert_eq!(unmanaged.version, None);
-        assert_eq!(unmanaged.scope.as_deref(), Some("compile"));
+        assert_eq!(unmanaged.scopes, ["compile"]);
         assert_eq!(
             unmanaged.purl(),
             "pkg:maven/org.bouncycastle/bcprov-jdk18on"
@@ -1090,13 +1071,13 @@ mod tests {
 
         let managed = library(dependency("<version>1.86</version><scope>test</scope>"));
         assert_eq!(managed.version.as_deref(), Some("1.86"));
-        assert_eq!(managed.scope.as_deref(), Some("test"));
+        assert_eq!(managed.scopes, ["test"]);
 
         let managed_empty = library(dependency(
             "<version>${none}</version><scope>${none}</scope>",
         ));
         assert_eq!(managed_empty.version, None);
-        assert_eq!(managed_empty.scope.as_deref(), Some("compile"));
+        assert_eq!(managed_empty.scopes, ["compile"]);
     }
 
     #[test]
@@ -1135,19 +1116,17 @@ mod tests {
                 .next()
                 .and_then(|f| f.library)
                 .unwrap()
-                .scope
+                .scopes
         };
+        let none = Vec::<String>::new();
 
         assert_eq!(
             scope_of("<scope>${elsewhere}</scope>", "<scope>test</scope>"),
-            None
+            none
         );
-        assert_eq!(scope_of("", "<scope>${elsewhere}</scope>"), None);
-        assert_eq!(scope_of("", ""), Some("compile".to_owned()));
-        assert_eq!(
-            scope_of("<scope>runtime</scope>", ""),
-            Some("runtime".to_owned())
-        );
+        assert_eq!(scope_of("", "<scope>${elsewhere}</scope>"), none);
+        assert_eq!(scope_of("", ""), ["compile"]);
+        assert_eq!(scope_of("<scope>runtime</scope>", ""), ["runtime"]);
     }
 
     #[test]
@@ -1228,7 +1207,7 @@ mod tests {
 
         let library = found.first().and_then(|f| f.library.clone()).unwrap();
         assert_eq!(library.version, None);
-        assert_eq!(library.scope.as_deref(), Some("compile"));
+        assert_eq!(library.scopes, ["compile"]);
     }
 
     #[test]

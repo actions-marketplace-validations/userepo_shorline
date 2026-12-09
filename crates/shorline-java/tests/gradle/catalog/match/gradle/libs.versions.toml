@@ -1,0 +1,14 @@
+# Each form a catalog writes a library in, with its version.
+[versions]
+bouncycastle = "1.78"
+conscrypt = "2.5.2"
+
+[libraries]
+nimbus-jose-jwt = "com.nimbusds:nimbus-jose-jwt:9.40"
+conscrypt-uber = { module = "org.conscrypt:conscrypt-openjdk-uber", version.ref = "conscrypt" }
+bouncycastle-bcprov = { group = "org.bouncycastle", name = "bcprov-jdk18on", version.ref = "bouncycastle" }
+bouncycastle-bcpkix = { module = "org.bouncycastle:bcpkix-jdk18on", version = "1.78" }
+harbor-core = "org.harborline:harbor-core:2.0"
+
+[bundles]
+bouncycastle = ["bouncycastle-bcprov", "bouncycastle-bcpkix"]

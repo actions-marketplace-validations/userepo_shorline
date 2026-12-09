@@ -1,0 +1,2 @@
+// A build of its own: what the scripts above it set does not reach it.
+rootProject.name = 'demo'

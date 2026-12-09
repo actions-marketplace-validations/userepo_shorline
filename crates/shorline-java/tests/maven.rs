@@ -78,6 +78,11 @@ fn every_form_has_a_tree_it_matches_and_one_it_does_not() {
 /// One line per finding: where, as written, and as resolved.
 fn render(finding: &Finding) -> String {
     let library = finding.library.as_ref().unwrap();
+    let scopes = if library.scopes.is_empty() {
+        "-".to_owned()
+    } else {
+        library.scopes.join(",")
+    };
     format!(
         "  {}:{}  {}  {}\n       -> {}  scope={}  {}\n",
         finding.location.path.to_string_lossy().replace('\\', "/"),
@@ -85,7 +90,7 @@ fn render(finding: &Finding) -> String {
         finding.rule_id,
         finding.symbol.as_deref().unwrap_or("-"),
         library.purl(),
-        library.scope.as_deref().unwrap_or("-"),
+        scopes,
         finding.confidence,
     )
 }

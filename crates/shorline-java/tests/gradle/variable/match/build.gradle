@@ -1,0 +1,4 @@
+// The root script sets versions its subprojects use.
+ext {
+    bouncycastleVersion = '1.78'
+}

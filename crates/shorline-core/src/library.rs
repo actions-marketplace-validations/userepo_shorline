@@ -38,15 +38,17 @@ pub struct Library {
     pub artifact: String,
     /// The version, when the build files in the tree say which.
     pub version: Option<String>,
-    /// The scope or configuration it is declared in, such as `compile` or
-    /// `testImplementation`, when it is known.
-    pub scope: Option<String>,
+    /// The scopes or configurations it is declared in, such as `compile` or
+    /// `testImplementation`, as far as they are known. One declaration
+    /// mostly has one; a lockfile line names every configuration that
+    /// resolves the library.
+    pub scopes: Vec<String>,
     /// What the library is, such as `BouncyCastle: general-purpose provider`.
     pub description: Option<String>,
 }
 
 impl Library {
-    /// A library with Maven coordinates, version and scope not yet known.
+    /// A library with Maven coordinates, version and scopes not yet known.
     #[must_use]
     pub fn maven(group: impl Into<String>, artifact: impl Into<String>) -> Self {
         Self {
@@ -54,7 +56,7 @@ impl Library {
             group: group.into(),
             artifact: artifact.into(),
             version: None,
-            scope: None,
+            scopes: Vec::new(),
             description: None,
         }
     }
@@ -66,10 +68,12 @@ impl Library {
         self
     }
 
-    /// The same library, declared in a scope or configuration.
+    /// The same library, declared in one more scope or configuration.
+    /// Scopes are kept as given: a caller that may name one twice leaves
+    /// the repeat out itself.
     #[must_use]
     pub fn with_scope(mut self, scope: impl Into<String>) -> Self {
-        self.scope = Some(scope.into());
+        self.scopes.push(scope.into());
         self
     }
 
@@ -145,6 +149,16 @@ mod tests {
         let library = Library::maven("org.bouncycastle", "bcprov-jdk18on");
         assert_eq!(library.purl(), "pkg:maven/org.bouncycastle/bcprov-jdk18on");
         assert_eq!(library.to_string(), "org.bouncycastle:bcprov-jdk18on");
+    }
+
+    #[test]
+    fn scopes_are_kept_in_the_order_given() {
+        let library = Library::maven("org.bouncycastle", "bcprov-jdk18on");
+        assert_eq!(library.scopes, Vec::<String>::new());
+        let library = library
+            .with_scope("runtimeClasspath")
+            .with_scope("compileClasspath");
+        assert_eq!(library.scopes, ["runtimeClasspath", "compileClasspath"]);
     }
 
     #[test]

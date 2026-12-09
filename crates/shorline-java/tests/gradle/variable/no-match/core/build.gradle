@@ -1,0 +1,14 @@
+// A version from an expression, set differently elsewhere, set nowhere, or set twice.
+def bouncycastleVersion = rootProject.findProperty('bouncycastle.version')
+
+def conscryptVersion = '2.5.1'
+if (project.hasProperty('latest')) {
+    conscryptVersion = '2.5.2'
+}
+
+dependencies {
+    api "org.bouncycastle:bcprov-jdk18on:$bouncycastleVersion"
+    api "org.bouncycastle:bcutil-jdk18on:$sharedVersion"
+    api "com.google.crypto.tink:tink:$tinkVersion"
+    api "org.conscrypt:conscrypt-openjdk-uber:$conscryptVersion"
+}

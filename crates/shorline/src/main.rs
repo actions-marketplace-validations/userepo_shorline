@@ -1,9 +1,9 @@
 //! `shorline`: finds quantum-vulnerable cryptography in code and writes a CycloneDX CBOM.
 //!
 //! This crate parses the arguments, walks the tree, runs the Java analyzer
-//! over each `.java` file, reads each `pom.xml` for the crypto libraries it
-//! declares, hands the findings to the writer, and turns the outcome into
-//! the exit code.
+//! over each `.java` file, reads each `pom.xml` and Gradle build file for
+//! the crypto libraries it declares, hands the findings to the writer, and
+//! turns the outcome into the exit code.
 //!
 //! The scan uses one thread per logical CPU. `RAYON_NUM_THREADS` sets
 //! another number; the output is the same on any number.
@@ -19,7 +19,8 @@ use rayon::prelude::*;
 use shorline_cbom::{BomOptions, write_cyclonedx_json};
 use shorline_core::Finding;
 use shorline_java::{
-    Analyzer, MAX_BUILD_FILE_BYTES, MavenAnalyzer, Pom, PomError, Scan, ScanError, is_pom,
+    Analyzer, GradleAnalyzer, GradleError, GradleFile, MAX_BUILD_FILE_BYTES, MavenAnalyzer, Pom,
+    PomError, Scan, ScanError, is_gradle_file, is_pom,
 };
 
 #[derive(Parser)]
@@ -94,9 +95,10 @@ fn run_scan(path: &Path, output: Option<&Path>) -> anyhow::Result<()> {
 
 /// What the analyzers made of a tree's files.
 struct TreeScan {
-    /// The `.java` and `pom.xml` files read and scanned.
+    /// The `.java`, `pom.xml` and Gradle files read and scanned.
     scanned: usize,
-    /// The files that could not be read, or are no POM Shorline can read.
+    /// The files that could not be read, or are no build file Shorline can
+    /// read.
     unreadable: usize,
     findings: Vec<Finding>,
 }
@@ -108,49 +110,65 @@ enum FileScan {
     /// A `pom.xml`, read. Boxed: a POM is far larger than the other
     /// outcomes.
     Pom(Box<Pom>),
-    /// A `pom.xml` that is too large, or not a POM that can be read.
-    BadPom(PomError),
+    /// A Gradle file, read. Boxed for the same reason.
+    Gradle(Box<GradleFile>),
+    /// A build file that is too large, or cannot be read as one: why.
+    BadBuildFile(String),
     /// The file could not be read.
     Unreadable(io::Error),
 }
 
-/// Runs the analyzers over the `.java` and `pom.xml` files among `files`,
-/// which are relative to `root`.
+/// The analyzers of one scan.
+struct Analyzers {
+    java: Analyzer,
+    maven: MavenAnalyzer,
+    gradle: GradleAnalyzer,
+}
+
+/// Runs the analyzers over the `.java`, `pom.xml` and Gradle files among
+/// `files`, which are relative to `root`.
 ///
 /// Files are read in parallel, one thread per logical CPU. What each gives
 /// comes back in the order of `files`, so warnings print in path order and
 /// findings keep that order on every run, whatever the scheduling. The
-/// findings of the POMs come after those of the Java files: a POM's
-/// versions may come from another POM, so they are worked out once every
-/// POM is read.
+/// findings of the build files come after those of the Java files, POMs
+/// before Gradle files: a build file's versions may come from another
+/// build file, so they are worked out once every build file is read.
 ///
 /// A file that cannot be read is skipped with a warning, as the walk does
-/// for a directory it cannot enter. So is a `pom.xml` that does not parse,
-/// and the part of a Java file that does not parse: the rest is still
-/// scanned.
+/// for a directory it cannot enter. So is a build file that cannot be read
+/// as one, and the part of a Java file that does not parse: the rest is
+/// still scanned. A Gradle file that is skipped is still known to be
+/// there, so the other Gradle files take no value past it.
 fn scan_tree(root: &Path, files: &[PathBuf]) -> anyhow::Result<TreeScan> {
-    let analyzer = Analyzer::new().context("loading the Java rules")?;
-    let maven = MavenAnalyzer::new().context("loading the library table")?;
+    let analyzers = Analyzers {
+        java: Analyzer::new().context("loading the Java rules")?,
+        maven: MavenAnalyzer::new().context("loading the library table")?,
+        gradle: GradleAnalyzer::new().context("loading the library table")?,
+    };
     let wanted: Vec<&PathBuf> = files
         .iter()
-        .filter(|file| is_java(file) || is_pom(file))
+        .filter(|file| is_java(file) || is_pom(file) || is_gradle_file(file))
         .collect();
-    let outcomes = scan_each(root, &analyzer, &wanted);
+    let outcomes = scan_each(root, &analyzers, &wanted);
 
     let mut scanned = 0_usize;
     let mut unreadable = 0_usize;
     let mut findings = Vec::new();
     let mut poms = Vec::new();
+    let mut gradle_files = Vec::new();
     for (file, outcome) in wanted.iter().zip(outcomes) {
         let outcome = outcome.with_context(|| format!("scanning {}", file.display()))?;
         match outcome {
             FileScan::Unreadable(error) => {
                 eprintln!("warning: skipped {}: {error}", file.display());
                 unreadable = unreadable.saturating_add(1);
+                gradle_files.extend(is_gradle_file(file).then(|| GradleFile::unread(file)));
             }
-            FileScan::BadPom(error) => {
+            FileScan::BadBuildFile(error) => {
                 eprintln!("warning: skipped {}: {error}", file.display());
                 unreadable = unreadable.saturating_add(1);
+                gradle_files.extend(is_gradle_file(file).then(|| GradleFile::unread(file)));
             }
             FileScan::Java(scan) => {
                 if scan.syntax_errors {
@@ -166,9 +184,14 @@ fn scan_tree(root: &Path, files: &[PathBuf]) -> anyhow::Result<TreeScan> {
                 scanned = scanned.saturating_add(1);
                 poms.push(*pom);
             }
+            FileScan::Gradle(gradle) => {
+                scanned = scanned.saturating_add(1);
+                gradle_files.push(*gradle);
+            }
         }
     }
-    findings.extend(maven.findings(&poms));
+    findings.extend(analyzers.maven.findings(&poms));
+    findings.extend(analyzers.gradle.findings(&gradle_files));
     Ok(TreeScan {
         scanned,
         unreadable,
@@ -184,20 +207,31 @@ fn scan_tree(root: &Path, files: &[PathBuf]) -> anyhow::Result<TreeScan> {
 /// thread scans every file itself: slower, with the same result.
 fn scan_each(
     root: &Path,
-    analyzer: &Analyzer,
+    analyzers: &Analyzers,
     files: &[&PathBuf],
 ) -> Vec<Result<FileScan, ScanError>> {
     let scan = |file: &&PathBuf| {
         let path = root.join(file);
-        if is_pom(file) {
-            return Ok(match read_at_most(&path, MAX_BUILD_FILE_BYTES) {
-                Ok(source) => Pom::parse(file, &source)
-                    .map_or_else(FileScan::BadPom, |pom| FileScan::Pom(Box::new(pom))),
-                Err(error) => FileScan::Unreadable(error),
-            });
+        if is_pom(file) || is_gradle_file(file) {
+            let source = match read_at_most(&path, MAX_BUILD_FILE_BYTES) {
+                Ok(source) => source,
+                Err(error) => return Ok(FileScan::Unreadable(error)),
+            };
+            let outcome = if is_pom(file) {
+                Pom::parse(file, &source)
+                    .map(|pom| FileScan::Pom(Box::new(pom)))
+                    .map_err(|error: PomError| error.to_string())
+            } else {
+                analyzers
+                    .gradle
+                    .read(file, &source)
+                    .map(|gradle| FileScan::Gradle(Box::new(gradle)))
+                    .map_err(|error: GradleError| error.to_string())
+            };
+            return Ok(outcome.unwrap_or_else(FileScan::BadBuildFile));
         }
         match fs::read(path) {
-            Ok(source) => analyzer.scan(file, &source).map(FileScan::Java),
+            Ok(source) => analyzers.java.scan(file, &source).map(FileScan::Java),
             Err(error) => Ok(FileScan::Unreadable(error)),
         }
     };

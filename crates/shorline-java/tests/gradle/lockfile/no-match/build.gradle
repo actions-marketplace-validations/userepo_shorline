@@ -1,0 +1,4 @@
+// No lockfile beside this script pins the library.
+dependencies {
+    implementation 'org.bouncycastle:bcprov-jdk18on'
+}

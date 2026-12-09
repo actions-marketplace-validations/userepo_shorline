@@ -1,0 +1,92 @@
+---
+source: crates/shorline-java/tests/gradle.rs
+expression: report
+---
+catalog/match
+  gradle/libs.versions.toml:7  java/gradle/catalog  com.nimbusds:nimbus-jose-jwt:9.40
+       -> pkg:maven/com.nimbusds/nimbus-jose-jwt@9.40  scope=-  low
+  gradle/libs.versions.toml:8  java/gradle/catalog  org.conscrypt:conscrypt-openjdk-uber
+       -> pkg:maven/org.conscrypt/conscrypt-openjdk-uber@2.5.2  scope=-  low
+  gradle/libs.versions.toml:9  java/gradle/catalog  org.bouncycastle:bcprov-jdk18on
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on@1.78  scope=-  low
+  gradle/libs.versions.toml:10  java/gradle/catalog  org.bouncycastle:bcpkix-jdk18on:1.78
+       -> pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.78  scope=-  low
+catalog/no-match
+  gradle/libs.versions.toml:6  java/gradle/catalog  org.bouncycastle:bcprov-jdk18on
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on  scope=-  low
+  gradle/libs.versions.toml:7  java/gradle/catalog  org.bouncycastle:bcpkix-jdk18on
+       -> pkg:maven/org.bouncycastle/bcpkix-jdk18on  scope=-  low
+  gradle/libs.versions.toml:8  java/gradle/catalog  org.bouncycastle:bcutil-jdk18on
+       -> pkg:maven/org.bouncycastle/bcutil-jdk18on  scope=-  low
+  gradle/libs.versions.toml:9  java/gradle/catalog  org.bouncycastle:bctls-jdk18on
+       -> pkg:maven/org.bouncycastle/bctls-jdk18on  scope=-  low
+groovy/match
+  build.gradle:7  java/gradle/dependency  org.bouncycastle:bcprov-jdk18on:1.78
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on@1.78  scope=api  low
+  build.gradle:8  java/gradle/dependency  com.nimbusds:nimbus-jose-jwt:9.40
+       -> pkg:maven/com.nimbusds/nimbus-jose-jwt@9.40  scope=implementation  low
+  build.gradle:9  java/gradle/dependency  org.bouncycastle:bcpkix-jdk18on:1.78
+       -> pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.78  scope=testImplementation  low
+  build.gradle:10  java/gradle/dependency  org.conscrypt:conscrypt-openjdk-uber:2.5.2
+       -> pkg:maven/org.conscrypt/conscrypt-openjdk-uber@2.5.2  scope=runtimeOnly  low
+  build.gradle:14  java/gradle/dependency  org.bouncycastle:bcutil-jdk18on:1.78@jar
+       -> pkg:maven/org.bouncycastle/bcutil-jdk18on@1.78  scope=implementation  low
+groovy/no-match
+  build.gradle:6  java/gradle/dependency  org.bouncycastle:bcprov-jdk18on:$versions.bouncycastle
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on  scope=implementation  low
+  build.gradle:8  java/gradle/dependency  org.bouncycastle:bcutil-jdk18on
+       -> pkg:maven/org.bouncycastle/bcutil-jdk18on  scope=implementation  low
+kotlin/match
+  build.gradle.kts:7  java/gradle/dependency  org.bouncycastle:bcprov-jdk18on:1.78
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on@1.78  scope=implementation  low
+  build.gradle.kts:8  java/gradle/dependency  com.google.crypto.tink:tink:1.15.0
+       -> pkg:maven/com.google.crypto.tink/tink@1.15.0  scope=api  low
+  build.gradle.kts:9  java/gradle/dependency  io.jsonwebtoken:jjwt-api:0.12.6
+       -> pkg:maven/io.jsonwebtoken/jjwt-api@0.12.6  scope=testImplementation  low
+kotlin/no-match
+  build.gradle.kts:8  java/gradle/dependency  org.bouncycastle:bcprov-jdk18on
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on  scope=implementation  low
+  build.gradle.kts:9  java/gradle/dependency  org.bouncycastle:bcpkix-jdk18on:${libs.versions.bouncycastle.get()}
+       -> pkg:maven/org.bouncycastle/bcpkix-jdk18on  scope=implementation  low
+lockfile/match
+  build.gradle:3  java/gradle/dependency  org.bouncycastle:bcprov-jdk18on
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on@1.78  scope=implementation  low
+  gradle.lockfile:4  java/gradle/lockfile  org.bouncycastle:bcprov-jdk18on:1.78
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on@1.78  scope=compileClasspath,runtimeClasspath  low
+  gradle.lockfile:5  java/gradle/lockfile  org.bouncycastle:bcutil-jdk18on:1.78
+       -> pkg:maven/org.bouncycastle/bcutil-jdk18on@1.78  scope=runtimeClasspath  low
+lockfile/no-match
+  build.gradle:3  java/gradle/dependency  org.bouncycastle:bcprov-jdk18on
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on  scope=implementation  low
+map/match
+  app/build.gradle.kts:3  java/gradle/dependency  org.bouncycastle:bcpkix-jdk18on:1.78
+       -> pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.78  scope=implementation  low
+  build.gradle:3  java/gradle/dependency  org.bouncycastle:bcprov-jdk18on:1.78
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on@1.78  scope=implementation  low
+  build.gradle:4  java/gradle/dependency  org.conscrypt:conscrypt-openjdk-uber:2.5.2
+       -> pkg:maven/org.conscrypt/conscrypt-openjdk-uber@2.5.2  scope=testImplementation  low
+map/no-match
+  build.gradle:6  java/gradle/dependency  org.bouncycastle:bcprov-jdk18on
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on  scope=implementation  low
+variable/match
+  core/build.gradle:5  java/gradle/dependency  org.bouncycastle:bcprov-jdk18on:$bouncycastleVersion
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on@1.78  scope=api  low
+  core/build.gradle:6  java/gradle/dependency  com.google.crypto.tink:tink:${tinkVersion}
+       -> pkg:maven/com.google.crypto.tink/tink@1.15.0  scope=api  low
+  core/build.gradle:7  java/gradle/dependency  com.nimbusds:nimbus-jose-jwt:$nimbusVersion
+       -> pkg:maven/com.nimbusds/nimbus-jose-jwt@9.40  scope=api  low
+  tls/build.gradle.kts:5  java/gradle/dependency  org.conscrypt:conscrypt-openjdk-uber:$conscryptVersion
+       -> pkg:maven/org.conscrypt/conscrypt-openjdk-uber@2.5.2  scope=implementation  low
+  tls/build.gradle.kts:6  java/gradle/dependency  org.bouncycastle:bcpkix-jdk18on:$bouncycastleVersion
+       -> pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.78  scope=implementation  low
+variable/no-match
+  core/build.gradle:10  java/gradle/dependency  org.bouncycastle:bcprov-jdk18on:$bouncycastleVersion
+       -> pkg:maven/org.bouncycastle/bcprov-jdk18on  scope=api  low
+  core/build.gradle:11  java/gradle/dependency  org.bouncycastle:bcutil-jdk18on:$sharedVersion
+       -> pkg:maven/org.bouncycastle/bcutil-jdk18on  scope=api  low
+  core/build.gradle:12  java/gradle/dependency  com.google.crypto.tink:tink:$tinkVersion
+       -> pkg:maven/com.google.crypto.tink/tink  scope=api  low
+  core/build.gradle:13  java/gradle/dependency  org.conscrypt:conscrypt-openjdk-uber:$conscryptVersion
+       -> pkg:maven/org.conscrypt/conscrypt-openjdk-uber  scope=api  low
+  samples/demo/build.gradle:3  java/gradle/dependency  org.bouncycastle:bcpkix-jdk18on:$pkixVersion
+       -> pkg:maven/org.bouncycastle/bcpkix-jdk18on  scope=implementation  low

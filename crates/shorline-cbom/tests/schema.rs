@@ -14,7 +14,9 @@ use shorline_core::{
     Algorithm, Confidence, Digest, Finding, FindingKind, Function, KeyDerivation, Library,
     LineNumber, Location, Mode, Padding, Parameters, Primitive, RuleId, walk,
 };
-use shorline_java::{Analyzer, MavenAnalyzer, Pom, is_pom};
+use shorline_java::{
+    Analyzer, GradleAnalyzer, GradleFile, MavenAnalyzer, Pom, is_gradle_file, is_pom,
+};
 
 fn parse(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
@@ -323,6 +325,56 @@ fn the_document_for_the_maven_fixtures_passes_the_official_schema() {
             == "pkg:maven/org.bouncycastle/bcpkix-jdk18on@%5B1.78%2C2.0%29"),
         "{components:?}"
     );
+}
+
+/// The same for Gradle: every fixture tree of build scripts, catalogs and
+/// lockfiles.
+#[test]
+fn the_document_for_the_gradle_fixtures_passes_the_official_schema() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../shorline-java/tests/gradle");
+    let analyzer = GradleAnalyzer::new().unwrap();
+    let mut trees: BTreeMap<PathBuf, Vec<GradleFile>> = BTreeMap::new();
+    // The trees also hold files a scan leaves alone, such as
+    // `buildscript-gradle.lockfile`.
+    for file in walk(&root).unwrap().files {
+        let tree: PathBuf = file.components().take(2).collect();
+        let relative = file.strip_prefix(&tree).unwrap();
+        if is_gradle_file(relative) {
+            let read = analyzer
+                .read(relative, &fs::read(root.join(&file)).unwrap())
+                .unwrap();
+            trees.entry(tree).or_default().push(read);
+        }
+    }
+    let findings: Vec<Finding> = trees
+        .values()
+        .flat_map(|files| analyzer.findings(files))
+        .collect();
+    assert_eq!(trees.len(), 12);
+
+    let document = document(&findings, &full_options());
+
+    assert_eq!(schema_errors(&document), Vec::<String>::new());
+    let components = document["components"].as_array().unwrap();
+    let bcprov = components
+        .iter()
+        .find(|component| component["bom-ref"] == "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.78")
+        .unwrap();
+    let scopes: Vec<&str> = bcprov["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|property| property["name"] == "shorline:scope")
+        .map(|property| property["value"].as_str().unwrap())
+        .collect();
+    for scope in [
+        "api",
+        "compileClasspath",
+        "implementation",
+        "runtimeClasspath",
+    ] {
+        assert!(scopes.contains(&scope), "{scopes:?}");
+    }
 }
 
 #[test]

@@ -1,0 +1,7 @@
+// An exclusion names a library but declares none; a version from a map is not known.
+dependencies {
+    implementation(group: 'org.harborline', name: 'harbor-core', version: '2.0') {
+        exclude group: 'org.bouncycastle', module: 'bcprov-jdk15on'
+    }
+    implementation group: 'org.bouncycastle', name: 'bcprov-jdk18on', version: versions.bouncycastle
+}

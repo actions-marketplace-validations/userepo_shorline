@@ -26,8 +26,13 @@ impl LibraryEntry {
         format!("{}: {}", self.name, self.about)
     }
 
+    /// Whether the entry is the library at these coordinates. Where the
+    /// entry is a whole group, the artifact still has to be a name: one
+    /// that is empty, not worked out, or a pattern such as `*` is no
+    /// library.
     fn covers(&self, group: &str, artifact: &str) -> bool {
         self.group == group
+            && is_coordinate(artifact)
             && self
                 .artifacts
                 .as_ref()
@@ -124,6 +129,11 @@ impl LibraryTable {
             .iter()
             .find(|entry| entry.covers(group, artifact))
     }
+
+    /// Whether some library of the table is published under `group`.
+    pub(crate) fn has_group(&self, group: &str) -> bool {
+        self.entries.iter().any(|entry| entry.group == group)
+    }
 }
 
 /// Whether two entries could both match one artifact.
@@ -210,6 +220,10 @@ mod tests {
         .unwrap();
 
         assert!(libraries.find("org.a", "anything").is_some());
+        // A whole group still needs an artifact name.
+        for artifact in ["", "*", ".*", "a b", "${a}", "a\0"] {
+            assert!(libraries.find("org.a", artifact).is_none(), "{artifact}");
+        }
         assert!(libraries.find("org.b", "b-core").is_some());
         assert!(libraries.find("org.b", "b-core-extra").is_none());
         assert!(libraries.find("org.b", "b").is_none());

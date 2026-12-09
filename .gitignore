@@ -4,5 +4,10 @@
 .idea/
 .vscode/
 
+# Gradle's cache and reports, which an editor's Gradle import leaves beside
+# the build scripts under tests/. The reports hold paths of the machine.
+.gradle/
+/crates/*/tests/**/build/
+
 # insta: a snapshot that did not match, awaiting review
 *.snap.new

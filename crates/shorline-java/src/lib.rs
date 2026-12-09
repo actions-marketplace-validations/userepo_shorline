@@ -68,9 +68,19 @@
 //! table of about twenty that ships inside the crate. Each [`Pom`] is read
 //! on its own, then the analyzer works out versions across all of them;
 //! [`MavenAnalyzer::findings`] says how, and what it leaves unknown.
+//!
+//! # Gradle build files
+//!
+//! A [`GradleAnalyzer`] does the same for Gradle builds: the dependencies
+//! that build scripts in either DSL declare, the libraries of version
+//! catalogs, and what each `gradle.lockfile` says Gradle resolved, which
+//! includes libraries other libraries bring in.
+//! [`GradleAnalyzer::findings`] says how versions are found.
 
 mod analyzer;
+mod gradle;
 mod libraries;
+mod lines;
 mod maven;
 mod names;
 mod rules;
@@ -79,9 +89,15 @@ mod scope;
 #[doc(inline)]
 pub use analyzer::{Analyzer, Scan, ScanError};
 #[doc(inline)]
-pub use maven::{MAX_BUILD_FILE_BYTES, MavenAnalyzer, Pom, PomError, is_pom};
+pub use gradle::{GradleAnalyzer, GradleError, GradleFile, is_gradle_file};
+#[doc(inline)]
+pub use maven::{MavenAnalyzer, Pom, PomError, is_pom};
 #[doc(inline)]
 pub use rules::RuleError;
+
+/// The largest build file Shorline reads, in bytes. A larger file is
+/// skipped: real build files are well under 1 MB.
+pub const MAX_BUILD_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The rules that ship with Shorline: the JCA's, then BouncyCastle's.
 const RULES: &str = concat!(

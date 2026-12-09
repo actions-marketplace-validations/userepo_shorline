@@ -1,0 +1,5 @@
+// The version comes from the lockfile beside the script.
+dependencies {
+    implementation 'org.bouncycastle:bcprov-jdk18on'
+    implementation 'org.harborline:harbor-core:2.0'
+}

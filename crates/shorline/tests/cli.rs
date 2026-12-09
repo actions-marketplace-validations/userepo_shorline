@@ -222,6 +222,159 @@ fn scan_reports_the_crypto_libraries_poms_declare() {
     );
 }
 
+#[test]
+fn scan_reports_the_crypto_libraries_gradle_files_name() {
+    let root = fresh_tree("cli-gradle");
+    fs::write(root.join("build.gradle"), "ext.bcVersion = '1.86'\n").unwrap();
+    fs::create_dir_all(root.join("app")).unwrap();
+    fs::write(
+        root.join("app/build.gradle.kts"),
+        "dependencies {\n    implementation(\"org.bouncycastle:bcprov-jdk18on:$bcVersion\")\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/gradle.lockfile"),
+        "org.bouncycastle:bcprov-jdk18on:1.86=compileClasspath,runtimeClasspath\n\
+         org.bouncycastle:bcutil-jdk18on:1.86=runtimeClasspath\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("gradle")).unwrap();
+    fs::write(
+        root.join("gradle/libs.versions.toml"),
+        "[libraries]\nbcpkix = \"org.bouncycastle:bcpkix-jdk18on:1.86\"\n",
+    )
+    .unwrap();
+    // Neither is read: a catalog that is not TOML, and a script that is
+    // not UTF-8.
+    fs::write(root.join("gradle/broken.versions.toml"), "[libraries").unwrap();
+    fs::create_dir_all(root.join("legacy")).unwrap();
+    fs::write(
+        root.join("legacy/build.gradle"),
+        b"// Fran\xe7ois\napi 'org.bouncycastle:bctls-jdk18on:1.86'\n",
+    )
+    .unwrap();
+    // The build's own plugins: not a Gradle file Shorline reads.
+    fs::write(
+        root.join("buildscript-gradle.lockfile"),
+        "org.bouncycastle:bcpg-jdk18on:1.86=classpath\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
+        .arg("scan")
+        .arg(&root)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("warning: "))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{stderr}");
+    assert!(
+        warnings[0].contains("broken.versions.toml: not readable as a version catalog"),
+        "{stderr}"
+    );
+    assert!(
+        warnings[1].contains("build.gradle: not UTF-8 text"),
+        "{stderr}"
+    );
+    // `Main.java`, the two scripts, the lockfile and the catalog; one
+    // declaration, two lockfile lines and one catalog entry.
+    assert!(
+        stderr.contains("files scanned: 5, skipped: 2, findings: 4"),
+        "{stderr}"
+    );
+    let bom: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let refs: Vec<&str> = bom["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|component| component["bom-ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        refs,
+        [
+            "pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.86",
+            "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86",
+            "pkg:maven/org.bouncycastle/bcutil-jdk18on@1.86",
+        ]
+    );
+    let bcprov = &bom["components"][1];
+    assert_eq!(
+        bcprov["evidence"]["occurrences"],
+        serde_json::json!([
+            {
+                "location": "app/build.gradle.kts",
+                "line": 2,
+                "symbol": "org.bouncycastle:bcprov-jdk18on:$bcVersion",
+            },
+            {
+                "location": "app/gradle.lockfile",
+                "line": 1,
+                "symbol": "org.bouncycastle:bcprov-jdk18on:1.86",
+            },
+        ])
+    );
+    let scopes: Vec<&str> = bcprov["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|property| property["name"] == "shorline:scope")
+        .map(|property| property["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        scopes,
+        ["compileClasspath", "implementation", "runtimeClasspath"]
+    );
+}
+
+#[test]
+fn a_gradle_file_that_is_skipped_still_ends_its_build() {
+    let root = fresh_tree("cli-gradle-skipped");
+    fs::write(root.join("build.gradle"), "ext.bcVersion = '1.60'\n").unwrap();
+    fs::create_dir_all(root.join("samples/demo/app")).unwrap();
+    // Not UTF-8, so not read; the build under it is still its own.
+    fs::write(
+        root.join("samples/demo/settings.gradle"),
+        b"// Fran\xe7ois\nrootProject.name = 'demo'\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("samples/demo/app/build.gradle"),
+        "dependencies { api \"org.bouncycastle:bcprov-jdk18on:$bcVersion\" }\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_shorline"))
+        .arg("scan")
+        .arg(&root)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("settings.gradle: not UTF-8 text"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("files scanned: 3, skipped: 1, findings: 1"),
+        "{stderr}"
+    );
+    let bom: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let refs: Vec<&str> = bom["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|component| component["bom-ref"].as_str().unwrap())
+        .collect();
+    // No version: the outer build's 1.60 is not this build's.
+    assert_eq!(refs, ["pkg:maven/org.bouncycastle/bcprov-jdk18on"]);
+}
+
 /// Scans `root` on `threads` threads: its CBOM, without what changes on
 /// every run, and its standard error.
 fn scan_on(root: &Path, threads: usize) -> (serde_json::Value, String) {
