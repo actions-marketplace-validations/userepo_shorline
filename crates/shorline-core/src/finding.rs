@@ -84,9 +84,17 @@ impl Location {
     }
 
     /// The path with forward slashes on every platform, as reports record it.
+    ///
+    /// Only on Windows is a backslash a separator. Elsewhere it may be part
+    /// of a file's name, and stays.
     #[must_use]
     pub fn path_string(&self) -> String {
-        self.path.to_string_lossy().replace('\\', "/")
+        let path = self.path.to_string_lossy();
+        if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path.into_owned()
+        }
     }
 }
 
@@ -304,6 +312,17 @@ mod tests {
         let location = Location::new(PathBuf::from("src").join("Main.java"))
             .with_line(LineNumber::new(7).unwrap());
         assert_eq!(location.to_string(), "src/Main.java:7");
+    }
+
+    #[test]
+    fn a_backslash_separates_names_only_on_windows() {
+        let location = Location::new(r"a\b.java");
+        let expected = if cfg!(windows) {
+            "a/b.java"
+        } else {
+            r"a\b.java"
+        };
+        assert_eq!(location.path_string(), expected);
     }
 
     #[test]

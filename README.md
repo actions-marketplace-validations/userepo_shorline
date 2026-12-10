@@ -6,7 +6,7 @@ Status: early development
 
 ## What works today
 
-- `shorline scan` walks a directory, skipping hidden files and what `.gitignore` excludes. It prints a table, writes a CycloneDX 1.6 CBOM in JSON, and can fail a build.
+- `shorline scan` walks a directory, skipping hidden files and what `.gitignore` excludes. It prints a table, writes a CycloneDX 1.6 CBOM in JSON and a SARIF file for GitHub code scanning, and can fail a build.
 - In Java source, it finds the calls that pick an algorithm by name: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`, `KeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator` and `KEM`, and curves chosen with `new ECGenParameterSpec(...)`.
 - It finds BouncyCastle's own classes: engines, key wraps, integrated encryption, modes, paddings, signers, key agreement, KEMs, key pair generators, MACs, digests and named curves. An engine, signer, digest or MAC built inline as an argument of the class that uses it counts as one use: `new GCMBlockCipher(new AESEngine())` is AES in GCM.
 - It reads a name written as a literal, as a constant declared in the same file, or as a local variable set once.
@@ -84,13 +84,14 @@ shorline scan path/to/project --cbom cbom.cdx.json
 | Option | Effect |
 | --- | --- |
 | `--cbom <file>` | Writes the CBOM. |
+| `--sarif <file>` | Writes the calls that need attention as SARIF 2.1.0, for GitHub code scanning. |
 | `--markdown <file>` | Writes the table as Markdown, up to 100 rows. |
 | `--exclude <pattern>` | Leaves out what is found in matching paths. May be repeated. |
 | `--fail-on weak-now` | Fails the scan if a call uses an algorithm that is weak now. |
 | `--fail-on quantum-vulnerable` | Fails the scan if a call uses one that is quantum-vulnerable or weak now. |
 | `--fail-on-skipped` | Fails the scan if a file or directory was skipped, or a Java file has syntax errors. |
 
-Both `--cbom` and `--markdown` replace the file. `--cbom -` and `--markdown -` write to standard output in place of the table. Use that to add the table to a GitHub job summary:
+`--cbom`, `--sarif` and `--markdown` each replace their file, and each needs a file of its own. One of them may be `-`, which writes to standard output in place of the table. Use that to add the table to a GitHub job summary:
 
 ```sh
 shorline scan --markdown - >> "$GITHUB_STEP_SUMMARY"
@@ -136,6 +137,40 @@ Each crypto library a build file declares, at each version, is a component of ty
 - Signatures and password-based keys built on one of those hashes, and HMAC over MD2 or MD4.
 
 HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBKDF2 over either, since it uses HMAC, nor a key-derivation function that turns a shared secret into a key, such as the one in `ECDHwithSHA1KDF`, in SM2 encryption or in `ECIES`, which BouncyCastle runs with SHA-1 unless the name gives another hash.
+
+## Code scanning on GitHub
+
+`--sarif` writes one result for each call that is `quantum-vulnerable` or `weak-now`. Upload the file with GitHub's `upload-sarif` action, and the results show as code scanning alerts and as annotations on pull requests:
+
+```yaml
+permissions:
+  security-events: write
+  contents: read
+steps:
+  - uses: actions/checkout@v6
+  - run: shorline scan --sarif shorline.sarif
+  - uses: github/codeql-action/upload-sarif@v4
+    with:
+      sarif_file: shorline.sarif
+```
+
+Code scanning is free on public repositories. A private one needs GitHub Code Security, and its workflow also needs `actions: read`.
+
+Calls with an `unknown` algorithm, constants and libraries are not in the file; the table and the CBOM list them.
+
+A rule names the problem, so that filtering alerts by rule answers a question such as "where is SHA-1 used?":
+
+| Rules | Severity on GitHub | Fails a pull request check by default |
+| --- | --- | --- |
+| `weak-now/` plus `md2`, `md4`, `md5`, `sha-1`, `des`, `3des`, `rc2`, `rc4` or `short-key` | High (7.5) | Yes |
+| `quantum-vulnerable/` plus `rsa`, `dsa`, `dh`, `mqv`, `elgamal`, `dhies`, `ec`, `ecdsa`, `ecdh`, `ecmqv`, `ecnr`, `ecies`, `eddsa` or `sm2` | Medium (5.0) | No |
+
+- A `weak-now` result takes the rule of what makes it weak: `SHA1withRSA` is under `weak-now/sha-1`, RSA with a 1024-bit key under `weak-now/short-key`, and integrated encryption with 3DES under `weak-now/3des`. So `quantum-vulnerable/rsa` lists the RSA calls with no such problem; the CBOM lists every RSA call.
+- To fail pull requests on quantum-vulnerable calls too, set the threshold of the code scanning rule in a GitHub ruleset to "Medium or higher".
+- Each result carries the rule that detected the call as the property `shorline:rule`, and the algorithm's name in the CBOM as `shorline:algorithm`.
+- An alert's message names the algorithm as the CBOM does, such as `RSA-2048`. A name with anything but letters, digits, `-`, `_`, `/`, `.` and `+` can only come from text in the scanned code, such as a curve's name. The message then names the family, such as `EC`, so that nothing from the code can show as a link in an alert.
+- Paths start at the root of the git repository, since GitHub reads them from there. That is the scanned directory, if it has a `.git` in it, or else the nearest directory above it that does. A submodule has a `.git` of its own, so the paths of a scan inside one start at the submodule: upload such a scan from the submodule's own repository. Outside a repository they start at the scanned directory.
+- GitHub takes at most 25,000 results in a file. Past that, Shorline keeps the `weak-now` results first and warns how many it left out.
 
 ## License
 

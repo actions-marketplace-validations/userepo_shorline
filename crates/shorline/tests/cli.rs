@@ -944,7 +944,12 @@ fn a_name_from_the_tree_is_no_command_to_a_ci_runner() {
         "class Keys { Object a() throws Exception { return java.security.KeyFactory.getInstance(\"##vso[task.complete]x\"); } }\n",
     )
     .unwrap();
-    for options in [&[][..], &["--markdown", "-"], &["--cbom", "-"]] {
+    for options in [
+        &[][..],
+        &["--markdown", "-"],
+        &["--cbom", "-"],
+        &["--sarif", "-"],
+    ] {
         let (code, stdout, stderr) = run(&root, options);
         assert_eq!(code, Some(0), "{stderr}");
         for text in [&stdout, &stderr] {
@@ -985,4 +990,182 @@ fn a_file_name_starts_no_line_of_the_log() {
             "{text}"
         );
     }
+}
+
+/// The rule, the path and the line of each result in a SARIF document.
+fn sarif_results(document: &str) -> Vec<(String, String, u64)> {
+    let log: serde_json::Value = serde_json::from_str(document).unwrap();
+    let text = |value: &serde_json::Value, path: &str| {
+        value.pointer(path).unwrap().as_str().unwrap().to_owned()
+    };
+    let results = log.pointer("/runs/0/results").unwrap().as_array().unwrap();
+    results
+        .iter()
+        .map(|result| {
+            let place = result.pointer("/locations/0/physicalLocation").unwrap();
+            let line = place.pointer("/region/startLine").unwrap();
+            (
+                text(result, "/ruleId"),
+                text(place, "/artifactLocation/uri"),
+                line.as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn scan_writes_sarif_with_paths_from_the_root_of_the_repository() {
+    let root = gated_tree("cli-sarif");
+    // The tree is a repository of its own, whatever holds the target
+    // directory.
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let result = |rule: &str, path: &str| (rule.to_owned(), path.to_owned(), 1);
+
+    let (code, stdout, stderr) = run(&root, &["--sarif", "-"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        sarif_results(&stdout),
+        [
+            result("quantum-vulnerable/rsa", "app/src/main/java/Keys.java"),
+            result("weak-now/md5", "app/src/test/java/SumTest.java"),
+        ]
+    );
+    // The document takes the place of the table.
+    assert!(!stdout.contains("FIRST SEEN"), "{stdout}");
+
+    // A scan of a directory inside the repository names the same files.
+    let file = root.join("out.sarif");
+    let options = ["--sarif", file.to_str().unwrap(), "--fail-on", "weak-now"];
+    let (code, stdout, stderr) = run(&root.join("app").join("src"), &options);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stdout.contains("FIRST SEEN"), "{stdout}");
+    assert_eq!(
+        sarif_results(&fs::read_to_string(&file).unwrap()),
+        [
+            result("quantum-vulnerable/rsa", "app/src/main/java/Keys.java"),
+            result("weak-now/md5", "app/src/test/java/SumTest.java"),
+        ]
+    );
+
+    // What `--exclude` leaves out is no result.
+    let (code, stdout, stderr) = run(&root, &["--sarif", "-", "--exclude", "**/src/test/"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        sarif_results(&stdout),
+        [result(
+            "quantum-vulnerable/rsa",
+            "app/src/main/java/Keys.java"
+        )]
+    );
+}
+
+#[test]
+fn every_pair_of_outputs_needs_two_places() {
+    let root = gated_tree("cli-output-pairs");
+    let file = root.join("out.txt");
+    let file = file.to_str().unwrap();
+    for (options, message) in [
+        (
+            &["--cbom", "-", "--sarif", "-"][..],
+            "--cbom and --sarif would both write to standard output",
+        ),
+        (
+            &["--sarif", "-", "--markdown", "-"],
+            "--sarif and --markdown would both write to standard output",
+        ),
+        (
+            &["--sarif", file, "--cbom", file],
+            "--cbom and --sarif would both write to ",
+        ),
+        (
+            &["--markdown", file, "--sarif", file],
+            "--sarif and --markdown would both write to ",
+        ),
+        (
+            &["--cbom", "a.json", "--sarif", file, "--markdown", file],
+            "--sarif and --markdown would both write to ",
+        ),
+    ] {
+        let (code, stdout, stderr) = run(&root, options);
+        assert_eq!(code, Some(2), "{options:?}: {stderr}");
+        assert_eq!(stdout, "", "{options:?}");
+        assert!(stderr.contains(message), "{options:?}: {stderr}");
+        assert!(!Path::new(file).exists(), "{options:?}");
+    }
+
+    // Three places are fine, and one of them may be standard output.
+    let sarif = root.join("out.sarif");
+    let cbom = root.join("out.cdx.json");
+    let options = [
+        "--sarif",
+        sarif.to_str().unwrap(),
+        "--cbom",
+        cbom.to_str().unwrap(),
+        "--markdown",
+        "-",
+    ];
+    let (code, stdout, stderr) = run(&root, &options);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.starts_with("## Shorline\n"), "{stdout}");
+    assert_eq!(sarif_results(&fs::read_to_string(&sarif).unwrap()).len(), 2);
+    let bom: serde_json::Value = serde_json::from_slice(&fs::read(&cbom).unwrap()).unwrap();
+    assert_eq!(bom["bomFormat"], "CycloneDX");
+}
+
+#[test]
+fn names_from_the_tree_are_data_in_the_sarif_file() {
+    let root = fresh_tree("cli-sarif-hostile");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let directory = root.join("a b").join("##[set-output name=v;]x");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(
+        directory.join("Keys.java"),
+        "class Keys { Object a() { return new java.security.spec.ECGenParameterSpec(\"##[x](1){0}\"); } }\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run(&root, &["--sarif", "-"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    // No command to a CI runner, in a log that shows the document.
+    assert!(!stdout.contains("##"), "{stdout}");
+    let log: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let result = &log["runs"][0]["results"][0];
+    // A name that could be markup is not in the message.
+    assert_eq!(result["message"]["text"], "EC is quantum-vulnerable.");
+    assert_eq!(result["properties"]["shorline:algorithm"], "EC-##[x](1){0}");
+    assert_eq!(
+        result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        "a%20b/%23%23%5Bset-output%20name%3Dv%3B%5Dx/Keys.java"
+    );
+}
+
+#[test]
+fn past_the_limit_of_github_the_sarif_file_keeps_the_most_urgent_results() {
+    let root = fresh_tree("cli-sarif-limit");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let mut source = "class Keys { void a() throws Exception {\n".to_owned();
+    for _ in 0..25_001 {
+        source.push_str("java.security.KeyFactory.getInstance(\"RSA\");\n");
+    }
+    source.push_str("java.security.MessageDigest.getInstance(\"MD5\"); } }\n");
+    fs::write(root.join("Keys.java"), source).unwrap();
+    let file = root.join("out.sarif");
+
+    let (code, _, stderr) = run(&root, &["--sarif", file.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.contains(
+            "warning: the SARIF file holds the 25000 most urgent results, the most GitHub \
+             takes; 2 more are left out\n"
+        ),
+        "{stderr}"
+    );
+    let results = sarif_results(&fs::read_to_string(&file).unwrap());
+    assert_eq!(results.len(), 25_000);
+    let result = |rule: &str, line| (rule.to_owned(), "Keys.java".to_owned(), line);
+    assert_eq!(results.first(), Some(&result("weak-now/md5", 25_003)));
+    assert_eq!(results.get(1), Some(&result("quantum-vulnerable/rsa", 2)));
+    assert_eq!(
+        results.last(),
+        Some(&result("quantum-vulnerable/rsa", 25_000))
+    );
 }

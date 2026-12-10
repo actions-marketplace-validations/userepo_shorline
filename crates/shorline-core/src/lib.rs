@@ -3,7 +3,8 @@
 //! An analyzer reads source or build files and reports each use of
 //! cryptography as a [`Finding`]: an algorithm seen in source, or a
 //! [`Library`] a build file declares. A [`Policy`] gives each algorithm a
-//! [`Verdict`]. Writers (the CBOM and SARIF crates) take findings and
+//! [`Verdict`], and says why as a [`Concern`]. Writers (the CBOM crate, and the
+//! SARIF writer of the command line) take findings and
 //! never look at source files themselves.
 //!
 //! [`walk()`] lists the files of a tree, honoring `.gitignore`. [`Exclude`]
@@ -28,6 +29,6 @@ pub use finding::{Confidence, Finding, FindingKind, LineNumber, Location, RuleId
 #[doc(inline)]
 pub use library::{Ecosystem, Library};
 #[doc(inline)]
-pub use policy::{Policy, Verdict};
+pub use policy::{Concern, Policy, Verdict};
 #[doc(inline)]
 pub use walk::{Listing, Skipped, WalkError, walk};

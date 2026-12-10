@@ -81,23 +81,40 @@ impl Policy {
         let Some(algorithm) = algorithm else {
             return Verdict::Unknown;
         };
+        match (self.concern(algorithm, parameters), algorithm) {
+            (Some(concern), _) => concern.verdict(),
+            (None, Algorithm::Other(_)) => Verdict::Unknown,
+            (None, _) => Verdict::Fine,
+        }
+    }
+
+    /// Why a use of `algorithm` configured with `parameters` needs
+    /// attention; `None` when nothing known is wrong with it.
+    ///
+    /// Where more than one reason holds, the first of these is given: the
+    /// broken hash a scheme is built on, the weak cipher integrated
+    /// encryption uses, then the algorithm itself or its short key.
+    /// [`Policy::verdict`] says when each holds.
+    #[must_use]
+    pub fn concern(&self, algorithm: &Algorithm, parameters: &Parameters) -> Option<Concern> {
         let collisions_harmless = *algorithm == Algorithm::Hmac
             || parameters.derivation == Some(KeyDerivation::Pbkdf2)
             || parameters.kdf.is_some();
-        let on_broken_hash = match parameters.digest.as_ref().map(|digest| &digest.algorithm) {
+        let hash = parameters.digest.as_ref().map(|digest| &digest.algorithm);
+        let on_broken_hash = match hash {
             Some(Algorithm::Md2 | Algorithm::Md4) => true,
             Some(Algorithm::Md5 | Algorithm::Sha1) => !collisions_harmless,
             _ => false,
         };
-        if on_broken_hash {
-            return Verdict::WeakNow;
+        if let Some(hash) = hash.filter(|_| on_broken_hash) {
+            return Some(Concern::Weak(hash.clone()));
         }
         // The cipher inside integrated encryption is rated as it is alone.
-        let on_weak_cipher = parameters.cipher.as_ref().is_some_and(|cipher| {
+        let weak_cipher = parameters.cipher.as_ref().filter(|cipher| {
             self.verdict(Some(cipher), &Parameters::default()) == Verdict::WeakNow
         });
-        if on_weak_cipher {
-            return Verdict::WeakNow;
+        if let Some(cipher) = weak_cipher {
+            return Some(Concern::Weak(cipher.clone()));
         }
         match algorithm {
             Algorithm::Md2
@@ -107,16 +124,16 @@ impl Policy {
             | Algorithm::Des
             | Algorithm::TripleDes
             | Algorithm::Rc2
-            | Algorithm::Rc4 => Verdict::WeakNow,
+            | Algorithm::Rc4 => Some(Concern::Weak(algorithm.clone())),
             Algorithm::Rsa
             | Algorithm::Dsa
             | Algorithm::Dh
             | Algorithm::Mqv
             | Algorithm::Dhies
-            | Algorithm::ElGamal => match parameters.key_size {
-                Some(bits) if bits < self.min_modulus_bits => Verdict::WeakNow,
-                _ => Verdict::QuantumVulnerable,
-            },
+            | Algorithm::ElGamal => Some(match parameters.key_size {
+                Some(bits) if bits < self.min_modulus_bits => Concern::ShortKey,
+                _ => Concern::QuantumVulnerable(algorithm.clone()),
+            }),
             Algorithm::Ec
             | Algorithm::Ecdsa
             | Algorithm::EdDsa
@@ -124,7 +141,7 @@ impl Policy {
             | Algorithm::Ecdh
             | Algorithm::Ecmqv
             | Algorithm::Ecies
-            | Algorithm::Sm2 => Verdict::QuantumVulnerable,
+            | Algorithm::Sm2 => Some(Concern::QuantumVulnerable(algorithm.clone())),
             Algorithm::Sha2
             | Algorithm::Sha3
             | Algorithm::Aes
@@ -133,8 +150,33 @@ impl Policy {
             | Algorithm::Poly1305
             | Algorithm::MlKem
             | Algorithm::MlDsa
-            | Algorithm::SlhDsa => Verdict::Fine,
-            Algorithm::Other(_) => Verdict::Unknown,
+            | Algorithm::SlhDsa
+            | Algorithm::Other(_) => None,
+        }
+    }
+}
+
+/// Why a use of cryptography needs attention.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Concern {
+    /// This algorithm is broken or too weak today. It is the one in use,
+    /// the hash a scheme is built on, or the cipher integrated encryption
+    /// encrypts with.
+    Weak(Algorithm),
+    /// The key's modulus is shorter than [`Policy::min_modulus_bits`].
+    ShortKey,
+    /// A quantum computer breaks this algorithm, the one in use.
+    QuantumVulnerable(Algorithm),
+}
+
+impl Concern {
+    /// The verdict this reason gives.
+    #[must_use]
+    pub fn verdict(&self) -> Verdict {
+        match self {
+            Self::Weak(_) | Self::ShortKey => Verdict::WeakNow,
+            Self::QuantumVulnerable(_) => Verdict::QuantumVulnerable,
         }
     }
 }
@@ -182,6 +224,56 @@ mod tests {
             ),
             Verdict::QuantumVulnerable
         );
+    }
+
+    #[test]
+    fn a_concern_names_the_first_reason_in_the_order_hash_cipher_algorithm() {
+        let policy = Policy::default();
+        let concern =
+            |algorithm: Algorithm, parameters: Parameters| policy.concern(&algorithm, &parameters);
+        let plain = Parameters::default;
+        let md5 = || plain().with_digest(Digest::new(Algorithm::Md5));
+        let weak = |algorithm| Some(Concern::Weak(algorithm));
+
+        // The hash comes before a short key and before a weak cipher.
+        assert_eq!(
+            concern(Algorithm::Rsa, md5().with_key_size(1024)),
+            weak(Algorithm::Md5)
+        );
+        assert_eq!(
+            concern(Algorithm::Ecies, md5().with_cipher(Algorithm::TripleDes)),
+            weak(Algorithm::Md5)
+        );
+        // The cipher comes before the short key of the scheme around it.
+        assert_eq!(
+            concern(
+                Algorithm::Dhies,
+                plain().with_cipher(Algorithm::Des).with_key_size(1024)
+            ),
+            weak(Algorithm::Des)
+        );
+        assert_eq!(
+            concern(Algorithm::Ecies, plain().with_cipher(Algorithm::Aes)),
+            Some(Concern::QuantumVulnerable(Algorithm::Ecies))
+        );
+        assert_eq!(concern(Algorithm::Rc4, plain()), weak(Algorithm::Rc4));
+        assert_eq!(
+            concern(Algorithm::Dsa, plain().with_key_size(1024)),
+            Some(Concern::ShortKey)
+        );
+        assert_eq!(
+            concern(Algorithm::Dsa, plain().with_key_size(2048)),
+            Some(Concern::QuantumVulnerable(Algorithm::Dsa))
+        );
+        // A hash that does no harm where it is used is no concern.
+        assert_eq!(concern(Algorithm::Hmac, md5()), None);
+        assert_eq!(concern(Algorithm::Aes, plain()), None);
+        // An algorithm with no family still has one when its hash is broken.
+        let other = || Algorithm::Other("X".to_owned());
+        assert_eq!(concern(other(), md5()), weak(Algorithm::Md5));
+        assert_eq!(concern(other(), plain()), None);
+        assert_eq!(policy.verdict(Some(&other()), &md5()), Verdict::WeakNow);
+        assert_eq!(policy.verdict(Some(&other()), &plain()), Verdict::Unknown);
     }
 
     #[test]

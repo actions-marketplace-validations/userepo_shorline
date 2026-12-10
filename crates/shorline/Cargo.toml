@@ -16,9 +16,11 @@ shorline-cbom.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+jsonschema.workspace = true
 
 [lints]
 workspace = true

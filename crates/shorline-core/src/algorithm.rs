@@ -94,7 +94,7 @@ pub enum Algorithm {
 
 impl Algorithm {
     /// Every family this model knows, which is every variant but [`Algorithm::Other`].
-    fn families() -> [Self; 31] {
+    pub fn families() -> impl Iterator<Item = Self> {
         [
             Self::Rsa,
             Self::Dsa,
@@ -128,6 +128,7 @@ impl Algorithm {
             Self::MlDsa,
             Self::SlhDsa,
         ]
+        .into_iter()
     }
 
     /// The family's name narrowed by `parameters`, such as `RSA-2048` or `AES-256-GCM`.
@@ -353,7 +354,6 @@ impl FromStr for Algorithm {
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         Self::families()
-            .into_iter()
             .find(|family| family.to_string() == name)
             .ok_or_else(|| UnknownName::new("algorithm family", name))
     }

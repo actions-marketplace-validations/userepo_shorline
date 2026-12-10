@@ -13,8 +13,8 @@ use crate::escape::{markdown_code, printable};
 /// 1 MiB; with the two limits below, this many rows stay far under it.
 const MAX_MARKDOWN_ROWS: usize = 100;
 
-/// The most characters of an algorithm's name a table shows. The terminal
-/// table pads every row to its longest name.
+/// The most characters of an algorithm's name a table or an alert shows.
+/// The terminal table pads every row to its longest name.
 const MAX_ALGORITHM_CHARS: usize = 60;
 
 /// The most characters of a path a table shows, counted from its end.
@@ -134,7 +134,7 @@ impl Report {
         lines.extend(self.rows.iter().map(|row| {
             [
                 row.verdict.to_string(),
-                printable(&row.shown_algorithm()),
+                printable(&shown_algorithm(&row.algorithm)),
                 row.uses.to_string(),
                 printable(&row.shown_place()),
             ]
@@ -186,7 +186,7 @@ impl Report {
                     format_args!(
                         "| {} | {} | {} | {} |",
                         row.verdict,
-                        markdown_code(&row.shown_algorithm()),
+                        markdown_code(&shown_algorithm(&row.algorithm)),
                         row.uses,
                         markdown_code(&row.shown_place()),
                     ),
@@ -240,13 +240,6 @@ impl Run<'_> {
 }
 
 impl Row {
-    fn shown_algorithm(&self) -> String {
-        match self.algorithm.char_indices().nth(MAX_ALGORITHM_CHARS) {
-            Some((end, _)) => format!("{}…", self.algorithm.get(..end).unwrap_or_default()),
-            None => self.algorithm.clone(),
-        }
-    }
-
     /// The path and line; of a long path, its end, which names the file.
     fn shown_place(&self) -> String {
         let (path, line) = &self.first_seen;
@@ -261,6 +254,14 @@ impl Row {
             place.push_str(&line.to_string());
         }
         place
+    }
+}
+
+/// The start of an algorithm's name, if it is long, as a report shows it.
+pub(crate) fn shown_algorithm(name: &str) -> String {
+    match name.char_indices().nth(MAX_ALGORITHM_CHARS) {
+        Some((end, _)) => format!("{}…", name.get(..end).unwrap_or_default()),
+        None => name.to_owned(),
     }
 }
 

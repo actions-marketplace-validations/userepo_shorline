@@ -1,4 +1,5 @@
-//! `shorline`: finds quantum-vulnerable cryptography in code and writes a CycloneDX CBOM.
+//! `shorline`: finds quantum-vulnerable cryptography in code and writes a
+//! CycloneDX CBOM and a SARIF file.
 //!
 //! This crate parses the arguments, walks the tree, runs the Java analyzer
 //! over each `.java` file, reads each `pom.xml` and Gradle build file for
@@ -11,6 +12,7 @@
 
 mod escape;
 mod report;
+mod sarif;
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -29,6 +31,7 @@ use shorline_java::{
 
 use crate::escape::{printable, printable_json};
 use crate::report::{Report, Run, counted};
+use crate::sarif::{MAX_RESULTS, path_in_repository, sarif};
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
@@ -56,6 +59,11 @@ struct ScanArgs {
     /// output in place of the table.
     #[arg(long, value_name = "FILE")]
     cbom: Option<PathBuf>,
+    /// Write the calls that need attention as SARIF 2.1.0 to this file, for
+    /// GitHub code scanning; `-` writes it to standard output in place of
+    /// the table. Paths in it start at the root of the git repository.
+    #[arg(long, value_name = "FILE")]
+    sarif: Option<PathBuf>,
     /// Write the table as Markdown to this file; `-` writes it to standard
     /// output in place of the table.
     #[arg(long, value_name = "FILE")]
@@ -160,6 +168,19 @@ fn run_scan(args: &ScanArgs) -> anyhow::Result<Outcome> {
         let document = String::from_utf8(document).context("writing the CBOM")?;
         outputs.push((target, printable_json(&document)));
     }
+    if let Some(target) = &args.sarif {
+        let prefix = path_in_repository(path);
+        let written = sarif(&scan.findings, &options.policy, &prefix, MAX_RESULTS)
+            .context("writing the SARIF file")?;
+        if written.dropped > 0 {
+            warn(&format!(
+                "the SARIF file holds the {MAX_RESULTS} most urgent results, the most GitHub \
+                 takes; {} more are left out",
+                written.dropped
+            ));
+        }
+        outputs.push((target, printable_json(&written.document)));
+    }
     if let Some(target) = &args.markdown {
         outputs.push((target, report.markdown(&run)));
     }
@@ -195,26 +216,35 @@ fn run_scan(args: &ScanArgs) -> anyhow::Result<Outcome> {
     })
 }
 
-/// Fails when --cbom and --markdown would write to the same place, by the
-/// same name or, for a file that exists, by two.
+/// Fails when two of the output options would write to the same place, by
+/// the same name or, for a file that exists, by two.
 fn check_targets(args: &ScanArgs) -> anyhow::Result<()> {
-    let (Some(cbom), Some(markdown)) = (&args.cbom, &args.markdown) else {
-        return Ok(());
-    };
-    let one_file = || match (cbom.canonicalize(), markdown.canonicalize()) {
-        (Ok(cbom), Ok(markdown)) => cbom == markdown,
-        _ => false,
-    };
-    let to_stdout = is_stdout(cbom) || is_stdout(markdown);
-    anyhow::ensure!(
-        cbom != markdown && (to_stdout || !one_file()),
-        "--cbom and --markdown would both write to {}",
-        if to_stdout {
-            "standard output".to_owned()
-        } else {
-            markdown.display().to_string()
+    let targets: Vec<(&str, &PathBuf)> = [
+        ("--cbom", &args.cbom),
+        ("--sarif", &args.sarif),
+        ("--markdown", &args.markdown),
+    ]
+    .into_iter()
+    .filter_map(|(option, target)| Some((option, target.as_ref()?)))
+    .collect();
+    for (index, (first_option, first)) in targets.iter().enumerate() {
+        for (second_option, second) in targets.iter().skip(index.saturating_add(1)) {
+            let one_file = || match (first.canonicalize(), second.canonicalize()) {
+                (Ok(first), Ok(second)) => first == second,
+                _ => false,
+            };
+            let to_stdout = is_stdout(first) || is_stdout(second);
+            anyhow::ensure!(
+                first != second && (to_stdout || !one_file()),
+                "{first_option} and {second_option} would both write to {}",
+                if to_stdout {
+                    "standard output".to_owned()
+                } else {
+                    second.display().to_string()
+                }
+            );
         }
-    );
+    }
     Ok(())
 }
 
