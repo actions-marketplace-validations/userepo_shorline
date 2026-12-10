@@ -122,6 +122,34 @@ classes = ["org.bouncycastle.crypto.engines.RC2WrapEngine"]
 algorithm = "RC2Wrap"
 functions = ["encrypt", "decrypt"]
 
+# Integrated encryption. Argument 0 is the key agreement it runs: over ECDH
+# it is ECIES, and over DH it is DHIES. The KDF, the MAC and the cipher it
+# is given are reported on their own.
+
+[[new]]
+id = "java/bc/ies-engine"
+classes = ["org.bouncycastle.crypto.engines.IESEngine"]
+engine_argument = 0
+engine_family = { ECDH = "ECIES", DH = "DHIES" }
+primitive = "pke"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/old-ies-engine"
+classes = ["org.bouncycastle.crypto.engines.OldIESEngine"]
+engine_argument = 0
+engine_family = { ECDH = "ECIES", DH = "DHIES" }
+primitive = "pke"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/ethereum-ies-engine"
+classes = ["org.bouncycastle.crypto.engines.EthereumIESEngine"]
+engine_argument = 0
+engine_family = { ECDH = "ECIES", DH = "DHIES" }
+primitive = "pke"
+functions = ["encrypt", "decrypt"]
+
 # RSA padding.
 
 # Argument 1 is the hash, and argument 2 the mask hash or the label.
@@ -430,6 +458,50 @@ classes = [
 algorithm = "ML-KEM"
 primitive = "kem"
 functions = ["decapsulate"]
+
+# ECIES and RSA run as KEMs. The KDF each is given is reported on its own.
+
+[[new]]
+id = "java/bc/ecies-kem-generator"
+classes = ["org.bouncycastle.crypto.kems.ECIESKEMGenerator"]
+algorithm = "ECIES"
+primitive = "kem"
+functions = ["encapsulate"]
+
+[[new]]
+id = "java/bc/ecies-kem-extractor"
+classes = ["org.bouncycastle.crypto.kems.ECIESKEMExtractor"]
+algorithm = "ECIES"
+primitive = "kem"
+functions = ["decapsulate"]
+
+[[new]]
+id = "java/bc/ecies-key-encapsulation"
+classes = ["org.bouncycastle.crypto.kems.ECIESKeyEncapsulation"]
+algorithm = "ECIES"
+primitive = "kem"
+functions = ["encapsulate", "decapsulate"]
+
+[[new]]
+id = "java/bc/rsa-kem-generator"
+classes = ["org.bouncycastle.crypto.kems.RSAKEMGenerator"]
+algorithm = "RSA"
+primitive = "kem"
+functions = ["encapsulate"]
+
+[[new]]
+id = "java/bc/rsa-kem-extractor"
+classes = ["org.bouncycastle.crypto.kems.RSAKEMExtractor"]
+algorithm = "RSA"
+primitive = "kem"
+functions = ["decapsulate"]
+
+[[new]]
+id = "java/bc/rsa-key-encapsulation"
+classes = ["org.bouncycastle.crypto.kems.RSAKeyEncapsulation"]
+algorithm = "RSA"
+primitive = "kem"
+functions = ["encapsulate", "decapsulate"]
 
 # Key pair generators. `init` takes the key generation parameters.
 

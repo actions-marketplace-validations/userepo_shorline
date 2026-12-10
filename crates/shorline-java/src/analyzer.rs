@@ -103,6 +103,8 @@ struct RuleNames {
     fixed: Option<Named>,
     /// The engine its class builds for itself when given none.
     default_engine: Option<Named>,
+    /// The scheme it runs over each family its engine may have.
+    engine_families: Vec<(Algorithm, Algorithm)>,
 }
 
 /// Code a rule might match: a call made on something, or a constructor.
@@ -184,12 +186,44 @@ impl Analyzer {
                 }
                 Ok(meaning)
             };
+            let fault = |reason: String| RuleError::Rule {
+                rule: rule.id.to_string(),
+                reason,
+            };
+            let engine_families: Vec<(Algorithm, Algorithm)> = rule
+                .engine_families
+                .iter()
+                .map(|(family, scheme)| {
+                    let read = meaning(scheme)?;
+                    // Only the family is taken, so a scheme that names
+                    // more, such as a hash, would lose it.
+                    if read.parameters != Parameters::default() {
+                        return Err(fault(format!("scheme `{scheme}` names more than a family")));
+                    }
+                    Ok((family.clone(), read.algorithm))
+                })
+                .collect::<Result<_, RuleError>>()?;
+            let default_engine = rule.default_engine.as_deref().map(meaning).transpose()?;
+            // With no engine built to report instead, a default engine of
+            // a family with no scheme would leave the code unreported.
+            if let Some(engine) = &default_engine
+                && !engine_families.is_empty()
+                && !engine_families
+                    .iter()
+                    .any(|(family, _)| *family == engine.algorithm)
+            {
+                return Err(fault(format!(
+                    "default engine `{}` is of no family `engine_family` lists",
+                    engine.algorithm
+                )));
+            }
             rule_names.push(RuleNames {
                 fixed: match &rule.algorithm {
                     AlgorithmSource::Fixed(name) => Some(meaning(name)?),
                     AlgorithmSource::Argument { .. } | AlgorithmSource::Engine => None,
                 },
-                default_engine: rule.default_engine.as_deref().map(meaning).transpose()?,
+                default_engine,
+                engine_families,
             });
         }
         let language = Language::new(tree_sitter_java::LANGUAGE);
@@ -599,7 +633,11 @@ impl<'tree> File<'_, 'tree> {
     /// AESEngine())` is one finding, AES in GCM.
     ///
     /// - An engine gives its algorithm to a finding whose class fixes
-    ///   none; where the class fixes one, it only folds in.
+    ///   none; where the class fixes one, it only folds in. A class that
+    ///   runs a scheme over its engine takes the scheme its rule gives
+    ///   the engine's family: `new IESEngine(new ECDHBasicAgreement(),
+    ///   ...)` is ECIES. Over a family the rule does not list, there is
+    ///   no finding for the class, and the engine keeps its own.
     /// - A digest becomes the finding's digest. One passed that cannot be
     ///   read here leaves the finding with none.
     /// - A part folds in and changes nothing.
@@ -685,6 +723,26 @@ impl<'tree> File<'_, 'tree> {
                         if let Some(slot) = findings.get_mut(inner) {
                             *slot = None;
                         }
+                    }
+                    continue;
+                };
+                let families = self
+                    .analyzer
+                    .rule_names
+                    .get(found.rule)
+                    .map_or(&[][..], |named| named.engine_families.as_slice());
+                let algorithm = if families.is_empty() {
+                    algorithm
+                } else if let Some((_, scheme)) =
+                    families.iter().find(|(family, _)| *family == algorithm)
+                {
+                    scheme.clone()
+                } else {
+                    // The rule has no scheme over this engine's family, so
+                    // it cannot say what runs. The engine stays reported
+                    // as it is alone, which keeps its verdict.
+                    if let Some(slot) = findings.get_mut(index) {
+                        *slot = None;
                     }
                     continue;
                 };
@@ -1119,7 +1177,12 @@ fn same_key_family(generator: &Algorithm, made: &Algorithm) -> bool {
     let elliptic = |algorithm: &Algorithm| {
         matches!(
             algorithm,
-            Algorithm::Ec | Algorithm::Ecdsa | Algorithm::Ecnr | Algorithm::Ecdh | Algorithm::Ecmqv
+            Algorithm::Ec
+                | Algorithm::Ecdsa
+                | Algorithm::Ecnr
+                | Algorithm::Ecdh
+                | Algorithm::Ecmqv
+                | Algorithm::Ecies
         )
     };
     generator == made || (elliptic(generator) && elliptic(made))
@@ -2199,7 +2262,7 @@ mod tests {
         let ids: Vec<&str> = analyzer.rule_ids().map(RuleId::as_str).collect();
         // The calls of both tables, then the constructors of both.
         assert_eq!(
-            ids.get(..14),
+            ids.get(..15),
             Some(
                 &[
                     "java/jca/cipher",
@@ -2210,6 +2273,7 @@ mod tests {
                     "java/jca/message-digest",
                     "java/jca/mac",
                     "java/jca/key-generator",
+                    "java/jca/kem",
                     "java/bc/custom-named-curves",
                     "java/bc/sec-named-curves",
                     "java/bc/ec-named-curve-table",
@@ -2223,7 +2287,7 @@ mod tests {
             ids.get(ids.len().saturating_sub(2)..),
             Some(&["java/bc/sha3-digest", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 91);
+        assert_eq!(ids.len(), 101);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.
@@ -2763,6 +2827,117 @@ class A {
     }
 
     #[test]
+    fn a_kem_call_encapsulates_whatever_its_algorithm() {
+        let source = r#"import javax.crypto.KEM;
+class A {
+    void calls(String name) throws Exception {
+        KEM.getInstance("DHKEM");
+        KEM.getInstance("X25519");
+        KEM.getInstance("ML-KEM-768", "SunJCE");
+        KEM.getInstance(name);
+    }
+}
+"#;
+        let scan = scan(source);
+        let seen: Vec<(String, Option<Primitive>)> = scan
+            .findings
+            .iter()
+            .map(|finding| (finding.variant_name(), finding.resolved_primitive()))
+            .collect();
+        let kem = Some(Primitive::Kem);
+        assert_eq!(
+            seen,
+            [
+                ("ECDH".to_owned(), kem),
+                ("ECDH-X25519".to_owned(), kem),
+                ("ML-KEM-768".to_owned(), kem),
+                ("unknown".to_owned(), kem),
+            ]
+        );
+        assert!(
+            scan.findings
+                .iter()
+                .all(|finding| finding.rule_id.as_str() == "java/jca/kem")
+        );
+    }
+
+    #[test]
+    fn integrated_encryption_takes_its_family_from_the_agreement_it_runs() {
+        let source = r"import org.bouncycastle.crypto.BasicAgreement;
+import org.bouncycastle.crypto.agreement.DHBasicAgreement;
+import org.bouncycastle.crypto.agreement.ECDHBasicAgreement;
+import org.bouncycastle.crypto.agreement.ECDHCBasicAgreement;
+import org.bouncycastle.crypto.agreement.ECMQVBasicAgreement;
+import org.bouncycastle.crypto.agreement.XDHBasicAgreement;
+import org.bouncycastle.crypto.digests.SHA1Digest;
+import org.bouncycastle.crypto.engines.DESedeEngine;
+import org.bouncycastle.crypto.engines.IESEngine;
+import org.bouncycastle.crypto.generators.KDF2BytesGenerator;
+import org.bouncycastle.crypto.macs.HMac;
+import org.bouncycastle.crypto.modes.CBCBlockCipher;
+import org.bouncycastle.crypto.paddings.PaddedBufferedBlockCipher;
+class A {
+    void whole() {
+        new IESEngine(
+            new ECDHBasicAgreement(),
+            new KDF2BytesGenerator(new SHA1Digest()),
+            new HMac(new SHA1Digest()),
+            new PaddedBufferedBlockCipher(new CBCBlockCipher(new DESedeEngine())));
+    }
+    void forms(Object kdf, Object mac) {
+        new IESEngine(new ECDHCBasicAgreement(), kdf, mac);
+        new IESEngine(new XDHBasicAgreement(), kdf, mac);
+        new IESEngine(new DHBasicAgreement(), kdf, mac);
+    }
+    void otherFamily(Object kdf, Object mac) {
+        new IESEngine(new ECMQVBasicAgreement(), kdf, mac);
+    }
+    void notBuiltHere(BasicAgreement agreement, Object kdf, Object mac) {
+        new IESEngine(agreement, kdf, mac);
+    }
+    void unmatchedClass(Object kdf, Object mac) {
+        new IESEngine(new OwnAgreement(), kdf, mac);
+    }
+}
+";
+        let scan = scan(source);
+        assert!(!scan.syntax_errors);
+        let seen: Vec<(String, Option<Primitive>)> = scan
+            .findings
+            .iter()
+            .map(|finding| (finding.variant_name(), finding.resolved_primitive()))
+            .collect();
+        let pke = Some(Primitive::Pke);
+        assert_eq!(
+            seen,
+            [
+                // The agreement folds in; the KDF's hash, the MAC and the
+                // cipher stay findings of their own.
+                ("ECIES".to_owned(), pke),
+                ("SHA-1".to_owned(), Some(Primitive::Hash)),
+                ("HMAC-SHA1".to_owned(), Some(Primitive::Mac)),
+                ("3DES-CBC".to_owned(), Some(Primitive::BlockCipher)),
+                ("ECIES".to_owned(), pke),
+                ("ECIES".to_owned(), pke),
+                ("DHIES".to_owned(), pke),
+                // No scheme over MQV: the agreement is reported as it is
+                // alone, and keeps its verdict.
+                ("ECMQV".to_owned(), Some(Primitive::KeyAgree)),
+                // An agreement built elsewhere is reported there, and one
+                // of a class no rule matches is unknown.
+                ("unknown".to_owned(), pke),
+            ]
+        );
+        let rules: Vec<&str> = scan
+            .findings
+            .iter()
+            .map(|finding| finding.rule_id.as_str())
+            .collect();
+        assert_eq!(rules.first(), Some(&"java/bc/ies-engine"));
+        assert_eq!(rules.get(7), Some(&"java/bc/ecmqv-basic-agreement"));
+    }
+
+    #[test]
     fn a_digest_passed_but_not_read_replaces_the_default_one() {
         let source = r"import org.bouncycastle.crypto.Digest;
 import org.bouncycastle.crypto.Xof;
@@ -2867,11 +3042,20 @@ class A {
         KeyPairGenerator g = KeyPairGenerator.getInstance("EllipticCurve");
         g.initialize(new ECGenParameterSpec("secp521r1"));
     }
+    void encryption() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("ECIES");
+        g.initialize(new ECGenParameterSpec("secp256r1"));
+    }
 }
 "#;
         assert_eq!(
             names_seen(source),
-            ["ECMQV-secp256r1", "ECDH-secp384r1", "EC-secp521r1"]
+            [
+                "ECMQV-secp256r1",
+                "ECDH-secp384r1",
+                "EC-secp521r1",
+                "ECIES-secp256r1"
+            ]
         );
     }
 
@@ -3222,6 +3406,36 @@ class A {
             error.to_string(),
             "rule `test/made-up`: algorithm `Blowfish` is not in the name table"
         );
+
+        let scheme = r#"
+            [[new]]
+            id = "test/made-up"
+            classes = ["org.example.Thing"]
+            engine_argument = 0
+            engine_family = { ECDH = "Blowfish" }
+        "#;
+        let error = Analyzer::with_tables(scheme, crate::NAMES).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "rule `test/made-up`: algorithm `Blowfish` is not in the name table"
+        );
+        let hashed = scheme.replace("\"Blowfish\"", "\"ECIESwithSHA256\"");
+        let error = Analyzer::with_tables(&hashed, crate::NAMES).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "rule `test/made-up`: scheme `ECIESwithSHA256` names more than a family"
+        );
+        let unlisted = scheme.replace(
+            "\"Blowfish\" }",
+            "\"ECIES\" }\n            default_engine = \"DH\"",
+        );
+        let error = Analyzer::with_tables(&unlisted, crate::NAMES).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "rule `test/made-up`: default engine `DH` is of no family `engine_family` lists"
+        );
+        let listed = unlisted.replace("\"DH\"", "\"ECDH\"");
+        assert!(Analyzer::with_tables(&listed, crate::NAMES).is_ok());
 
         let default = r#"
             [[new]]

@@ -479,6 +479,20 @@ fn a_primitive_no_one_named_is_unknown() {
 }
 
 #[test]
+fn integrated_encryption_leaves_out_the_mode_of_its_block_cipher() {
+    let parameters = Parameters::default()
+        .with_cipher(Algorithm::Aes)
+        .with_mode(Mode::Cbc);
+    let component =
+        component(&[finding("r", "A.java", 1, Some(Algorithm::Ecies)).with_parameters(parameters)]);
+
+    assert_eq!(component["name"], "ECIESwithAES-CBC");
+    let properties = &component["cryptoProperties"]["algorithmProperties"];
+    assert_eq!(properties["primitive"], "pke");
+    assert_eq!(properties["mode"], Value::Null);
+}
+
+#[test]
 fn mode_and_padding_take_the_values_cyclonedx_has_for_them() {
     let cipher = |mode: Mode, padding: Padding| {
         let parameters = Parameters::default().with_mode(mode).with_padding(padding);

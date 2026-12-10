@@ -147,6 +147,18 @@ rules/java/bc/ecdsa-signer/Match.java
    14  java/bc/ecdsa-signer  ECDSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
        new ECDSASigner: new ECDSASigner(new HMacDSAKCalculator(digest))
 rules/java/bc/ecdsa-signer/NoMatch.java
+rules/java/bc/ecies-kem-extractor/Match.java
+   10  java/bc/ecies-kem-extractor  ECIES  primitive=kem  functions=[decapsulate]  verdict=quantum-vulnerable  confidence=high
+       new ECIESKEMExtractor: new ECIESKEMExtractor(key, 32, kdf)
+rules/java/bc/ecies-kem-extractor/NoMatch.java
+rules/java/bc/ecies-kem-generator/Match.java
+   10  java/bc/ecies-kem-generator  ECIES  primitive=kem  functions=[encapsulate]  verdict=quantum-vulnerable  confidence=high
+       new ECIESKEMGenerator: new ECIESKEMGenerator(32, kdf, random)
+rules/java/bc/ecies-kem-generator/NoMatch.java
+rules/java/bc/ecies-key-encapsulation/Match.java
+   10  java/bc/ecies-key-encapsulation  ECIES  primitive=kem  functions=[encapsulate,decapsulate]  verdict=quantum-vulnerable  confidence=high
+       new ECIESKeyEncapsulation: new ECIESKeyEncapsulation(kdf, random)
+rules/java/bc/ecies-key-encapsulation/NoMatch.java
 rules/java/bc/ecmqv-basic-agreement/Match.java
     8  java/bc/ecmqv-basic-agreement  ECMQV  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new ECMQVBasicAgreement: new ECMQVBasicAgreement()
@@ -179,6 +191,12 @@ rules/java/bc/elgamal-engine/Match.java
     9  java/bc/elgamal-engine  ElGamal  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        new ElGamalEngine: new ElGamalEngine()
 rules/java/bc/elgamal-engine/NoMatch.java
+rules/java/bc/ethereum-ies-engine/Match.java
+   12  java/bc/ethereum-ies-engine  ECIES  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       new EthereumIESEngine: new EthereumIESEngine(new ECDHBasicAgreement(), kdf, mac, new byte[0])
+   16  java/bc/ethereum-ies-engine  DHIES  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       new EthereumIESEngine: new EthereumIESEngine(new DHBasicAgreement(), kdf, mac, new byte[0])
+rules/java/bc/ethereum-ies-engine/NoMatch.java
 rules/java/bc/gcm-block-cipher/Match.java
     9  java/bc/gcm-block-cipher  AES-GCM  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        GCMBlockCipher.newInstance: GCMBlockCipher.newInstance(AESEngine.newInstance())
@@ -203,6 +221,12 @@ rules/java/bc/hmac/Match.java
    18  java/bc/hmac  HMAC  primitive=mac  functions=[tag]  verdict=fine  confidence=high
        new HMac: new HMac(digest)
 rules/java/bc/hmac/NoMatch.java
+rules/java/bc/ies-engine/Match.java
+   12  java/bc/ies-engine  ECIES  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       new IESEngine: new IESEngine(new ECDHBasicAgreement(), kdf, mac)
+   16  java/bc/ies-engine  DHIES  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       new IESEngine: new IESEngine(new DHBasicAgreement(), kdf, mac)
+rules/java/bc/ies-engine/NoMatch.java
 rules/java/bc/jce-ec-named-curve-table/Match.java
     9  java/bc/jce-ec-named-curve-table  EC-secp521r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        ECNamedCurveTable.getParameterSpec: ECNamedCurveTable.getParameterSpec("secp521r1")
@@ -261,6 +285,12 @@ rules/java/bc/ocb-block-cipher/Match.java
     9  java/bc/ocb-block-cipher  AES-OCB  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        new OCBBlockCipher: new OCBBlockCipher(new AESEngine(), new AESEngine())
 rules/java/bc/ocb-block-cipher/NoMatch.java
+rules/java/bc/old-ies-engine/Match.java
+   12  java/bc/old-ies-engine  ECIES  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       new OldIESEngine: new OldIESEngine(new ECDHBasicAgreement(), kdf, mac)
+   16  java/bc/old-ies-engine  DHIES  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       new OldIESEngine: new OldIESEngine(new DHBasicAgreement(), kdf, mac)
+rules/java/bc/old-ies-engine/NoMatch.java
 rules/java/bc/pkcs1-encoding/Match.java
    10  java/bc/pkcs1-encoding  RSA-PKCS1  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        new PKCS1Encoding: new PKCS1Encoding(new RSAEngine())
@@ -299,6 +329,18 @@ rules/java/bc/rsa-engine/Match.java
     9  java/bc/rsa-engine  RSA  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        new RSAEngine: new RSAEngine()
 rules/java/bc/rsa-engine/NoMatch.java
+rules/java/bc/rsa-kem-extractor/Match.java
+   10  java/bc/rsa-kem-extractor  RSA  primitive=kem  functions=[decapsulate]  verdict=quantum-vulnerable  confidence=high
+       new RSAKEMExtractor: new RSAKEMExtractor(key, 32, kdf)
+rules/java/bc/rsa-kem-extractor/NoMatch.java
+rules/java/bc/rsa-kem-generator/Match.java
+   10  java/bc/rsa-kem-generator  RSA  primitive=kem  functions=[encapsulate]  verdict=quantum-vulnerable  confidence=high
+       new RSAKEMGenerator: new RSAKEMGenerator(32, kdf, random)
+rules/java/bc/rsa-kem-generator/NoMatch.java
+rules/java/bc/rsa-key-encapsulation/Match.java
+   10  java/bc/rsa-key-encapsulation  RSA  primitive=kem  functions=[encapsulate,decapsulate]  verdict=quantum-vulnerable  confidence=high
+       new RSAKeyEncapsulation: new RSAKeyEncapsulation(kdf, random)
+rules/java/bc/rsa-key-encapsulation/NoMatch.java
 rules/java/bc/rsa-key-generation-parameters/Match.java
    10  java/bc/rsa-key-generation-parameters  RSA-4096  primitive=pke  functions=[]  verdict=quantum-vulnerable  confidence=high
        new RSAKeyGenerationParameters: new RSAKeyGenerationParameters(BigInteger.valueOf(65537), random, 4096, 112)
@@ -437,6 +479,14 @@ rules/java/jca/ec-gen-parameter-spec/Match.java
    25  java/jca/ec-gen-parameter-spec  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        new ECGenParameterSpec: new java.security.spec.ECGenParameterSpec(curve)
 rules/java/jca/ec-gen-parameter-spec/NoMatch.java
+rules/java/jca/kem/Match.java
+    8  java/jca/kem  ECDH  primitive=kem  functions=[encapsulate,decapsulate]  verdict=quantum-vulnerable  confidence=high
+       KEM.getInstance: KEM.getInstance("DHKEM")
+   12  java/jca/kem  ML-KEM-768  primitive=kem  functions=[encapsulate,decapsulate]  verdict=fine  confidence=high
+       KEM.getInstance: KEM.getInstance("ML-KEM-768")
+   16  java/jca/kem  ML-KEM  primitive=kem  functions=[encapsulate,decapsulate]  verdict=fine  confidence=high
+       KEM.getInstance: KEM.getInstance("ML-KEM", "SunJCE")
+rules/java/jca/kem/NoMatch.java
 rules/java/jca/key-agreement/Match.java
     8  java/jca/key-agreement  ECDH-X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        KeyAgreement.getInstance: KeyAgreement.getInstance("X25519")

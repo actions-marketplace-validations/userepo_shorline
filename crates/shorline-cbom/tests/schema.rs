@@ -73,7 +73,7 @@ fn finding(line: u32, algorithm: Algorithm, parameters: Parameters) -> Finding {
 
 /// One finding for every algorithm family, at parameters that exercise each field the writer sets.
 ///
-/// 29 assets: the 27 families, a free-form name, and a call with no algorithm.
+/// 31 assets: 29 families, a free-form name, and a call with no algorithm.
 fn every_family() -> Vec<Finding> {
     let plain = Parameters::default;
     let bits = |bits| Parameters::default().with_key_size(bits);
@@ -107,6 +107,8 @@ fn every_family() -> Vec<Finding> {
         finding(26, Algorithm::Ecnr, plain()),
         finding(27, Algorithm::Mqv, bits(2048)),
         finding(28, Algorithm::Ecmqv, curve("secp256r1")),
+        finding(29, Algorithm::Ecies, curve("secp256r1")),
+        finding(30, Algorithm::Dhies, bits(2048)),
     ];
     let unresolved = Finding::new(
         RuleId::new("java/jca/get-instance"),
@@ -121,9 +123,9 @@ fn every_family() -> Vec<Finding> {
 
 /// One finding for every value of every enumeration the writer maps to CycloneDX's.
 ///
-/// 34 assets: 9 primitives, 13 modes, 7 paddings, a signature over SHA-1, a
-/// key from a password, SHA-512 cut to 224 and to 256 bits, and key
-/// agreement through a KDF.
+/// 35 assets: 9 primitives, 13 modes, 7 paddings, a signature over SHA-1, a
+/// key from a password, SHA-512 cut to 224 and to 256 bits, key agreement
+/// through a KDF, and integrated encryption with a block cipher.
 fn every_value() -> Vec<Finding> {
     let mut line = 0;
     let mut aes = |parameters: Parameters| {
@@ -183,7 +185,9 @@ fn every_value() -> Vec<Finding> {
     let kdf = Parameters::default()
         .with_digest(Digest::new(Algorithm::Sha2).with_bits(256))
         .with_kdf(Kdf::X963);
-    findings.push(finding(93, Algorithm::Ecdh, kdf));
+    findings.push(finding(93, Algorithm::Ecdh, kdf.clone()));
+    let with_cipher = kdf.with_cipher(Algorithm::Aes).with_mode(Mode::Cbc);
+    findings.push(finding(94, Algorithm::Ecies, with_cipher));
     findings
 }
 
@@ -208,7 +212,7 @@ fn an_empty_document_passes_the_official_schema() {
 fn a_document_with_every_family_passes_the_official_schema() {
     let document = document(&every_family(), &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 29);
+    assert_eq!(document["components"].as_array().unwrap().len(), 31);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 
@@ -216,7 +220,7 @@ fn a_document_with_every_family_passes_the_official_schema() {
 fn a_document_with_every_value_the_writer_maps_passes_the_official_schema() {
     let document = document(&every_value(), &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 34);
+    assert_eq!(document["components"].as_array().unwrap().len(), 35);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 
@@ -265,6 +269,8 @@ fn the_document_for_the_java_fixtures_passes_the_official_schema() {
         "ECNR",
         "ECDH-X25519",
         "3DES-RFC3217",
+        "ECIES",
+        "DHIES",
         "unknown",
     ] {
         assert!(
@@ -304,7 +310,7 @@ fn a_document_with_libraries_passes_the_official_schema() {
 
     let document = document(&findings, &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 29 + 4);
+    assert_eq!(document["components"].as_array().unwrap().len(), 31 + 4);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 

@@ -98,6 +98,18 @@ const KDF_SUFFIXES: [(&str, Kdf); 3] = [
     ("kdf", Kdf::X963),
 ];
 
+/// The integrated-encryption schemes BouncyCastle names before `with`, in
+/// lower case, the table name each reads as, and what it does when that
+/// is not encryption. XIES is ECIES over X25519 or X448, `IES` is the
+/// provider's other name for DHIES, and `ETSIKEM` is ECIES run as a KEM.
+const IES_SCHEMES: [(&str, &str, Option<Primitive>); 5] = [
+    ("ecies", "ecies", None),
+    ("xies", "ecies", None),
+    ("dhies", "dhies", None),
+    ("ies", "dhies", None),
+    ("etsikem", "ecies", Some(Primitive::Kem)),
+];
+
 /// Which hashes a name built on one may give.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hashes {
@@ -223,7 +235,9 @@ impl NameTable {
         let written = written.trim();
         match syntax {
             NameSyntax::Plain => self.plain(written, Hashes::Any),
-            NameSyntax::Transformation => self.transformation(written, Hashes::Any),
+            NameSyntax::Transformation => {
+                self.as_cipher_runs_it(self.transformation(written, Hashes::Any))
+            }
             NameSyntax::Signature => self
                 .signature(written, Hashes::Any)
                 .unwrap_or_else(|| Named::other(written)),
@@ -241,7 +255,61 @@ impl NameTable {
             .or_else(|| self.password_based(&lower))
             .or_else(|| self.key_agreement(&lower, hashes))
             .or_else(|| self.sm2_encryption(&lower, hashes))
+            .or_else(|| self.integrated_encryption(&lower, hashes))
             .unwrap_or_else(|| Named::other(written))
+    }
+
+    /// `named` with what a `Cipher` call runs where its name does not say.
+    /// BouncyCastle's integrated encryption hashes with SHA-1 unless the
+    /// name gives a hash: `ECIES` there is `ECIESwithSHA1`. Elsewhere,
+    /// as in a key pair generator or a constant, the name states no hash.
+    fn as_cipher_runs_it(&self, mut named: Named) -> Named {
+        if is_integrated_encryption(&named.algorithm) && named.parameters.digest.is_none() {
+            named.parameters.digest = self.digest("sha1");
+            named.parameters.kdf = Some(Kdf::X963);
+        }
+        named
+    }
+
+    /// Integrated encryption as BouncyCastle names it:
+    /// `<scheme>with<hash>`, `<scheme>with<hash>and<cipher>-<mode>` or
+    /// `<scheme>with<cipher>-<mode>`, such as `ECIESwithSHA256andAES-CBC`.
+    /// The hash runs in X9.63's KDF and in the MAC.
+    fn integrated_encryption(&self, lower: &str, hashes: Hashes) -> Option<Named> {
+        let (scheme, rest) = lower.split_once("with")?;
+        let (_, base, primitive) = IES_SCHEMES.into_iter().find(|(name, ..)| *name == scheme)?;
+        let (hash, cipher) = match rest.split_once("and") {
+            Some((hash, cipher)) => (Some(hash), Some(cipher)),
+            // `ECIESwithAES-CBC`: what ends in a mode is no hash.
+            None if ends_in_mode(rest) => (None, Some(rest)),
+            None => (Some(rest), None),
+        };
+        let mut named = self.by_name.get(base)?.clone();
+        if let Some(cipher) = cipher {
+            let (cipher, mode) = self.block_cipher_in_mode(cipher)?;
+            named.parameters.cipher = Some(cipher);
+            named.parameters.mode = Some(mode);
+        }
+        if let Some(hash) = hash {
+            named.parameters.digest = Some(self.signed_digest(hash, hashes)?);
+            named.parameters.kdf = Some(Kdf::X963);
+        }
+        if primitive.is_some() {
+            named.primitive = primitive;
+        }
+        Some(named)
+    }
+
+    /// `<cipher>-<mode>`, such as `AES-CBC` or `DESEDE-CBC`: a block
+    /// cipher the table names with no mode or size of its own, and a mode
+    /// this reader knows.
+    fn block_cipher_in_mode(&self, lower: &str) -> Option<(Algorithm, Mode)> {
+        let (cipher, mode) = lower.rsplit_once('-')?;
+        let mode = known_mode(mode)?;
+        let named = self.by_name.get(cipher)?;
+        let is_bare_block_cipher = named.parameters == Parameters::default()
+            && named.algorithm.default_primitive(&named.parameters) == Some(Primitive::BlockCipher);
+        is_bare_block_cipher.then(|| (named.algorithm.clone(), mode))
     }
 
     /// Key agreement and the KDF that turns its secret into a key, as
@@ -428,6 +496,16 @@ impl NameTable {
             return Named::other(written);
         }
 
+        // BouncyCastle's integrated encryption takes a mode and a padding
+        // in its name and neither picks an algorithm: the padding does
+        // nothing, and the one mode it takes besides NONE, DHAES, changes
+        // only what goes into its KDF. A block cipher inside it has its
+        // mode in the name, as in `ECIESwithAES-CBC`.
+        let (mode_part, padding_part) = if is_integrated_encryption(&named.algorithm) {
+            (None, None)
+        } else {
+            (mode_part, padding_part)
+        };
         if let Some(mode) = mode_part.and_then(mode) {
             // Java makes a transformation name a mode even where none
             // applies: `RSA/ECB/…` is how code asks for plain RSA, and
@@ -441,12 +519,10 @@ impl NameTable {
         }
         if let Some(padding) = padding_part.and_then(padding) {
             // Where nothing is padded anyway, `NoPadding` says nothing:
-            // `AES/GCM/NoPadding` is `AES/GCM`, and a scheme that encrypts
-            // with a key its KDF derives pads nothing either. SM2 is one,
-            // whether its name gives the hash or not. Elsewhere it is a
-            // real choice.
+            // `AES/GCM/NoPadding` is `AES/GCM`, and SM2, which encrypts
+            // with a key its KDF derives, pads nothing either. Elsewhere
+            // it is a real choice.
             let takes_no_padding = named.parameters.mode.as_ref().is_some_and(pads_nothing)
-                || named.parameters.kdf.is_some()
                 || named.algorithm == Algorithm::Sm2
                 || named.algorithm.default_primitive(&Parameters::default())
                     == Some(Primitive::StreamCipher);
@@ -641,6 +717,23 @@ fn mode(written: &str) -> Option<Mode> {
         _ if feedback("ofb") => Mode::Ofb,
         _ => Mode::Other(written.to_ascii_uppercase()),
     })
+}
+
+/// The mode `written` names, when it is one this reader has a value for.
+fn known_mode(written: &str) -> Option<Mode> {
+    mode(written).filter(|mode| !matches!(mode, Mode::Other(_)))
+}
+
+/// Whether `lower` ends in `-<mode>`, as `aes-cbc` does.
+fn ends_in_mode(lower: &str) -> bool {
+    lower
+        .rsplit_once('-')
+        .is_some_and(|(_, mode)| known_mode(mode).is_some())
+}
+
+/// Whether `algorithm` is integrated encryption.
+fn is_integrated_encryption(algorithm: &Algorithm) -> bool {
+    matches!(algorithm, Algorithm::Ecies | Algorithm::Dhies)
 }
 
 /// Whether `mode` pads nothing unless told to: it turns the cipher into a
@@ -1720,6 +1813,145 @@ mod tests {
                 "{written}"
             );
         }
+    }
+
+    #[test]
+    fn integrated_encryption_is_rebuilt_in_bouncycastles_form() {
+        let cases = [
+            ("ECIESwithSHA256", "ECIESwithSHA256"),
+            ("ECIESWITHSHA512ANDAES-CBC", "ECIESwithSHA512andAES-CBC"),
+            (
+                "ECIESwithSHA256andDESEDE-CBC",
+                "ECIESwithSHA256andDESede-CBC",
+            ),
+            // XIES is ECIES, and IES is DHIES.
+            ("XIESwithSHA384", "ECIESwithSHA384"),
+            ("XIESwithSHA256andAES-CBC", "ECIESwithSHA256andAES-CBC"),
+            // With no hash in the name, a cipher call runs SHA-1.
+            ("ECIES", "ECIESwithSHA1"),
+            ("XIES", "ECIESwithSHA1"),
+            ("DHIES", "DHIESwithSHA1"),
+            ("IES", "DHIESwithSHA1"),
+            ("ECIESwithAES-CBC", "ECIESwithSHA1andAES-CBC"),
+            ("IESWITHDESEDE-CBC", "DHIESwithSHA1andDESede-CBC"),
+            // The mode and padding parts choose nothing.
+            ("ECIES/NONE/NoPadding", "ECIESwithSHA1"),
+            ("ECIES/DHAES/PKCS7Padding", "ECIESwithSHA1"),
+            ("ECIES/CBC/PKCS5Padding", "ECIESwithSHA1"),
+            (
+                "DHIESwithAES-CBC/DHAES/PKCS7Padding",
+                "DHIESwithSHA1andAES-CBC",
+            ),
+            (
+                "ECIESwithAES-CBC/NONE/PKCS7Padding",
+                "ECIESwithSHA1andAES-CBC",
+            ),
+            // A hash the table lacks is kept by name in a call.
+            ("ECIESwithRIPEMD160", "ECIESwithRIPEMD160"),
+        ];
+        for (written, name) in cases {
+            assert_eq!(
+                reported(NameSyntax::Transformation, written),
+                name,
+                "{written}"
+            );
+        }
+
+        let table = table();
+        let named = table.resolve(NameSyntax::Transformation, "DHIESwithSHA256andDESEDE-CBC");
+        assert_eq!(named.algorithm, Algorithm::Dhies);
+        assert_eq!(named.parameters.cipher, Some(Algorithm::TripleDes));
+        assert_eq!(named.parameters.mode, Some(Mode::Cbc));
+        assert_eq!(named.parameters.kdf, Some(Kdf::X963));
+        assert_eq!(named.parameters.padding, None);
+        assert_eq!(named.primitive, None);
+        assert_eq!(
+            named.algorithm.default_primitive(&named.parameters),
+            Some(Primitive::Pke)
+        );
+    }
+
+    #[test]
+    fn integrated_encryption_states_no_hash_outside_a_cipher_call() {
+        let table = table();
+        // A key pair generator's name, and a constant's value.
+        for named in [
+            table.resolve(NameSyntax::Plain, "ECIES"),
+            table.resolve_any("ECIES"),
+        ] {
+            assert_eq!(named.algorithm, Algorithm::Ecies);
+            assert_eq!(named.parameters, Parameters::default());
+        }
+        let constant = table.resolve_any("ECIESwithAES-CBC");
+        assert_eq!(
+            constant.algorithm.variant_name(&constant.parameters),
+            "ECIESwithAES-CBC"
+        );
+        assert_eq!(constant.parameters.digest, None);
+        assert_eq!(constant.parameters.kdf, None);
+        let hashed = table.resolve_any("ECIESwithSHA256andAES-CBC");
+        assert_eq!(
+            hashed.algorithm.variant_name(&hashed.parameters),
+            "ECIESwithSHA256andAES-CBC"
+        );
+        // A constant must give a hash the table knows, and `IES` alone
+        // is too short to report.
+        assert_eq!(
+            table.resolve_any("ECIESwithRIPEMD160"),
+            Named::other("ECIESwithRIPEMD160")
+        );
+        assert!(table.is_ambiguous("IES"));
+        assert!(!table.is_ambiguous("ECIES"));
+        // No provider signs under these names.
+        assert_eq!(
+            table.resolve(NameSyntax::Signature, "ECIESwithSHA256"),
+            Named::other("ECIESwithSHA256")
+        );
+    }
+
+    #[test]
+    fn an_integrated_encryption_name_this_reader_cannot_take_apart_is_kept_whole() {
+        for written in [
+            // Not a cipher the table has, a stream cipher, a cipher with
+            // a size of its own, and a mode this reader has no value for.
+            "ECIESwithSHA256andBLOWFISH-CBC",
+            "ECIESwithSHA256andRC4-CBC",
+            "ECIESwithSHA256andAES_128-CBC",
+            "ECIESwithSHA256andAES-XYZ",
+            "ECIESwithBLOWFISH-CBC",
+            // No mode, no hash, and a scheme that is not one.
+            "ECIESwithSHA256andAES",
+            "ECIESwith",
+            "ECIESwithandAES-CBC",
+            "RSAIESwithSHA256",
+        ] {
+            assert_eq!(
+                reported(NameSyntax::Transformation, written),
+                written.to_ascii_uppercase(),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_kem_named_as_a_cipher_or_through_the_kem_api_keeps_its_family() {
+        let table = table();
+        let etsi = table.resolve(NameSyntax::Transformation, "ETSIKEMWITHSHA256");
+        assert_eq!(
+            etsi.algorithm.variant_name(&etsi.parameters),
+            "ECIESwithSHA256"
+        );
+        assert_eq!(etsi.primitive, Some(Primitive::Kem));
+        let rsa = table.resolve(NameSyntax::Transformation, "RSA-KTS-KEM-KWS");
+        assert_eq!(rsa.algorithm, Algorithm::Rsa);
+        assert_eq!(rsa.parameters, Parameters::default());
+        assert_eq!(rsa.primitive, Some(Primitive::Kem));
+        let dhkem = table.resolve(NameSyntax::Plain, "DHKEM");
+        assert_eq!(dhkem.algorithm, Algorithm::Ecdh);
+        assert_eq!(dhkem.primitive, Some(Primitive::Kem));
+        // The schemes that encrypt name no primitive of their own.
+        let ecies = table.resolve(NameSyntax::Transformation, "ECIESwithSHA256");
+        assert_eq!(ecies.primitive, None);
     }
 
     #[test]

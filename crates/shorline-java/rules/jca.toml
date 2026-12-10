@@ -25,6 +25,11 @@
 #                       changes nothing, such as OAEP's hash
 #   default_engine      the algorithm run when the code passes no engine;
 #                       a name from names.toml
+#   engine_family       the scheme the object runs over its engine, as
+#                       `{ ECDH = "ECIES" }`: the engine's family, then a
+#                       name from names.toml; over an engine of a family
+#                       not listed, the code is not reported and the
+#                       engine is, as it is alone
 #   mode, padding       the mode or padding the class fixes, as reports
 #                       spell them: "GCM", "CMAC", "OAEP"
 #   initializer         the method on the object made that sets its key
@@ -104,6 +109,16 @@ algorithm_argument = 0
 names = "plain"
 initializer = "init"
 functions = ["keygen"]
+
+# Key encapsulation, in the JDK since version 21.
+[[call]]
+id = "java/jca/kem"
+classes = ["javax.crypto.KEM"]
+method = "getInstance"
+algorithm_argument = 0
+names = "plain"
+primitive = "kem"
+functions = ["encapsulate", "decapsulate"]
 
 # A curve picked by name, usually to pass to a KeyPairGenerator. Passed to
 # `initialize` on a generator tracked in the same method, it adds the

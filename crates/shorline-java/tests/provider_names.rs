@@ -1,5 +1,5 @@
-//! Names that JDK 25 and BouncyCastle 1.85 offer for public-key families
-//! and weak ciphers, each run through a scan in the call that takes it.
+//! Names that JDK 25 and BouncyCastle 1.85 offer for public-key families,
+//! weak ciphers and KEMs, each run through a scan in the call that takes it.
 
 #![allow(clippy::unwrap_used, reason = "test crate")]
 
@@ -11,7 +11,7 @@ use shorline_java::Analyzer;
 
 /// The API, the name as the provider registers it, the name a report
 /// gives it, and its verdict.
-const NAMES: [(&str, &str, &str, &str); 115] = [
+const NAMES: [(&str, &str, &str, &str); 154] = [
     (
         "KeyAgreement",
         "DHUWITHSHA1CKDF",
@@ -597,6 +597,185 @@ const NAMES: [(&str, &str, &str, &str); 115] = [
         "SHA512withECNR",
         "quantum-vulnerable",
     ),
+    ("Cipher", "DHIES", "DHIESwithSHA1", "quantum-vulnerable"),
+    (
+        "Cipher",
+        "DHIESWITHAES-CBC",
+        "DHIESwithSHA1andAES-CBC",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "DHIESWITHDESEDE-CBC",
+        "DHIESwithSHA1andDESede-CBC",
+        "weak-now",
+    ),
+    ("Cipher", "ECIES", "ECIESwithSHA1", "quantum-vulnerable"),
+    (
+        "Cipher",
+        "ECIESwithAES-CBC",
+        "ECIESwithSHA1andAES-CBC",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "ECIESWITHDESEDE-CBC",
+        "ECIESwithSHA1andDESede-CBC",
+        "weak-now",
+    ),
+    (
+        "Cipher",
+        "ECIESWITHSHA1",
+        "ECIESwithSHA1",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "ECIESwithSHA1andAES-CBC",
+        "ECIESwithSHA1andAES-CBC",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "ECIESWITHSHA1ANDDESEDE-CBC",
+        "ECIESwithSHA1andDESede-CBC",
+        "weak-now",
+    ),
+    (
+        "Cipher",
+        "ECIESWITHSHA256",
+        "ECIESwithSHA256",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "ECIESWITHSHA256ANDAES-CBC",
+        "ECIESwithSHA256andAES-CBC",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "ECIESwithSHA256andDESEDE-CBC",
+        "ECIESwithSHA256andDESede-CBC",
+        "weak-now",
+    ),
+    (
+        "Cipher",
+        "ECIESWITHSHA384",
+        "ECIESwithSHA384",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "ECIESWITHSHA384ANDAES-CBC",
+        "ECIESwithSHA384andAES-CBC",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "ECIESwithSHA384andDESEDE-CBC",
+        "ECIESwithSHA384andDESede-CBC",
+        "weak-now",
+    ),
+    (
+        "Cipher",
+        "ECIESwithSHA512",
+        "ECIESwithSHA512",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "ECIESWITHSHA512ANDAES-CBC",
+        "ECIESwithSHA512andAES-CBC",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "ECIESWITHSHA512ANDDESEDE-CBC",
+        "ECIESwithSHA512andDESede-CBC",
+        "weak-now",
+    ),
+    (
+        "Cipher",
+        "ETSIKEMWITHSHA256",
+        "ECIESwithSHA256",
+        "quantum-vulnerable",
+    ),
+    ("Cipher", "IES", "DHIESwithSHA1", "quantum-vulnerable"),
+    (
+        "Cipher",
+        "IESwithAES-CBC",
+        "DHIESwithSHA1andAES-CBC",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "IESWITHDESEDE-CBC",
+        "DHIESwithSHA1andDESede-CBC",
+        "weak-now",
+    ),
+    ("Cipher", "RSA-KTS-KEM-KWS", "RSA", "quantum-vulnerable"),
+    ("Cipher", "XIES", "ECIESwithSHA1", "quantum-vulnerable"),
+    (
+        "Cipher",
+        "XIESwithAES-CBC",
+        "ECIESwithSHA1andAES-CBC",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "XIESwithSHA1",
+        "ECIESwithSHA1",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "XIESWITHSHA1ANDAES-CBC",
+        "ECIESwithSHA1andAES-CBC",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "XIESwithSHA256",
+        "ECIESwithSHA256",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "XIESwithSHA256andAES-CBC",
+        "ECIESwithSHA256andAES-CBC",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "XIESWITHSHA384",
+        "ECIESwithSHA384",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "XIESwithSHA384andAES-CBC",
+        "ECIESwithSHA384andAES-CBC",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "XIESWITHSHA512",
+        "ECIESwithSHA512",
+        "quantum-vulnerable",
+    ),
+    (
+        "Cipher",
+        "XIESwithSHA512andAES-CBC",
+        "ECIESwithSHA512andAES-CBC",
+        "quantum-vulnerable",
+    ),
+    ("KeyPairGenerator", "ECIES", "ECIES", "quantum-vulnerable"),
+    ("KEM", "DHKEM", "ECDH", "quantum-vulnerable"),
+    ("KEM", "ML-KEM", "ML-KEM", "fine"),
+    ("KEM", "ML-KEM-512", "ML-KEM-512", "fine"),
+    ("KEM", "ML-KEM-768", "ML-KEM-768", "fine"),
+    ("KEM", "ML-KEM-1024", "ML-KEM-1024", "fine"),
 ];
 
 #[test]
@@ -608,6 +787,7 @@ fn each_provider_name_gets_its_name_and_verdict_in_a_call() {
          import java.security.KeyPairGenerator;
          import java.security.Signature;
          import javax.crypto.Cipher;
+         import javax.crypto.KEM;
          import javax.crypto.KeyAgreement;
 
          final class Names {
@@ -647,7 +827,11 @@ fn each_provider_name_gets_its_name_and_verdict_in_a_call() {
         let primitive = match api {
             "KeyAgreement" => Some(Primitive::KeyAgree),
             "Signature" => Some(Primitive::Signature),
-            "Cipher" if reported.starts_with("SM2") => Some(Primitive::Pke),
+            "KEM" => Some(Primitive::Kem),
+            "Cipher" if name.contains("KEM") => Some(Primitive::Kem),
+            "Cipher" if reported.starts_with("SM2") || reported.contains("IES") => {
+                Some(Primitive::Pke)
+            }
             _ => None,
         };
         if primitive.is_some() {

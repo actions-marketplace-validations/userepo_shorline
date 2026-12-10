@@ -495,7 +495,13 @@ fn crypto_properties(
             primitive: Some(primitive),
             parameter_set_identifier: parameters.length(),
             curve: parameters.curve.clone(),
-            mode: parameters.mode.as_ref().map(mode),
+            // Under integrated encryption the mode is its block cipher's,
+            // which only the name records, not the scheme's own.
+            mode: parameters
+                .mode
+                .as_ref()
+                .filter(|_| parameters.cipher.is_none())
+                .map(mode),
             padding: parameters.padding.as_ref().map(padding),
             crypto_functions: (!functions.is_empty()).then_some(functions),
             nist_quantum_security_level: nist_quantum_security_level(algorithm, parameters),
@@ -563,6 +569,8 @@ fn nist_quantum_security_level(
         | Algorithm::Mqv
         | Algorithm::Ecmqv
         | Algorithm::ElGamal
+        | Algorithm::Ecies
+        | Algorithm::Dhies
         | Algorithm::Sm2 => Some(0),
         Algorithm::Aes => match parameters.key_size? {
             128 => Some(1),
@@ -638,9 +646,18 @@ mod tests {
         assert_eq!(level(Algorithm::Ec, &Parameters::default()), Some(0));
         assert_eq!(level(Algorithm::ElGamal, &Parameters::default()), Some(0));
         assert_eq!(level(Algorithm::Sm2, &Parameters::default()), Some(0));
-        for algorithm in [Algorithm::Ecnr, Algorithm::Mqv, Algorithm::Ecmqv] {
+        for algorithm in [
+            Algorithm::Ecnr,
+            Algorithm::Mqv,
+            Algorithm::Ecmqv,
+            Algorithm::Ecies,
+            Algorithm::Dhies,
+        ] {
             assert_eq!(level(algorithm, &Parameters::default()), Some(0));
         }
+        // The block cipher inside does not lift it.
+        let aes = Parameters::default().with_cipher(Algorithm::Aes);
+        assert_eq!(level(Algorithm::Ecies, &aes), Some(0));
         let kdf = Parameters::default().with_kdf(Kdf::X963);
         assert_eq!(level(Algorithm::Ecdh, &kdf), Some(0));
         assert_eq!(level(Algorithm::Aes, &bits(128)), Some(1));

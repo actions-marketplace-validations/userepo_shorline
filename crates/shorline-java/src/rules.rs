@@ -1,11 +1,11 @@
 //! Rules: which calls and constructors select an algorithm, and how to read
 //! what they are passed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 
 use serde::Deserialize;
-use shorline_core::{Function, Mode, Padding, Primitive, RuleId};
+use shorline_core::{Algorithm, Function, Mode, Padding, Primitive, RuleId};
 
 use crate::names::{table_mode, table_padding};
 
@@ -147,6 +147,12 @@ pub(crate) struct Rule {
     /// The algorithm the object runs when it is given no engine: a name
     /// from the name table.
     pub(crate) default_engine: Option<String>,
+    /// The scheme the object runs over each family its engine may have:
+    /// the engine's family, then a name from the name table. Integrated
+    /// encryption over ECDH is ECIES. Empty when the engine's own
+    /// algorithm is the object's. Over an engine of a family not listed,
+    /// the code gives no finding and the engine is reported as it is alone.
+    pub(crate) engine_families: Vec<(Algorithm, String)>,
     /// The mode the class fixes, whatever its engine.
     pub(crate) mode: Option<Mode>,
     /// The padding the class fixes, whatever its engine.
@@ -202,6 +208,7 @@ struct RawRule {
     digest_argument: Option<usize>,
     part_argument: Option<Arguments>,
     default_engine: Option<String>,
+    engine_family: Option<BTreeMap<String, String>>,
     mode: Option<String>,
     padding: Option<String>,
     initializer: Option<String>,
@@ -335,6 +342,8 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
             "`default_engine` goes with an algorithm taken from `engine_argument`",
         ));
     }
+    let engine_families =
+        read_engine_families(raw.engine_family, &algorithm).map_err(|reason| fault(&reason))?;
     let mode = raw
         .mode
         .as_deref()
@@ -377,12 +386,34 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
         digest_argument: raw.digest_argument,
         part_arguments,
         default_engine: raw.default_engine,
+        engine_families,
         mode,
         padding,
         initializer: raw.initializer,
         primitive,
         functions,
     })
+}
+
+/// The scheme a rule runs over each family of its engine, from its
+/// `engine_family` table: the family, then the scheme's name.
+fn read_engine_families(
+    table: Option<BTreeMap<String, String>>,
+    algorithm: &AlgorithmSource,
+) -> Result<Vec<(Algorithm, String)>, String> {
+    if table.is_some() && *algorithm != AlgorithmSource::Engine {
+        return Err(
+            "`engine_family` goes with an algorithm taken from `engine_argument`".to_owned(),
+        );
+    }
+    table
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(family, scheme)| match family.parse::<Algorithm>() {
+            Ok(family) => Ok((family, scheme)),
+            Err(error) => Err(error.to_string()),
+        })
+        .collect()
 }
 
 /// What a rule of its kind matches: a `[[call]]` names a method, and a
@@ -769,6 +800,41 @@ mod tests {
         assert_eq!(
             reason(&fixed),
             "`default_engine` goes with an algorithm taken from `engine_argument`"
+        );
+    }
+
+    const SCHEME: &str = r#"
+        [[new]]
+        id = "test/scheme"
+        classes = ["org.example.Scheme"]
+        engine_argument = 0
+        engine_family = { ECDH = "ECIES", DH = "DHIES" }
+    "#;
+
+    #[test]
+    fn a_rule_reads_the_scheme_over_each_family_of_its_engine() {
+        let rules = parse(SCHEME).unwrap();
+        // In the order of the families' names, whatever the table's order.
+        assert_eq!(
+            rules[0].engine_families,
+            [
+                (Algorithm::Dh, "DHIES".to_owned()),
+                (Algorithm::Ecdh, "ECIES".to_owned()),
+            ]
+        );
+        assert_eq!(parse(CIPHER).unwrap()[0].engine_families, Vec::new());
+    }
+
+    #[test]
+    fn an_engine_family_needs_the_algorithm_from_the_engine_and_a_known_family() {
+        let fixed = SPEC.replace("curve_argument = 0", "engine_family = { ECDH = \"ECIES\" }");
+        assert_eq!(
+            reason(&fixed),
+            "`engine_family` goes with an algorithm taken from `engine_argument`"
+        );
+        assert_eq!(
+            reason(&SCHEME.replace("ECDH =", "Blowfish =")),
+            "unknown algorithm family `Blowfish`"
         );
     }
 

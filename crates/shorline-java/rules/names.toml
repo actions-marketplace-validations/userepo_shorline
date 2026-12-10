@@ -25,8 +25,13 @@
 #                              X25519withSHA256HKDF; names.rs lists the
 #                              agreements
 #   SM2with<hash>              SM2withSHA256, SM2 encryption
+#   <scheme>with<hash>and<cipher>-<mode>
+#                              ECIESwithSHA256andAES-CBC, integrated
+#                              encryption; the hash or the cipher may be
+#                              left out, as in ECIESwithSHA256 and
+#                              ECIESwithAES-CBC; names.rs lists the schemes
 #
-# In a call, the hash of the last three may be one with no entry, as in
+# In a call, the hash of the last four may be one with no entry, as in
 # RIPEMD160withRSA or SM2withSM3.
 #
 # A name with no entry is reported as written, in upper case, with a verdict
@@ -45,6 +50,12 @@ family = "RSA"
 padding = "PSS"
 primitive = "signature"
 ambiguous = ["PSS"]
+
+# RSA-KEM with a key wrap, which BouncyCastle offers as a Cipher.
+[[algorithm]]
+names = ["RSA-KTS-KEM-KWS"]
+family = "RSA"
+primitive = "kem"
 
 # DDSA and DETDSA derive the nonce from the message.
 [[algorithm]]
@@ -110,9 +121,27 @@ names = ["X448"]
 family = "ECDH"
 curve = "X448"
 
+# The JDK's KEM of RFC 9180, which runs ECDH on a NIST curve, X25519 or X448.
+[[algorithm]]
+names = ["DHKEM"]
+family = "ECDH"
+primitive = "kem"
+
 [[algorithm]]
 names = ["ElGamal"]
 family = "ElGamal"
+
+# Integrated encryption. XIES is ECIES over X25519 or X448, and IES is
+# BouncyCastle's other name for DHIES. IES is marked ambiguous: short, and
+# spelled like other things.
+[[algorithm]]
+names = ["ECIES", "XIES"]
+family = "ECIES"
+
+[[algorithm]]
+names = ["DHIES", "IES"]
+family = "DHIES"
+ambiguous = ["IES"]
 
 [[algorithm]]
 names = ["SM2"]

@@ -49,8 +49,8 @@ impl fmt::Display for Verdict {
 /// Build it from [`Policy::default`] with struct update syntax.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
-    /// RSA, DSA, DH, MQV and ElGamal keys with a modulus below this many
-    /// bits are [`Verdict::WeakNow`].
+    /// RSA, DSA, DH, MQV, DHIES and ElGamal keys with a modulus below this
+    /// many bits are [`Verdict::WeakNow`].
     ///
     /// The default is 2048, the smallest size NIST SP 800-131A still accepts.
     pub min_modulus_bits: u32,
@@ -73,6 +73,9 @@ impl Policy {
     /// or SHA-1 where collisions do not break it is not: an HMAC, PBKDF2,
     /// which uses HMAC, or a KDF over a shared secret. Over MD2 or MD4 it
     /// is: both have preimage attacks, and HMAC-MD4 itself has been attacked.
+    ///
+    /// Integrated encryption that encrypts with a cipher that is
+    /// [`Verdict::WeakNow`] alone, such as 3DES, is too.
     #[must_use]
     pub fn verdict(&self, algorithm: Option<&Algorithm>, parameters: &Parameters) -> Verdict {
         let Some(algorithm) = algorithm else {
@@ -89,6 +92,13 @@ impl Policy {
         if on_broken_hash {
             return Verdict::WeakNow;
         }
+        // The cipher inside integrated encryption is rated as it is alone.
+        let on_weak_cipher = parameters.cipher.as_ref().is_some_and(|cipher| {
+            self.verdict(Some(cipher), &Parameters::default()) == Verdict::WeakNow
+        });
+        if on_weak_cipher {
+            return Verdict::WeakNow;
+        }
         match algorithm {
             Algorithm::Md2
             | Algorithm::Md4
@@ -102,6 +112,7 @@ impl Policy {
             | Algorithm::Dsa
             | Algorithm::Dh
             | Algorithm::Mqv
+            | Algorithm::Dhies
             | Algorithm::ElGamal => match parameters.key_size {
                 Some(bits) if bits < self.min_modulus_bits => Verdict::WeakNow,
                 _ => Verdict::QuantumVulnerable,
@@ -112,6 +123,7 @@ impl Policy {
             | Algorithm::Ecnr
             | Algorithm::Ecdh
             | Algorithm::Ecmqv
+            | Algorithm::Ecies
             | Algorithm::Sm2 => Verdict::QuantumVulnerable,
             Algorithm::Sha2
             | Algorithm::Sha3
@@ -286,6 +298,59 @@ mod tests {
         );
         assert_eq!(
             policy.verdict(Some(&Algorithm::Ecmqv), &short),
+            Verdict::QuantumVulnerable
+        );
+    }
+
+    #[test]
+    fn integrated_encryption_is_as_weak_as_the_cipher_inside_it() {
+        let policy = Policy::default();
+        let sha1 = Parameters::default()
+            .with_digest(Digest::new(Algorithm::Sha1))
+            .with_kdf(Kdf::X963);
+        for algorithm in [Algorithm::Ecies, Algorithm::Dhies] {
+            // Alone, over SHA-1 in its KDF, and with AES.
+            for parameters in [
+                Parameters::default(),
+                sha1.clone(),
+                sha1.clone()
+                    .with_cipher(Algorithm::Aes)
+                    .with_mode(Mode::Cbc),
+            ] {
+                assert_eq!(
+                    policy.verdict(Some(&algorithm), &parameters),
+                    Verdict::QuantumVulnerable,
+                    "{algorithm}"
+                );
+            }
+            for cipher in [
+                Algorithm::TripleDes,
+                Algorithm::Des,
+                Algorithm::Rc2,
+                Algorithm::Rc4,
+            ] {
+                let weak = Parameters::default().with_cipher(cipher.clone());
+                assert_eq!(
+                    policy.verdict(Some(&algorithm), &weak),
+                    Verdict::WeakNow,
+                    "{algorithm} {cipher}"
+                );
+            }
+            // A cipher with no verdict changes nothing.
+            let other = Parameters::default().with_cipher(Algorithm::Other("SM4".to_owned()));
+            assert_eq!(
+                policy.verdict(Some(&algorithm), &other),
+                Verdict::QuantumVulnerable
+            );
+        }
+        // DHIES takes DH's minimum, and ECIES has none.
+        let short = Parameters::default().with_key_size(1024);
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Dhies), &short),
+            Verdict::WeakNow
+        );
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Ecies), &short),
             Verdict::QuantumVulnerable
         );
     }

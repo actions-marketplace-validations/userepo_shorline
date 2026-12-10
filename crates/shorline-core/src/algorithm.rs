@@ -46,6 +46,11 @@ pub enum Algorithm {
     Ecmqv,
     /// Taher Elgamal's public-key encryption over a finite field.
     ElGamal,
+    /// The Elliptic Curve Integrated Encryption Scheme: ECDH, a KDF, a
+    /// MAC and sometimes a block cipher, as public-key encryption.
+    Ecies,
+    /// The same scheme over finite-field Diffie-Hellman.
+    Dhies,
     /// The Chinese SM2 elliptic-curve scheme, which signs, encrypts and
     /// agrees keys.
     Sm2,
@@ -89,7 +94,7 @@ pub enum Algorithm {
 
 impl Algorithm {
     /// Every family this model knows, which is every variant but [`Algorithm::Other`].
-    fn families() -> [Self; 29] {
+    fn families() -> [Self; 31] {
         [
             Self::Rsa,
             Self::Dsa,
@@ -102,6 +107,8 @@ impl Algorithm {
             Self::Mqv,
             Self::Ecmqv,
             Self::ElGamal,
+            Self::Ecies,
+            Self::Dhies,
             Self::Sm2,
             Self::Md2,
             Self::Md4,
@@ -126,6 +133,8 @@ impl Algorithm {
     /// The family's name narrowed by `parameters`, such as `RSA-2048` or `AES-256-GCM`.
     ///
     /// The parts appear in a fixed order: family, curve, key size, mode, padding.
+    /// The one exception is integrated encryption's block cipher, which
+    /// follows the family with its mode, the mode being the cipher's.
     ///
     /// - SHA-2 and SHA-3 take the names their standards give each digest
     ///   length: `SHA-256`, `SHA3-256`, and `SHA-512/256` for SHA-512 cut
@@ -139,6 +148,10 @@ impl Algorithm {
     ///   named as BouncyCastle names it: key agreement with its hash and
     ///   KDF after it, `ECDHwithSHA256KDF`, and SM2 encryption with its
     ///   hash alone, `SM2withSM3`.
+    /// - Integrated encryption is named as BouncyCastle names it too, the
+    ///   block cipher it encrypts with after the hash:
+    ///   `ECIESwithSHA256andAES-CBC`, or `ECIESwithAES-CBC` when no hash is
+    ///   known. 3DES there is `DESede`, as in the provider's names.
     ///
     /// Parameters that differ give names that differ, with three exceptions:
     ///
@@ -182,6 +195,18 @@ impl Algorithm {
             (None, None, Some(digest), _) => format!("{}with{family}", digest.compact_name()),
             (None, None, None, _) => family,
         };
+        if let Some(cipher) = &parameters.cipher {
+            let has_hash = parameters.digest.is_some() || parameters.kdf.is_some();
+            name.push_str(if has_hash { "and" } else { "with" });
+            match cipher {
+                Self::TripleDes => name.push_str("DESede"),
+                cipher => name.push_str(&cipher.to_string()),
+            }
+            if let Some(mode) = &parameters.mode {
+                name.push('-');
+                name.push_str(&mode.to_string());
+            }
+        }
         let mut push = |part: &str| {
             name.push('-');
             name.push_str(part);
@@ -195,7 +220,9 @@ impl Algorithm {
         {
             push(length);
         }
-        if let Some(mode) = &parameters.mode {
+        if let Some(mode) = &parameters.mode
+            && parameters.cipher.is_none()
+        {
             push(&mode.to_string());
         }
         if let Some(padding) = &parameters.padding {
@@ -260,7 +287,7 @@ impl Algorithm {
                 Some(Primitive::Mac)
             }
             Self::ChaCha20 if mode.is_some_and(is_poly1305) => Some(Primitive::Ae),
-            Self::Rsa | Self::ElGamal => Some(Primitive::Pke),
+            Self::Rsa | Self::ElGamal | Self::Ecies | Self::Dhies => Some(Primitive::Pke),
             Self::Dsa | Self::Ecdsa | Self::EdDsa | Self::Ecnr | Self::MlDsa | Self::SlhDsa => {
                 Some(Primitive::Signature)
             }
@@ -291,6 +318,8 @@ impl fmt::Display for Algorithm {
             Self::Mqv => "MQV",
             Self::Ecmqv => "ECMQV",
             Self::ElGamal => "ElGamal",
+            Self::Ecies => "ECIES",
+            Self::Dhies => "DHIES",
             Self::Sm2 => "SM2",
             Self::Md2 => "MD2",
             Self::Md4 => "MD4",
@@ -576,6 +605,9 @@ pub struct Parameters {
     /// or inside public-key encryption; `None` when none runs or none is
     /// known.
     pub kdf: Option<Kdf>,
+    /// The block cipher integrated encryption encrypts the message with;
+    /// `None` when it has none or none is known. Its mode is in `mode`.
+    pub cipher: Option<Algorithm>,
 }
 
 impl Parameters {
@@ -642,6 +674,13 @@ impl Parameters {
     #[must_use]
     pub fn with_kdf(mut self, kdf: Kdf) -> Self {
         self.kdf = Some(kdf);
+        self
+    }
+
+    /// The same parameters with the block cipher that encrypts the message.
+    #[must_use]
+    pub fn with_cipher(mut self, cipher: Algorithm) -> Self {
+        self.cipher = Some(cipher);
         self
     }
 }
@@ -1006,6 +1045,67 @@ mod tests {
         assert_eq!(Kdf::X963.to_string(), "KDF");
         assert_eq!(Kdf::Concatenation.to_string(), "CKDF");
         assert_eq!(Kdf::Hkdf.to_string(), "HKDF");
+    }
+
+    #[test]
+    fn integrated_encryption_is_named_with_its_hash_and_its_cipher() {
+        let hashed = Parameters::default()
+            .with_digest(Digest::new(Algorithm::Sha2).with_bits(256))
+            .with_kdf(Kdf::X963);
+        let cbc =
+            |parameters: Parameters, cipher| parameters.with_cipher(cipher).with_mode(Mode::Cbc);
+        let cases = [
+            (Algorithm::Ecies, Parameters::default(), "ECIES"),
+            (Algorithm::Dhies, Parameters::default(), "DHIES"),
+            (Algorithm::Ecies, hashed.clone(), "ECIESwithSHA256"),
+            (
+                Algorithm::Ecies,
+                cbc(hashed.clone(), Algorithm::Aes),
+                "ECIESwithSHA256andAES-CBC",
+            ),
+            // 3DES as the provider's names spell it.
+            (
+                Algorithm::Dhies,
+                cbc(hashed.clone(), Algorithm::TripleDes),
+                "DHIESwithSHA256andDESede-CBC",
+            ),
+            // With no hash known, the cipher follows `with`.
+            (
+                Algorithm::Ecies,
+                cbc(Parameters::default(), Algorithm::Aes),
+                "ECIESwithAES-CBC",
+            ),
+            // A KDF with no hash known stands where the hash would.
+            (
+                Algorithm::Ecies,
+                cbc(Parameters::default().with_kdf(Kdf::X963), Algorithm::Aes),
+                "ECIESwithKDFandAES-CBC",
+            ),
+            (
+                Algorithm::Ecies,
+                Parameters::default().with_curve("secp256r1"),
+                "ECIES-secp256r1",
+            ),
+            // The cipher keeps its mode beside it.
+            (
+                Algorithm::Ecies,
+                cbc(Parameters::default(), Algorithm::Aes).with_curve("secp256r1"),
+                "ECIESwithAES-CBC-secp256r1",
+            ),
+        ];
+        for (algorithm, parameters, name) in cases {
+            assert_eq!(algorithm.variant_name(&parameters), name);
+            assert_eq!(
+                algorithm.default_primitive(&parameters),
+                Some(Primitive::Pke),
+                "{name}"
+            );
+        }
+        // The cipher sets the names apart.
+        let aes = cbc(hashed.clone(), Algorithm::Aes);
+        assert_ne!(aes, hashed);
+        assert_eq!("ECIES".parse(), Ok(Algorithm::Ecies));
+        assert_eq!("DHIES".parse(), Ok(Algorithm::Dhies));
     }
 
     #[test]
