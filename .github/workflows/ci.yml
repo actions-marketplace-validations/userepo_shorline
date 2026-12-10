@@ -1,6 +1,6 @@
 # Every push and pull request: format and lints on Linux, the test suite
-# on Linux and Windows, and the dependency policy. The toolchain comes
-# from rust-toolchain.toml.
+# and the Action on Linux and Windows, and the dependency policy. The
+# toolchain comes from rust-toolchain.toml.
 name: CI
 
 on:
@@ -18,13 +18,17 @@ jobs:
   native:
     name: Native (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # A hung test or scan would otherwise run for six hours.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
@@ -33,10 +37,74 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      # The Action on the binary just built, once with the gate failing
+      # and once with it off. The release workflow runs it on macOS too.
+      - name: Build the binary for the Action
+        id: binary
+        shell: bash
+        run: |
+          cargo build --locked -p shorline
+          exe=""
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          echo "path=target/debug/shorline$exe" >> "$GITHUB_OUTPUT"
+      - name: Run the Action, gate failing
+        id: failing
+        continue-on-error: true
+        uses: ./
+        with:
+          binary: ${{ steps.binary.outputs.path }}
+          path: crates/shorline/tests/action
+          exclude: /src/test/
+          fail-on: weak-now
+      - name: Check the outputs, gate failing
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.failing.outcome }}
+          EXIT_CODE: ${{ steps.failing.outputs.exit-code }}
+          CBOM: ${{ steps.failing.outputs.cbom }}
+          SARIF: ${{ steps.failing.outputs.sarif }}
+        run: bash .github/scripts/check-action.sh "$OUTCOME" "$EXIT_CODE" "$CBOM" "$SARIF" 1
+      - name: Run the Action, gate off
+        id: passing
+        uses: ./
+        with:
+          binary: ${{ steps.binary.outputs.path }}
+          path: crates/shorline/tests/action
+          exclude: /src/test/
+      - name: Check the outputs, gate off
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.passing.outcome }}
+          EXIT_CODE: ${{ steps.passing.outputs.exit-code }}
+          CBOM: ${{ steps.passing.outputs.cbom }}
+          SARIF: ${{ steps.passing.outputs.sarif }}
+        run: bash .github/scripts/check-action.sh "$OUTCOME" "$EXIT_CODE" "$CBOM" "$SARIF" 0
+      # A Java file with a syntax error fails the job only when asked.
+      - name: Run the Action, fail-on-skipped
+        id: skipped
+        continue-on-error: true
+        uses: ./
+        with:
+          binary: ${{ steps.binary.outputs.path }}
+          path: crates/shorline/tests/action-skipped
+          fail-on-skipped: true
+      - name: Check the outcome, fail-on-skipped
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.skipped.outcome }}
+          EXIT_CODE: ${{ steps.skipped.outputs.exit-code }}
+        run: |
+          if [ "$OUTCOME" != failure ] || [ "$EXIT_CODE" != 1 ]; then
+            echo "::error::outcome $OUTCOME and exit code $EXIT_CODE, expected failure and 1"
+            exit 1
+          fi
 
   deny:
     name: Dependency policy
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5

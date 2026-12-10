@@ -1,0 +1,87 @@
+name: Shorline PQC scan
+description: Find quantum-vulnerable cryptography in Java code and write a CycloneDX CBOM.
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  path:
+    description: The directory to scan.
+    default: "."
+  fail-on:
+    description: >-
+      Fail the job when a call has this verdict or a worse one: weak-now or
+      quantum-vulnerable. Empty, the default, fails on nothing.
+    default: ""
+  fail-on-skipped:
+    description: Fail the job when a file could not be read, or a Java file has syntax errors.
+    default: "false"
+  exclude:
+    description: >-
+      Paths to leave out, one pattern per line, written as in a .gitignore
+      file at the top of the scanned directory, such as **/src/test/.
+    default: ""
+  code-scanning:
+    description: >-
+      Upload the SARIF file to GitHub code scanning. The job needs
+      security-events write permission; a private repository also needs
+      GitHub Code Security and actions read permission.
+    default: "false"
+  category:
+    description: The code scanning category, which tells uploads of different scans in one repository apart.
+    default: shorline
+  binary:
+    description: A Shorline binary to run in place of the release one.
+    default: ""
+  token:
+    description: The token that downloads the release.
+    default: ${{ github.token }}
+
+outputs:
+  cbom:
+    description: The path of the CycloneDX CBOM.
+    value: ${{ steps.scan.outputs.cbom }}
+  sarif:
+    description: The path of the SARIF file.
+    value: ${{ steps.scan.outputs.sarif }}
+  exit-code:
+    description: "Shorline's exit code: 0 passed, 1 the gate failed, 2 or more the scan stopped with an error, which fails the step."
+    value: ${{ steps.scan.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Shorline
+      id: install
+      shell: bash
+      env:
+        INPUT_BINARY: ${{ inputs.binary }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: bash "$GITHUB_ACTION_PATH/action/install.sh"
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        SHORLINE: ${{ steps.install.outputs.binary }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_FAIL_ON_SKIPPED: ${{ inputs.fail-on-skipped }}
+        INPUT_EXCLUDE: ${{ inputs.exclude }}
+        INPUT_CODE_SCANNING: ${{ inputs.code-scanning }}
+      run: bash "$GITHUB_ACTION_PATH/action/scan.sh"
+
+    # Before the gate, so the alerts are there when it fails the job.
+    - name: Upload to code scanning
+      if: inputs.code-scanning == 'true'
+      uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif }}
+        category: ${{ inputs.category }}
+
+    - name: Gate
+      if: steps.scan.outputs.exit-code == '1'
+      shell: bash
+      run: |
+        echo "::error title=Shorline::The scan failed the gate of fail-on or fail-on-skipped; the job summary lists what it found."
+        exit 1

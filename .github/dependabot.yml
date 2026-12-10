@@ -1,0 +1,14 @@
+# The workflows and the Action pin other actions by commit; this proposes
+# the updates, a week's worth in one pull request.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # A release a few days old: time for a bad one to be noticed.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

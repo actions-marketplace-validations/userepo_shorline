@@ -1,0 +1,46 @@
+# The Action as a user's workflow runs it: it downloads the release of the
+# version in Cargo.toml and checks it against SHA256SUMS. It runs when a
+# release is published, prereleases included; until then there is nothing
+# to download. It can also be run by hand on a tag, once this file is on
+# the default branch. The release workflow tests the rest of the Action
+# with the binaries it builds.
+name: Test the Action
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  download:
+    name: Download (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-26, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the Action
+        id: shorline
+        uses: ./
+        with:
+          path: crates/shorline/tests/action
+          exclude: /src/test/
+      - name: Check the outputs
+        env:
+          OUTCOME: ${{ steps.shorline.outcome }}
+          EXIT_CODE: ${{ steps.shorline.outputs.exit-code }}
+          CBOM: ${{ steps.shorline.outputs.cbom }}
+          SARIF: ${{ steps.shorline.outputs.sarif }}
+        run: bash .github/scripts/check-action.sh "$OUTCOME" "$EXIT_CODE" "$CBOM" "$SARIF" 0

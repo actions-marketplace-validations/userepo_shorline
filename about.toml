@@ -1,0 +1,30 @@
+# cargo-about: the third-party notices in each release archive. The
+# release workflow runs
+# `cargo about generate --manifest-path crates/shorline/Cargo.toml --target <target> --fail about.hbs`.
+# The accepted list mirrors deny.toml, which `cargo deny check` enforces;
+# a crate under any other license fails here too.
+
+accepted = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+]
+
+# What the release binaries link.
+targets = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# Our own crates carry the workspace license and are not third parties.
+private = { ignore = true }

@@ -49,9 +49,26 @@ Not yet:
 - Libraries that other dependencies bring in, unless a `gradle.lockfile` lists them.
 - A build file in an encoding other than UTF-8. It is skipped with a warning. If it is a Gradle script, a version written as `$name` elsewhere in its build is known only from a `def` or `val`. `gradle.properties` is read as ISO 8859-1, as Gradle reads it.
 
+## Install
+
+Download the archive for your system from the [releases](https://github.com/userepo/shorline/releases), check it against the release's `SHA256SUMS`, and unpack it:
+
+| System | Archive |
+| --- | --- |
+| Linux, x86-64 | `shorline-<version>-x86_64-unknown-linux-musl.tar.gz` |
+| Linux, ARM64 | `shorline-<version>-aarch64-unknown-linux-musl.tar.gz` |
+| macOS, Apple silicon | `shorline-<version>-aarch64-apple-darwin.tar.gz` |
+| Windows, x86-64 | `shorline-<version>-x86_64-pc-windows-msvc.zip` |
+
+The Linux programs are static, so they run on any distribution.
+
+The programs are not signed. macOS may refuse to start one downloaded with a browser: allow it under System Settings > Privacy & Security, or run `xattr -d com.apple.quarantine shorline` in its directory. Windows may warn before its first start.
+
+Each archive also holds the licenses of the components the program is built from: `third-party.html` for the crates, `third-party-rust-std.html` for Rust's standard library and, on Linux, `third-party-musl.txt` for the musl C library.
+
 ## Build
 
-Shorline needs Rust 1.100 or later and a C compiler, which builds the Java grammar.
+To build from source, Shorline needs Rust 1.100 or later and a C compiler, which builds the Java grammar.
 
 ```sh
 cargo build --release
@@ -138,16 +155,72 @@ Each crypto library a build file declares, at each version, is a component of ty
 
 HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBKDF2 over either, since it uses HMAC, nor a key-derivation function that turns a shared secret into a key, such as the one in `ECDHwithSHA1KDF`, in SM2 encryption or in `ECIES`, which BouncyCastle runs with SHA-1 unless the name gives another hash.
 
+## GitHub Action
+
+The Action scans the checked-out code, adds the table to the job summary, and can fail the job:
+
+```yaml
+permissions:
+  contents: read
+steps:
+  - uses: actions/checkout@v7
+  - uses: userepo/shorline@v0.1.0-rc.1
+    with:
+      fail-on: weak-now
+```
+
+| Input | Default | Effect |
+| --- | --- | --- |
+| `path` | `.` | The directory to scan. |
+| `fail-on` | empty | `weak-now` or `quantum-vulnerable`, as for `--fail-on`. Empty fails on nothing. |
+| `fail-on-skipped` | `false` | `true` fails the job as `--fail-on-skipped` does. |
+| `exclude` | empty | Patterns as for `--exclude`, one per line. |
+| `code-scanning` | `false` | `true` uploads the SARIF file to GitHub code scanning; see below. |
+| `category` | `shorline` | The code scanning category. Give each scan its own when a repository uploads several. |
+| `binary` | empty | A Shorline program to run in place of the release one. |
+| `token` | the job's token | The token that downloads the release. |
+
+| Output | Value |
+| --- | --- |
+| `cbom` | The path of the CBOM. |
+| `sarif` | The path of the SARIF file. |
+| `exit-code` | Shorline's exit code: 0 when the scan passed, 1 when the gate failed it, 2 or more when the scan stopped with an error, which fails the step. |
+
+To keep the CBOM, upload it as an artifact:
+
+```yaml
+  - uses: userepo/shorline@v0.1.0-rc.1
+    id: shorline
+  - uses: actions/upload-artifact@v7
+    with:
+      name: cbom
+      path: ${{ steps.shorline.outputs.cbom }}
+```
+
+- The Action downloads the release of its own version from github.com and checks it against the release's SHA-256 sums before it runs it. The sums come from the same release, so they show a damaged download, not a replaced release.
+- It runs on Linux (x86-64 and ARM64), macOS (Apple silicon) and Windows (x86-64), and needs `bash` and `gh`, which GitHub's runners have. On GitHub Enterprise Server, give it a github.com token as `token`, or download the program yourself and give its path as `binary`.
+- A tag can be moved to other code. Pinning the Action by its full commit hash, as in `userepo/shorline@<commit>`, fixes the Action's own steps and the version it downloads. The program still comes from that version's release.
+- When the gate fails, the Action uploads the SARIF file first, then fails the job.
+- The files are written to the runner's temporary directory, not to the checked-out code.
+
 ## Code scanning on GitHub
 
-`--sarif` writes one result for each call that is `quantum-vulnerable` or `weak-now`. Upload the file with GitHub's `upload-sarif` action, and the results show as code scanning alerts and as annotations on pull requests:
+`--sarif` writes one result for each call that is `quantum-vulnerable` or `weak-now`. Uploaded to GitHub, the results show as code scanning alerts and as annotations on pull requests. The Action uploads them with `code-scanning: true`:
 
 ```yaml
 permissions:
   security-events: write
   contents: read
 steps:
-  - uses: actions/checkout@v6
+  - uses: actions/checkout@v7
+  - uses: userepo/shorline@v0.1.0-rc.1
+    with:
+      code-scanning: true
+```
+
+Without the Action, upload the file with GitHub's `upload-sarif` action:
+
+```yaml
   - run: shorline scan --sarif shorline.sarif
   - uses: github/codeql-action/upload-sarif@v4
     with:
