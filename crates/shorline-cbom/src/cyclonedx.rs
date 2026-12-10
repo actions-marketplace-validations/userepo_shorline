@@ -376,9 +376,10 @@ fn library_component(library: &Library, sightings: Sightings<'_>) -> (String, Co
 /// Two assets can still come to one reference: an analyzer may report a
 /// family, mode or padding this model has a value for as free-form text
 /// instead, a password-based name implies its key derivation without
-/// stating it, and names that differ only in punctuation or case shorten
-/// to the same text. A duplicate bom-ref would make the document invalid,
-/// so later ones take a numeric suffix.
+/// stating it, SM2 encryption names its hash but not its KDF, and names
+/// that differ only in punctuation or case shorten to the same text. A
+/// duplicate bom-ref would make the document invalid, so later ones take
+/// a numeric suffix.
 fn unique_ref(name: &str, used: &mut BTreeSet<String>) -> String {
     let base = format!("crypto/algorithm/{}", slug(name));
     let mut candidate = base.clone();
@@ -556,8 +557,11 @@ fn nist_quantum_security_level(
         | Algorithm::Ec
         | Algorithm::Ecdsa
         | Algorithm::EdDsa
+        | Algorithm::Ecnr
         | Algorithm::Dh
         | Algorithm::Ecdh
+        | Algorithm::Mqv
+        | Algorithm::Ecmqv
         | Algorithm::ElGamal
         | Algorithm::Sm2 => Some(0),
         Algorithm::Aes => match parameters.key_size? {
@@ -603,7 +607,7 @@ fn slug(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use shorline_core::{Digest, KeyDerivation};
+    use shorline_core::{Digest, Kdf, KeyDerivation};
 
     use super::*;
 
@@ -634,6 +638,11 @@ mod tests {
         assert_eq!(level(Algorithm::Ec, &Parameters::default()), Some(0));
         assert_eq!(level(Algorithm::ElGamal, &Parameters::default()), Some(0));
         assert_eq!(level(Algorithm::Sm2, &Parameters::default()), Some(0));
+        for algorithm in [Algorithm::Ecnr, Algorithm::Mqv, Algorithm::Ecmqv] {
+            assert_eq!(level(algorithm, &Parameters::default()), Some(0));
+        }
+        let kdf = Parameters::default().with_kdf(Kdf::X963);
+        assert_eq!(level(Algorithm::Ecdh, &kdf), Some(0));
         assert_eq!(level(Algorithm::Aes, &bits(128)), Some(1));
         assert_eq!(level(Algorithm::Aes, &bits(256)), Some(5));
         assert_eq!(level(Algorithm::Aes, &bits(100)), None);

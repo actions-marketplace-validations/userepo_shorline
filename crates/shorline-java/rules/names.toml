@@ -20,8 +20,14 @@
 #   <cipher>CMAC, <cipher>GMAC AESCMAC, DESEDECMAC, AES-GMAC
 #   POLY1305-<cipher>          POLY1305-AES
 #   PBEWith<hash>And<cipher>   PBEWithMD5AndDES, PBEWithHmacSHA256AndAES_256
-#   <hash>with<algorithm>      SHA256withRSA; in a call, the hash may be
-#                              one with no entry, as in RIPEMD160withRSA
+#   <hash>with<algorithm>      SHA256withRSA
+#   <agreement>with<hash><KDF> ECDHwithSHA256KDF, ECCDHUwithSHA384CKDF,
+#                              X25519withSHA256HKDF; names.rs lists the
+#                              agreements
+#   SM2with<hash>              SM2withSHA256, SM2 encryption
+#
+# In a call, the hash of the last three may be one with no entry, as in
+# RIPEMD160withRSA or SM2withSM3.
 #
 # A name with no entry is reported as written, in upper case, with a verdict
 # of unknown.
@@ -46,10 +52,11 @@ names = ["DSA", "DSS", "RawDSA", "DDSA", "DETDSA"]
 family = "DSA"
 ambiguous = ["DSS"]
 
+# EllipticCurve is the JDK's other name for EC keys.
 [[algorithm]]
-names = ["EC"]
+names = ["EC", "EllipticCurve"]
 family = "EC"
-ambiguous = ["EC"]
+ambiguous = ["EC", "EllipticCurve"]
 
 # ECDDSA and DETECDSA derive the nonce from the message. PLAIN-ECDSA and
 # CVC-ECDSA encode the signature in another way.
@@ -76,9 +83,22 @@ names = ["DH", "DiffieHellman"]
 family = "DH"
 ambiguous = ["DH"]
 
+# ECCDH and ECDHC are cofactor ECDH, the form NIST SP 800-56A gives;
+# ECCDHU is the unified form, which combines static and ephemeral keys.
 [[algorithm]]
-names = ["ECDH", "XDH"]
+names = ["ECDH", "XDH", "ECCDH", "ECDHC", "ECCDHU"]
 family = "ECDH"
+
+# BouncyCastle gives MQV no name of its own, only with a KDF; this one
+# is for its classes. Marked ambiguous: short, and spelled like other things.
+[[algorithm]]
+names = ["MQV"]
+family = "MQV"
+ambiguous = ["MQV"]
+
+[[algorithm]]
+names = ["ECMQV"]
+family = "ECMQV"
 
 [[algorithm]]
 names = ["X25519"]
@@ -97,6 +117,10 @@ family = "ElGamal"
 [[algorithm]]
 names = ["SM2"]
 family = "SM2"
+
+[[algorithm]]
+names = ["ECNR"]
+family = "ECNR"
 
 # Post-quantum algorithms.
 
@@ -283,8 +307,30 @@ key_size = 256
 mode = "KWP"
 
 [[algorithm]]
-names = ["DESede", "TripleDES", "3DES"]
+names = ["DESede", "TripleDES", "3DES", "TDEA"]
 family = "3DES"
+
+# Key wraps. RFC 3217 wraps a key with 3DES or RC2, and RFC 3211 with a
+# password-derived key; neither is AES's KW.
+[[algorithm]]
+names = ["DESedeWrap", "TDEAWrap", "DESedeRFC3217Wrap"]
+family = "3DES"
+mode = "RFC3217"
+
+[[algorithm]]
+names = ["DESedeRFC3211Wrap"]
+family = "3DES"
+mode = "RFC3211"
+
+[[algorithm]]
+names = ["DESRFC3211Wrap"]
+family = "DES"
+mode = "RFC3211"
+
+[[algorithm]]
+names = ["RC2Wrap"]
+family = "RC2"
+mode = "RFC3217"
 
 [[algorithm]]
 names = ["DES"]
@@ -295,7 +341,7 @@ names = ["RC2"]
 family = "RC2"
 
 [[algorithm]]
-names = ["RC4", "ARCFOUR"]
+names = ["RC4", "ARCFOUR", "ARC4"]
 family = "RC4"
 
 [[algorithm]]

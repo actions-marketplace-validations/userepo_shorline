@@ -49,8 +49,8 @@ impl fmt::Display for Verdict {
 /// Build it from [`Policy::default`] with struct update syntax.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
-    /// RSA, DSA, DH and ElGamal keys with a modulus below this many bits
-    /// are [`Verdict::WeakNow`].
+    /// RSA, DSA, DH, MQV and ElGamal keys with a modulus below this many
+    /// bits are [`Verdict::WeakNow`].
     ///
     /// The default is 2048, the smallest size NIST SP 800-131A still accepts.
     pub min_modulus_bits: u32,
@@ -70,19 +70,20 @@ impl Policy {
     /// A scheme built on MD2, MD4, MD5 or SHA-1, such as an RSA signature
     /// over a SHA-1 digest or a key derived from a password with PBKDF1, is
     /// [`Verdict::WeakNow`] whatever the algorithm. A scheme that uses MD5
-    /// or SHA-1 through HMAC, an HMAC itself or PBKDF2, is not: HMAC stays
-    /// sound over a hash that has collisions. Over MD2 or MD4 it is: both
-    /// have preimage attacks, and HMAC-MD4 itself has been attacked.
+    /// or SHA-1 where collisions do not break it is not: an HMAC, PBKDF2,
+    /// which uses HMAC, or a KDF over a shared secret. Over MD2 or MD4 it
+    /// is: both have preimage attacks, and HMAC-MD4 itself has been attacked.
     #[must_use]
     pub fn verdict(&self, algorithm: Option<&Algorithm>, parameters: &Parameters) -> Verdict {
         let Some(algorithm) = algorithm else {
             return Verdict::Unknown;
         };
-        let through_hmac =
-            *algorithm == Algorithm::Hmac || parameters.derivation == Some(KeyDerivation::Pbkdf2);
+        let collisions_harmless = *algorithm == Algorithm::Hmac
+            || parameters.derivation == Some(KeyDerivation::Pbkdf2)
+            || parameters.kdf.is_some();
         let on_broken_hash = match parameters.digest.as_ref().map(|digest| &digest.algorithm) {
             Some(Algorithm::Md2 | Algorithm::Md4) => true,
-            Some(Algorithm::Md5 | Algorithm::Sha1) => !through_hmac,
+            Some(Algorithm::Md5 | Algorithm::Sha1) => !collisions_harmless,
             _ => false,
         };
         if on_broken_hash {
@@ -97,16 +98,20 @@ impl Policy {
             | Algorithm::TripleDes
             | Algorithm::Rc2
             | Algorithm::Rc4 => Verdict::WeakNow,
-            Algorithm::Rsa | Algorithm::Dsa | Algorithm::Dh | Algorithm::ElGamal => {
-                match parameters.key_size {
-                    Some(bits) if bits < self.min_modulus_bits => Verdict::WeakNow,
-                    _ => Verdict::QuantumVulnerable,
-                }
-            }
+            Algorithm::Rsa
+            | Algorithm::Dsa
+            | Algorithm::Dh
+            | Algorithm::Mqv
+            | Algorithm::ElGamal => match parameters.key_size {
+                Some(bits) if bits < self.min_modulus_bits => Verdict::WeakNow,
+                _ => Verdict::QuantumVulnerable,
+            },
             Algorithm::Ec
             | Algorithm::Ecdsa
             | Algorithm::EdDsa
+            | Algorithm::Ecnr
             | Algorithm::Ecdh
+            | Algorithm::Ecmqv
             | Algorithm::Sm2 => Verdict::QuantumVulnerable,
             Algorithm::Sha2
             | Algorithm::Sha3
@@ -125,7 +130,7 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::algorithm::{Digest, Mode};
+    use crate::algorithm::{Digest, Kdf, Mode};
 
     #[test]
     fn classical_public_key_algorithms_are_quantum_vulnerable_at_any_size() {
@@ -221,6 +226,68 @@ mod tests {
         let policy = Policy::default();
         let sha1 = Parameters::default().with_digest(Digest::new(Algorithm::Sha1));
         assert_eq!(policy.verdict(Some(&Algorithm::Hmac), &sha1), Verdict::Fine);
+    }
+
+    #[test]
+    fn a_kdf_over_md5_or_sha1_is_not_weak() {
+        let policy = Policy::default();
+        let over = |hash: Algorithm| {
+            Parameters::default()
+                .with_digest(Digest::new(hash))
+                .with_kdf(Kdf::X963)
+        };
+        for algorithm in [
+            Algorithm::Ecdh,
+            Algorithm::Dh,
+            Algorithm::Ecmqv,
+            Algorithm::Sm2,
+        ] {
+            for hash in [Algorithm::Md5, Algorithm::Sha1] {
+                assert_eq!(
+                    policy.verdict(Some(&algorithm), &over(hash.clone())),
+                    Verdict::QuantumVulnerable,
+                    "{algorithm} {hash}"
+                );
+            }
+            // MD2 and MD4 stay weak, in a KDF as anywhere.
+            assert_eq!(
+                policy.verdict(Some(&algorithm), &over(Algorithm::Md4)),
+                Verdict::WeakNow,
+                "{algorithm}"
+            );
+        }
+        // The same hash in a signature is weak.
+        let signed = Parameters::default().with_digest(Digest::new(Algorithm::Sha1));
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Ecnr), &signed),
+            Verdict::WeakNow
+        );
+    }
+
+    #[test]
+    fn ecnr_and_mqv_are_quantum_vulnerable_and_short_mqv_keys_weak_now() {
+        let policy = Policy::default();
+        for algorithm in [Algorithm::Ecnr, Algorithm::Mqv, Algorithm::Ecmqv] {
+            assert_eq!(
+                policy.verdict(Some(&algorithm), &Parameters::default()),
+                Verdict::QuantumVulnerable,
+                "{algorithm}"
+            );
+        }
+        // MQV over a finite field takes DH's minimum; over a curve, it has none.
+        let short = Parameters::default().with_key_size(1024);
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Mqv), &short),
+            Verdict::WeakNow
+        );
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Mqv), &short.clone().with_key_size(2048)),
+            Verdict::QuantumVulnerable
+        );
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Ecmqv), &short),
+            Verdict::QuantumVulnerable
+        );
     }
 
     #[test]

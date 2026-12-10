@@ -270,6 +270,7 @@ impl Analyzer {
                     .into_iter()
                     .chain(rule.curve_argument)
                     .chain(rule.key_size_argument)
+                    .chain(rule.digest_argument)
             });
             for index in indexes {
                 uses.extend(argument(found.candidate.arguments, index).and_then(name_used));
@@ -599,7 +600,8 @@ impl<'tree> File<'_, 'tree> {
     ///
     /// - An engine gives its algorithm to a finding whose class fixes
     ///   none; where the class fixes one, it only folds in.
-    /// - A digest becomes the finding's digest.
+    /// - A digest becomes the finding's digest. One passed that cannot be
+    ///   read here leaves the finding with none.
     /// - A part folds in and changes nothing.
     ///
     /// A finding that takes its algorithm from an engine not built inline
@@ -650,6 +652,14 @@ impl<'tree> File<'_, 'tree> {
                     hash_digest(hash.algorithm.as_ref()?, &hash.parameters)?,
                 ))
             });
+            // A digest passed but not readable here replaces the one the
+            // class uses by default: `new SM2Engine(digest)` does not hash
+            // with SM3. The finding is left with no digest.
+            let unread_digest = digest.is_none()
+                && rule
+                    .digest_argument
+                    .and_then(|position| argument(arguments, position))
+                    .is_some_and(|given| self.is_digest(given));
 
             if rule.algorithm == AlgorithmSource::Engine {
                 let Some((algorithm, mut parameters, confidence)) =
@@ -684,6 +694,9 @@ impl<'tree> File<'_, 'tree> {
                     finding.parameters = parameters;
                     finding.confidence = confidence;
                 }
+            }
+            if unread_digest && let Some(Some((_, finding))) = findings.get_mut(index) {
+                finding.parameters.digest = None;
             }
             let mut folded = engines;
             folded.extend(parts);
@@ -1005,6 +1018,63 @@ impl<'tree> File<'_, 'tree> {
             .flatten()
     }
 
+    /// Whether `given` is a digest by its type: built as `new SHA1Digest()`,
+    /// cast to one, or a variable or field of this file declared as one,
+    /// such as `Digest digest` or `this.digest`.
+    ///
+    /// Not known to be one: what a method returns, a variable declared
+    /// with `var`, a lambda parameter with no type written, a conditional
+    /// such as `b ? one : other`, and a field read as `Outer.this.digest`,
+    /// or through `this` where it is a record's component or is inherited.
+    fn is_digest(&self, given: Node<'_>) -> bool {
+        let names_digest = |type_node: Node<'_>| {
+            last_type_name(type_node)
+                .is_some_and(|name| text(name, self.source).ends_with("Digest"))
+        };
+        // A loop, not recursion: parentheses can nest as deep as the file
+        // makes them.
+        let mut current = given;
+        loop {
+            let inner = match current.kind() {
+                "parenthesized_expression" => {
+                    let mut walker = current.walk();
+                    current
+                        .named_children(&mut walker)
+                        .find(|child| !child.is_extra())
+                }
+                "cast_expression" => {
+                    if current
+                        .child_by_field_name("type")
+                        .is_some_and(names_digest)
+                    {
+                        return true;
+                    }
+                    current.child_by_field_name("value")
+                }
+                _ => break,
+            };
+            match inner {
+                Some(inner) => current = inner,
+                None => return false,
+            }
+        }
+        let declared_type = match current.kind() {
+            "object_creation_expression" => current.child_by_field_name("type"),
+            "field_access"
+                if current
+                    .child_by_field_name("object")
+                    .is_some_and(|object| object.kind() == "this") =>
+            {
+                this_field_type(current, self.source)
+            }
+            _ => self
+                .variable_named(current)
+                .and_then(|variable| self.resolved.names.variables.get(variable))
+                .and_then(|variable| declared_type(variable.declared)),
+        };
+        declared_type.is_some_and(names_digest)
+    }
+
     /// The variable a plain name or a path such as `Crypto.NAME` refers to.
     fn variable_named(&self, given: Node<'_>) -> Option<usize> {
         match given.kind() {
@@ -1049,7 +1119,7 @@ fn same_key_family(generator: &Algorithm, made: &Algorithm) -> bool {
     let elliptic = |algorithm: &Algorithm| {
         matches!(
             algorithm,
-            Algorithm::Ec | Algorithm::Ecdsa | Algorithm::Ecdh
+            Algorithm::Ec | Algorithm::Ecdsa | Algorithm::Ecnr | Algorithm::Ecdh | Algorithm::Ecmqv
         )
     };
     generator == made || (elliptic(generator) && elliptic(made))
@@ -1226,6 +1296,53 @@ fn last_type_name(node: Node<'_>) -> Option<Node<'_>> {
         "scoped_type_identifier" => scoped_parts(node).1,
         _ => None,
     }
+}
+
+/// The type a variable is declared with, from the name it declares: of a
+/// local, a field, a parameter, a loop variable or a pattern variable.
+fn declared_type(name: Node<'_>) -> Option<Node<'_>> {
+    let parent = name.parent()?;
+    match parent.kind() {
+        "variable_declarator" => parent.parent()?.child_by_field_name("type"),
+        // `value instanceof Digest digest`
+        "instanceof_expression" => parent.child_by_field_name("right"),
+        // `case Digest digest ->`, and a part of a record pattern: the
+        // grammar names neither part, and the type comes just before.
+        "type_pattern" | "record_pattern_component" => {
+            let mut before = name.prev_named_sibling();
+            while let Some(comment) = before.filter(Node::is_extra) {
+                before = comment.prev_named_sibling();
+            }
+            before
+        }
+        _ => parent.child_by_field_name("type"),
+    }
+}
+
+/// The type the field in `access`, `this.<field>`, is declared with, when
+/// the class `this` stands for declares it. A field it inherits is not
+/// found.
+fn this_field_type<'tree>(access: Node<'tree>, source: &[u8]) -> Option<Node<'tree>> {
+    let field = access.child_by_field_name("field")?;
+    let field = text(field, source);
+    // The innermost class body: `this` in an anonymous class is that
+    // class, and in a lambda the class around it.
+    let mut body = access.parent()?;
+    while !matches!(body.kind(), "class_body" | "enum_body_declarations") {
+        body = body.parent()?;
+    }
+    let mut members = body.walk();
+    let declaration = body
+        .named_children(&mut members)
+        .filter(|member| member.kind() == "field_declaration")
+        .find(|member| {
+            let mut declarators = member.walk();
+            member
+                .children_by_field_name("declarator", &mut declarators)
+                .filter_map(|declarator| declarator.child_by_field_name("name"))
+                .any(|name| text(name, source) == field)
+        })?;
+    declaration.child_by_field_name("type")
 }
 
 /// The type imports of one file. Static imports bring in members, not
@@ -2106,7 +2223,7 @@ mod tests {
             ids.get(ids.len().saturating_sub(2)..),
             Some(&["java/bc/sha3-digest", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 74);
+        assert_eq!(ids.len(), 91);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.
@@ -2642,6 +2759,119 @@ class A {
         assert_eq!(
             rules.last().map(String::as_str),
             Some("java/jca/ec-gen-parameter-spec")
+        );
+    }
+
+    #[test]
+    fn a_digest_passed_but_not_read_replaces_the_default_one() {
+        let source = r"import org.bouncycastle.crypto.Digest;
+import org.bouncycastle.crypto.Xof;
+import org.bouncycastle.crypto.digests.SHA256Digest;
+import org.bouncycastle.crypto.digests.SHAKEDigest;
+import org.bouncycastle.crypto.engines.SM2Engine;
+class A {
+    private final Digest kept;
+    A(Digest kept) { this.kept = kept; }
+    void byDefault() { new SM2Engine(); }
+    void modeOnly() { new SM2Engine(SM2Engine.Mode.C1C3C2); }
+    void modeVariable(SM2Engine.Mode mode) { new SM2Engine(mode); }
+    void inline() { new SM2Engine(new SHA256Digest()); }
+    void parameter(Digest digest) { new SM2Engine(digest); }
+    void local() {
+        Digest digest = pick();
+        new SM2Engine(digest, SM2Engine.Mode.C1C3C2);
+    }
+    void field() { new SM2Engine(kept); }
+    void unmatchedClass() { new SM2Engine(new PlainDigest()); }
+    Digest pick() { return null; }
+    private SM2Engine.Mode order;
+    void thisField() { new SM2Engine(this.kept); }
+    void thisMode() { new SM2Engine(this.order); }
+    void cast(Object value) { new SM2Engine((Digest) value); }
+    void castMode(Object value) { new SM2Engine((SM2Engine.Mode) value); }
+    void xof(SHAKEDigest shake) { new SM2Engine((Xof) shake); }
+    void parenthesized(Digest digest) { new SM2Engine(((digest))); }
+    void lambda() { Runnable run = () -> new SM2Engine(this.kept); }
+    void anonymous() {
+        new Object() {
+            SM2Engine.Mode kept;
+            void run() { new SM2Engine(this.kept); }
+        };
+    }
+    enum Choice {
+        ONE;
+        private final Digest held = null;
+        void run() { new SM2Engine(this.held); }
+    }
+    record Box(Digest inner) {}
+    void pattern(Object value) {
+        if (value instanceof Digest found) { new SM2Engine(found); }
+        if (value instanceof SM2Engine.Mode found) { new SM2Engine(found); }
+        switch (value) {
+            case Digest /* any */ found -> new SM2Engine(found);
+            default -> {}
+        }
+        if (value instanceof Box(Digest inner)) { new SM2Engine(inner); }
+    }
+}
+";
+        assert!(!scan(source).syntax_errors);
+        assert_eq!(
+            names_seen(source),
+            [
+                "SM2withSM3",
+                "SM2withSM3",
+                "SM2withSM3",
+                "SM2withSHA256",
+                "SM2withKDF",
+                "SM2withKDF",
+                "SM2withKDF",
+                "SM2withKDF",
+                "SM2withKDF",
+                "SM2withSM3",
+                "SM2withKDF",
+                "SM2withSM3",
+                // `Xof` is a digest by what it is cast from.
+                "SM2withKDF",
+                "SM2withKDF",
+                "SM2withKDF",
+                // `this` in the anonymous class is that class, whose
+                // `kept` is a mode.
+                "SM2withSM3",
+                // An enum's fields sit in a part of its body.
+                "SM2withKDF",
+                // Pattern variables: `instanceof`, a mode, a `case` with a
+                // comment before the name, and a record's part.
+                "SM2withKDF",
+                "SM2withSM3",
+                "SM2withKDF",
+                "SM2withKDF",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_curve_spec_joins_a_generator_under_any_elliptic_curve_name() {
+        let source = r#"import java.security.KeyPairGenerator;
+import java.security.spec.ECGenParameterSpec;
+class A {
+    void mqv() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("ECMQV");
+        g.initialize(new ECGenParameterSpec("secp256r1"));
+    }
+    void cofactor() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("ECDHC");
+        g.initialize(new ECGenParameterSpec("secp384r1"));
+    }
+    void jdk() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EllipticCurve");
+        g.initialize(new ECGenParameterSpec("secp521r1"));
+    }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            ["ECMQV-secp256r1", "ECDH-secp384r1", "EC-secp521r1"]
         );
     }
 

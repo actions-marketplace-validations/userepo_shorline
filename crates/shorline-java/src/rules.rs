@@ -136,7 +136,10 @@ pub(crate) struct Rule {
     /// it its algorithm when the class fixes none.
     pub(crate) engine_arguments: Vec<usize>,
     /// The argument that holds the digest the object hashes with. A match
-    /// built there folds into this rule's finding as its digest.
+    /// built there folds into this rule's finding as its digest. A digest
+    /// passed there that cannot be read, such as a `Digest` parameter,
+    /// leaves the finding with no digest, even one the rule's own name
+    /// gives: `SM2withSM3` loses SM3.
     pub(crate) digest_argument: Option<usize>,
     /// Other arguments whose match folds into this rule's finding and
     /// changes nothing in it, such as the hash inside OAEP padding.

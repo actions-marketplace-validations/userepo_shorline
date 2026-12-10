@@ -8,7 +8,7 @@ Status: early development
 
 - `shorline scan` walks a directory, skipping hidden files and what `.gitignore` excludes. It prints a table, writes a CycloneDX 1.6 CBOM in JSON, and can fail a build.
 - In Java source, it finds the calls that pick an algorithm by name: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`, `KeyFactory`, `MessageDigest`, `Mac` and `KeyGenerator`, and curves chosen with `new ECGenParameterSpec(...)`.
-- It finds BouncyCastle's own classes: engines, modes, paddings, signers, key agreement, ML-KEM, key pair generators, MACs, digests and named curves. An engine, signer, digest or MAC built inline as an argument of the class that uses it counts as one use: `new GCMBlockCipher(new AESEngine())` is AES in GCM.
+- It finds BouncyCastle's own classes: engines, key wraps, modes, paddings, signers, key agreement, ML-KEM, key pair generators, MACs, digests and named curves. An engine, signer, digest or MAC built inline as an argument of the class that uses it counts as one use: `new GCMBlockCipher(new AESEngine())` is AES in GCM.
 - It reads a name written as a literal, as a constant declared in the same file, or as a local variable set once.
 - It reads the key size or curve a generator is given, such as `initialize(2048)`.
 - It reports string constants that name an algorithm, even when no call it sees uses them.
@@ -24,7 +24,7 @@ Not yet:
 - Names held in a constant declared in another file. The call is still reported, with the algorithm as `unknown`.
 - A BouncyCastle mode, padding, `CMac`, `GMac` or `DSADigestSigner` given an engine or signer built elsewhere: the engine is reported where it is built, without the class that uses it.
 - BouncyCastle engines other than RSA, ElGamal, AES, DES, Triple DES, RC4 and ChaCha20. A mode, padding or MAC given one inline is reported with the algorithm as `unknown`. Given one built elsewhere, nothing is reported.
-- Algorithms named by an OID, such as `1.2.840.113549.1.1.11`, and many names that only BouncyCastle gives, such as `ECCDH` for key agreement, `ECIES` for encryption, and the GOST algorithms. The call is reported, with the verdict `unknown`.
+- Algorithms named by an OID, such as `1.2.840.113549.1.1.11`, and some names that only BouncyCastle gives, such as `ECIES` for encryption and the GOST algorithms. The call is reported, with the verdict `unknown`.
 - The curve of a BouncyCastle EC key: the curve lookup is reported on its own, and the key pair generator as EC with no curve.
 - A library version set by an imported BOM, by a parent POM outside the scanned tree, or by a profile's properties. The library is reported without a version.
 - A Gradle version set by a `platform(...)` BOM, by a property path such as `$versions.bc`, or by any other expression. The library is reported without a version. So is one with a rich version: `{ strictly = "1.78" }` in a catalog, or a block such as `{ version { strictly("1.78") } }` in a script. A `version { … }` block on a catalog library, or on a dependency created in another statement, is not read: the version first written is reported.
@@ -130,11 +130,11 @@ Each crypto library a build file declares, at each version, is a component of ty
 `weak-now` means broken or too weak today, quantum computers aside:
 
 - The hashes MD2, MD4, MD5 and SHA-1.
-- The ciphers DES, 3DES, RC2 and RC4.
-- RSA, DSA, DH and ElGamal keys under 2048 bits, where Shorline can read the size. Longer keys, and those of unknown size, are `quantum-vulnerable`.
+- The ciphers DES, 3DES, RC2 and RC4, key wraps built on them included.
+- RSA, DSA, DH, MQV and ElGamal keys under 2048 bits, where Shorline can read the size. Longer keys, and those of unknown size, are `quantum-vulnerable`.
 - Signatures and password-based keys built on one of those hashes, and HMAC over MD2 or MD4.
 
-HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBKDF2 over either, since it uses HMAC.
+HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBKDF2 over either, since it uses HMAC, nor a key-derivation function that turns a shared secret into a key, such as the one in `ECDHwithSHA1KDF` or in SM2 encryption.
 
 ## License
 

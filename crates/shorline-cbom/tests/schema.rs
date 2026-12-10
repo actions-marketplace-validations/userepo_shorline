@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use shorline_cbom::{BomOptions, write_cyclonedx_json};
 use shorline_core::{
-    Algorithm, Confidence, Digest, Finding, FindingKind, Function, KeyDerivation, Library,
+    Algorithm, Confidence, Digest, Finding, FindingKind, Function, Kdf, KeyDerivation, Library,
     LineNumber, Location, Mode, Padding, Parameters, Primitive, RuleId, walk,
 };
 use shorline_java::{
@@ -73,7 +73,7 @@ fn finding(line: u32, algorithm: Algorithm, parameters: Parameters) -> Finding {
 
 /// One finding for every algorithm family, at parameters that exercise each field the writer sets.
 ///
-/// 26 assets: the 24 families, a free-form name, and a call with no algorithm.
+/// 29 assets: the 27 families, a free-form name, and a call with no algorithm.
 fn every_family() -> Vec<Finding> {
     let plain = Parameters::default;
     let bits = |bits| Parameters::default().with_key_size(bits);
@@ -104,6 +104,9 @@ fn every_family() -> Vec<Finding> {
         finding(23, Algorithm::Poly1305, plain()),
         finding(24, Algorithm::ElGamal, plain()),
         finding(25, Algorithm::Sm2, plain()),
+        finding(26, Algorithm::Ecnr, plain()),
+        finding(27, Algorithm::Mqv, bits(2048)),
+        finding(28, Algorithm::Ecmqv, curve("secp256r1")),
     ];
     let unresolved = Finding::new(
         RuleId::new("java/jca/get-instance"),
@@ -118,8 +121,9 @@ fn every_family() -> Vec<Finding> {
 
 /// One finding for every value of every enumeration the writer maps to CycloneDX's.
 ///
-/// 33 assets: 9 primitives, 13 modes, 7 paddings, a signature over SHA-1, a
-/// key from a password, and SHA-512 cut to 224 and to 256 bits.
+/// 34 assets: 9 primitives, 13 modes, 7 paddings, a signature over SHA-1, a
+/// key from a password, SHA-512 cut to 224 and to 256 bits, and key
+/// agreement through a KDF.
 fn every_value() -> Vec<Finding> {
     let mut line = 0;
     let mut aes = |parameters: Parameters| {
@@ -176,6 +180,10 @@ fn every_value() -> Vec<Finding> {
             .with_truncated_from(512);
         findings.push(finding(92, Algorithm::Sha2, truncated));
     }
+    let kdf = Parameters::default()
+        .with_digest(Digest::new(Algorithm::Sha2).with_bits(256))
+        .with_kdf(Kdf::X963);
+    findings.push(finding(93, Algorithm::Ecdh, kdf));
     findings
 }
 
@@ -200,7 +208,7 @@ fn an_empty_document_passes_the_official_schema() {
 fn a_document_with_every_family_passes_the_official_schema() {
     let document = document(&every_family(), &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 26);
+    assert_eq!(document["components"].as_array().unwrap().len(), 29);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 
@@ -208,7 +216,7 @@ fn a_document_with_every_family_passes_the_official_schema() {
 fn a_document_with_every_value_the_writer_maps_passes_the_official_schema() {
     let document = document(&every_value(), &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 33);
+    assert_eq!(document["components"].as_array().unwrap().len(), 34);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 
@@ -251,6 +259,12 @@ fn the_document_for_the_java_fixtures_passes_the_official_schema() {
         "ElGamal",
         "SM2",
         "EC-secp256k1",
+        "SM2withSM3",
+        "SM2withSHA256",
+        "ECMQV",
+        "ECNR",
+        "ECDH-X25519",
+        "3DES-RFC3217",
         "unknown",
     ] {
         assert!(
@@ -290,7 +304,7 @@ fn a_document_with_libraries_passes_the_official_schema() {
 
     let document = document(&findings, &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 26 + 4);
+    assert_eq!(document["components"].as_array().unwrap().len(), 29 + 4);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
-use shorline_core::{Algorithm, Digest, KeyDerivation, Mode, Padding, Parameters, Primitive};
+use shorline_core::{Algorithm, Digest, Kdf, KeyDerivation, Mode, Padding, Parameters, Primitive};
 
 use crate::rules::{NameSyntax, RuleError};
 
@@ -69,14 +69,44 @@ const SHA1_BY_DEFAULT: [&str; 7] = [
     "dsa", "dss", "ecdsa", "ddsa", "detdsa", "ecddsa", "detecdsa",
 ];
 
-/// Which hashes a signature's name may start with.
+/// The key agreements BouncyCastle names before `with<hash><KDF>`, in lower
+/// case, and the table name each reads as. Cofactor (`ECCDH`), unified
+/// (`DHU`, `ECCDHU`, `X25519U`, `X448U`) and BSI's ECKA-EG agreement
+/// compute Diffie-Hellman secrets, so they read as DH or ECDH. MQV
+/// computes another secret, and keeps its own families.
+const KDF_AGREEMENTS: [(&str, &str); 13] = [
+    ("dh", "dh"),
+    ("dhu", "dh"),
+    ("ecdh", "ecdh"),
+    ("eccdh", "ecdh"),
+    ("eccdhu", "ecdh"),
+    ("eckaeg", "ecdh"),
+    ("mqv", "mqv"),
+    ("ecmqv", "ecmqv"),
+    ("xdh", "xdh"),
+    ("x25519", "x25519"),
+    ("x25519u", "x25519"),
+    ("x448", "x448"),
+    ("x448u", "x448"),
+];
+
+/// The ends of BouncyCastle's key-agreement names and the KDF each names.
+/// `kdf` ends the other two, so it is tried last.
+const KDF_SUFFIXES: [(&str, Kdf); 3] = [
+    ("hkdf", Kdf::Hkdf),
+    ("ckdf", Kdf::Concatenation),
+    ("kdf", Kdf::X963),
+];
+
+/// Which hashes a name built on one may give.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hashes {
     /// Those in the table.
     Known,
-    /// Any, for text known to name a signature, such as a call's argument.
-    /// One the table lacks is kept by name, so the signature still gets
-    /// its algorithm's verdict.
+    /// Any, for text known to name an algorithm, such as a call's argument.
+    /// One the table lacks is kept by name, so the name still gets its
+    /// algorithm's verdict. Text with a slash the table lacks is not
+    /// kept: in `SM2withSM3/NONE/NoPadding`, it holds a mode and padding.
     Any,
 }
 
@@ -159,11 +189,12 @@ impl NameTable {
     /// then a plain name or a transformation.
     ///
     /// For text whose use is not known, such as a constant's value. A
-    /// signature must therefore start with a hash the table knows:
-    /// `signWithRSA` is not one over a hash called `sign`.
+    /// name built on a hash must therefore give one the table knows:
+    /// `signWithRSA` is not a signature over a hash called `sign`.
     pub(crate) fn resolve_any(&self, written: &str) -> Named {
-        self.signature(written.trim(), Hashes::Known)
-            .unwrap_or_else(|| self.resolve(NameSyntax::Transformation, written))
+        let written = written.trim();
+        self.signature(written, Hashes::Known)
+            .unwrap_or_else(|| self.transformation(written, Hashes::Known))
     }
 
     /// Whether `written` is a name that also means something other than
@@ -183,22 +214,23 @@ impl NameTable {
             .unwrap_or_else(|| written.to_owned())
     }
 
-    /// Reads `written`, a name in the given syntax.
+    /// Reads `written`, a name in the given syntax, known to name an
+    /// algorithm: a call's argument, or a rule's own name.
     ///
     /// A name this table cannot explain comes back in upper case under
     /// [`Algorithm::Other`], so a report shows it and gives no verdict.
     pub(crate) fn resolve(&self, syntax: NameSyntax, written: &str) -> Named {
         let written = written.trim();
         match syntax {
-            NameSyntax::Plain => self.plain(written),
-            NameSyntax::Transformation => self.transformation(written),
+            NameSyntax::Plain => self.plain(written, Hashes::Any),
+            NameSyntax::Transformation => self.transformation(written, Hashes::Any),
             NameSyntax::Signature => self
                 .signature(written, Hashes::Any)
                 .unwrap_or_else(|| Named::other(written)),
         }
     }
 
-    fn plain(&self, written: &str) -> Named {
+    fn plain(&self, written: &str, hashes: Hashes) -> Named {
         let lower = written.to_ascii_lowercase();
         self.by_name
             .get(&lower)
@@ -207,7 +239,37 @@ impl NameTable {
             .or_else(|| self.cipher_mac(&lower))
             .or_else(|| self.poly1305(&lower))
             .or_else(|| self.password_based(&lower))
+            .or_else(|| self.key_agreement(&lower, hashes))
+            .or_else(|| self.sm2_encryption(&lower, hashes))
             .unwrap_or_else(|| Named::other(written))
+    }
+
+    /// Key agreement and the KDF that turns its secret into a key, as
+    /// BouncyCastle names them: `<agreement>with<hash><KDF>`, such as
+    /// `ECDHwithSHA256KDF`, `ECCDHUwithSHA384CKDF` or `X25519withSHA256HKDF`.
+    fn key_agreement(&self, lower: &str, hashes: Hashes) -> Option<Named> {
+        let (agreement, rest) = lower.split_once("with")?;
+        let (_, base) = KDF_AGREEMENTS
+            .into_iter()
+            .find(|(name, _)| *name == agreement)?;
+        let (hash, kdf) = KDF_SUFFIXES
+            .into_iter()
+            .find_map(|(suffix, kdf)| Some((rest.strip_suffix(suffix)?, kdf)))?;
+        let mut named = self.by_name.get(base)?.clone();
+        named.parameters.digest = Some(self.signed_digest(hash, hashes)?);
+        named.parameters.kdf = Some(kdf);
+        Some(named)
+    }
+
+    /// SM2 encryption, `SM2with<hash>`, such as `SM2withSM3`. The hash
+    /// derives the key, in X9.63's KDF, and checks the message. Hash
+    /// first, as in `SM3withSM2`, is a signature.
+    fn sm2_encryption(&self, lower: &str, hashes: Hashes) -> Option<Named> {
+        let hash = lower.strip_prefix("sm2with")?;
+        let mut named = self.by_name.get("sm2")?.clone();
+        named.parameters.digest = Some(self.signed_digest(hash, hashes)?);
+        named.parameters.kdf = Some(Kdf::X963);
+        Some(named)
     }
 
     /// `HmacSHA256`, and the `HMAC-SHA256` and `HMAC/SHA256` some providers accept.
@@ -346,10 +408,10 @@ impl NameTable {
     }
 
     /// `algorithm`, or `algorithm/mode/padding`.
-    fn transformation(&self, written: &str) -> Named {
+    fn transformation(&self, written: &str, hashes: Hashes) -> Named {
         // A name whose slash is its own, such as `HMAC/SHA256`, is read
         // whole: `HMAC` on its own is a name too, and `SHA256` no mode.
-        let whole = self.plain(written);
+        let whole = self.plain(written, hashes);
         if !matches!(whole.algorithm, Algorithm::Other(_)) {
             return whole;
         }
@@ -359,7 +421,7 @@ impl NameTable {
         else {
             return Named::other(written);
         };
-        let mut named = self.plain(name);
+        let mut named = self.plain(name, hashes);
         if matches!(named.algorithm, Algorithm::Other(_)) {
             // The whole transformation and not only its first part, so
             // the report shows the mode and padding the code asks for too.
@@ -379,8 +441,13 @@ impl NameTable {
         }
         if let Some(padding) = padding_part.and_then(padding) {
             // Where nothing is padded anyway, `NoPadding` says nothing:
-            // `AES/GCM/NoPadding` is `AES/GCM`. Elsewhere it is a real choice.
+            // `AES/GCM/NoPadding` is `AES/GCM`, and a scheme that encrypts
+            // with a key its KDF derives pads nothing either. SM2 is one,
+            // whether its name gives the hash or not. Elsewhere it is a
+            // real choice.
             let takes_no_padding = named.parameters.mode.as_ref().is_some_and(pads_nothing)
+                || named.parameters.kdf.is_some()
+                || named.algorithm == Algorithm::Sm2
                 || named.algorithm.default_primitive(&Parameters::default())
                     == Some(Primitive::StreamCipher);
             if padding != Padding::NoPadding || !takes_no_padding {
@@ -409,15 +476,16 @@ impl NameTable {
     /// `<digest>with<algorithm>`, then an optional `and<mask function>` or
     /// `/<padding>`, then an optional `in<format>`.
     ///
-    /// Two older forms read the same: `SHA1/DSA` and `DSAwithSHA1`.
+    /// Two older forms read the same: `SHA1/DSA` and `DSAwithSHA1`. SM2
+    /// written first is encryption, not a signature: `SM2withSHA256`.
     fn digest_with_algorithm(&self, lower: &str, hashes: Hashes) -> Option<Named> {
-        let (digest, scheme) = lower
-            .split_once("with")
-            .or_else(|| lower.split_once('/'))
-            .map(|(first, second)| match self.digest(second) {
-                Some(_) => (second, first),
-                None => (first, second),
-            })?;
+        let (first, second) = lower.split_once("with").or_else(|| lower.split_once('/'))?;
+        let reversed = self.digest(second).is_some();
+        let (digest, scheme) = if reversed {
+            (second, first)
+        } else {
+            (first, second)
+        };
         // `SHA256withECDSAinP1363Format` names how the signature is
         // encoded, which does not change the algorithm.
         let scheme = match scheme.rsplit_once("in") {
@@ -447,7 +515,9 @@ impl NameTable {
         let is_hashed = digest != "none";
         match named.algorithm {
             Algorithm::Rsa => {}
-            Algorithm::Dsa | Algorithm::Ecdsa | Algorithm::Sm2 if padding.is_none() => {}
+            Algorithm::Sm2 if reversed => return None,
+            Algorithm::Dsa | Algorithm::Ecdsa | Algorithm::Ecnr | Algorithm::Sm2
+                if padding.is_none() => {}
             Algorithm::EdDsa if padding.is_none() && !is_hashed => {}
             _ => return None,
         }
@@ -465,7 +535,7 @@ impl NameTable {
     fn signed_digest(&self, lower: &str, hashes: Hashes) -> Option<Digest> {
         match self.by_name.get(lower) {
             Some(named) => hash_digest(&named.algorithm, &named.parameters),
-            None => (hashes == Hashes::Any && !lower.is_empty())
+            None => (hashes == Hashes::Any && !lower.is_empty() && !lower.contains('/'))
                 .then(|| Digest::new(Algorithm::Other(lower.to_ascii_uppercase()))),
         }
     }
@@ -586,7 +656,7 @@ fn pads_nothing(mode: &Mode) -> bool {
         | Mode::Ctr
         | Mode::Cfb
         | Mode::Ofb => true,
-        Mode::Other(name) => matches!(name.as_str(), "CTS" | "KW" | "KWP"),
+        Mode::Other(name) => matches!(name.as_str(), "CTS" | "KW" | "KWP" | "RFC3211" | "RFC3217"),
         _ => false,
     }
 }
@@ -1571,6 +1641,201 @@ mod tests {
             assert_eq!(named.parameters.digest, hmac);
             assert_eq!(named.parameters.mode, None);
         }
+    }
+
+    #[test]
+    fn key_agreement_with_a_kdf_is_rebuilt_in_bouncycastles_form() {
+        let reported = |written| reported(NameSyntax::Plain, written);
+        for (written, name) in [
+            ("ECDHwithSHA256KDF", "ECDHwithSHA256KDF"),
+            ("ecdhwithsha256kdf", "ECDHwithSHA256KDF"),
+            ("DHwithSHA1KDF", "DHwithSHA1KDF"),
+            ("MQVwithSHA512CKDF", "MQVwithSHA512CKDF"),
+            ("ECMQVwithSHA224KDF", "ECMQVwithSHA224KDF"),
+            // Cofactor, unified and ECKA-EG agreement read as the ECDH
+            // or DH they compute.
+            ("ECCDHwithSHA384CKDF", "ECDHwithSHA384CKDF"),
+            ("ECCDHUwithSHA256KDF", "ECDHwithSHA256KDF"),
+            ("DHUwithSHA1CKDF", "DHwithSHA1CKDF"),
+            ("ECKAEGwithSHA1KDF", "ECDHwithSHA1KDF"),
+            // A curve the name fixes follows.
+            ("X25519withSHA256HKDF", "ECDHwithSHA256HKDF-X25519"),
+            ("X25519UwithSHA256KDF", "ECDHwithSHA256KDF-X25519"),
+            ("X448withSHA512CKDF", "ECDHwithSHA512CKDF-X448"),
+            ("XDHwithSHA384HKDF", "ECDHwithSHA384HKDF"),
+            // Bare forms.
+            ("ECCDH", "ECDH"),
+            ("ECDHC", "ECDH"),
+            ("ECCDHU", "ECDH"),
+            ("ECMQV", "ECMQV"),
+        ] {
+            assert_eq!(reported(written), name, "{written}");
+        }
+
+        let named = table().resolve(NameSyntax::Plain, "ECDHwithSHA256CKDF");
+        assert_eq!(named.algorithm, Algorithm::Ecdh);
+        assert_eq!(named.parameters.kdf, Some(Kdf::Concatenation));
+        assert_eq!(
+            named.parameters.digest,
+            Some(Digest::new(Algorithm::Sha2).with_bits(256))
+        );
+    }
+
+    #[test]
+    fn a_kdf_hash_the_table_lacks_is_kept_in_a_call_only() {
+        let table = table();
+        let call = table.resolve(NameSyntax::Plain, "ECKAEGwithRIPEMD160KDF");
+        assert_eq!(
+            call.algorithm.variant_name(&call.parameters),
+            "ECDHwithRIPEMD160KDF"
+        );
+        // In a constant, a name built on a hash needs one the table knows.
+        assert_eq!(
+            table.resolve_any("ECKAEGwithRIPEMD160KDF"),
+            Named::other("ECKAEGwithRIPEMD160KDF")
+        );
+        let constant = table.resolve_any("ECDHwithSHA256KDF");
+        assert_eq!(
+            constant.algorithm.variant_name(&constant.parameters),
+            "ECDHwithSHA256KDF"
+        );
+    }
+
+    #[test]
+    fn a_key_agreement_name_this_reader_cannot_take_apart_is_kept_whole() {
+        for written in [
+            "ECDHwithSHA256",
+            "ECDHwithKDF",
+            "ECDHwithSHA256KDF2",
+            "ECDHwithAESKDF",
+            "ECDHCwithSHA256KDF",
+            "ECDSAwithSHA256KDF",
+            "RSAwithSHA256KDF",
+            "withSHA256KDF",
+            "ECDHwithSHA256KDF/CBC/NoPadding/Extra",
+        ] {
+            assert_eq!(
+                table().resolve(NameSyntax::Plain, written),
+                Named::other(written),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn sm2_first_is_encryption_and_hash_first_a_signature() {
+        let table = table();
+        let cipher = table.resolve(NameSyntax::Transformation, "SM2withSHA256");
+        assert_eq!(cipher.algorithm, Algorithm::Sm2);
+        assert_eq!(cipher.parameters.kdf, Some(Kdf::X963));
+        assert_eq!(
+            cipher.algorithm.variant_name(&cipher.parameters),
+            "SM2withSHA256"
+        );
+        assert_eq!(
+            cipher.algorithm.default_primitive(&cipher.parameters),
+            Some(Primitive::Pke)
+        );
+        // BouncyCastle's default hash, SM3, which the table lacks.
+        assert_eq!(
+            reported(NameSyntax::Transformation, "SM2withSM3"),
+            "SM2withSM3"
+        );
+        // A mode and padding after it are not part of the hash.
+        for written in ["SM2withSM3/NONE/NoPadding", "SM2withSHA256/NONE/NoPadding"] {
+            let hash = written
+                .split_once("with")
+                .unwrap()
+                .1
+                .split_once('/')
+                .unwrap()
+                .0;
+            assert_eq!(
+                reported(NameSyntax::Transformation, written),
+                format!("SM2with{hash}"),
+                "{written}"
+            );
+        }
+        let md4 = table.resolve(NameSyntax::Transformation, "SM2withMD4/NONE/NoPadding");
+        assert_eq!(
+            md4.parameters.digest.map(|digest| digest.algorithm),
+            Some(Algorithm::Md4)
+        );
+        // SM2 with no hash in its name pads nothing either.
+        assert_eq!(
+            reported(NameSyntax::Transformation, "SM2/NONE/NoPadding"),
+            "SM2"
+        );
+        // A hash the table knows keeps its own slash.
+        assert_eq!(
+            reported(NameSyntax::Transformation, "SM2withSHA512/256"),
+            "SM2withSHA512/256"
+        );
+
+        // In a constant, the same.
+        let constant = table.resolve_any("SM2withSHA256");
+        assert_eq!(constant, cipher);
+        assert_eq!(table.resolve_any("SM2withSM3"), Named::other("SM2withSM3"));
+        // Hash first is the signature.
+        let signature = table.resolve_any("SHA256withSM2");
+        assert_eq!(signature.parameters.kdf, None);
+        assert_eq!(
+            signature.algorithm.default_primitive(&signature.parameters),
+            Some(Primitive::Signature)
+        );
+        // No provider signs under SM2 first.
+        assert_eq!(
+            table.resolve(NameSyntax::Signature, "SM2withSHA256"),
+            Named::other("SM2withSHA256")
+        );
+        // DSA still reads either way round.
+        assert_eq!(
+            reported(NameSyntax::Signature, "DSAwithSHA1"),
+            "SHA1withDSA"
+        );
+    }
+
+    #[test]
+    fn ecnr_signs_over_the_hash_its_name_gives() {
+        let reported = |written| reported(NameSyntax::Signature, written);
+        assert_eq!(reported("SHA256withECNR"), "SHA256withECNR");
+        assert_eq!(reported("SHA1WITHECNR"), "SHA1withECNR");
+        assert_eq!(reported("ECNR"), "ECNR");
+        let constant = table().resolve_any("SHA384withECNR");
+        assert_eq!(constant.algorithm, Algorithm::Ecnr);
+    }
+
+    #[test]
+    fn the_new_short_names_and_aliases_read_as_their_family() {
+        let plain = |written| reported(NameSyntax::Plain, written);
+        assert_eq!(plain("EllipticCurve"), "EC");
+        assert_eq!(plain("TDEA"), "3DES");
+        assert_eq!(plain("ARC4"), "RC4");
+        assert_eq!(plain("MQV"), "MQV");
+
+        let table = table();
+        for written in ["MQV", "mqv", "EllipticCurve"] {
+            assert!(table.is_ambiguous(written), "{written}");
+        }
+        for written in ["ECMQV", "TDEA", "ARC4", "ECCDH", "ECNR"] {
+            assert!(!table.is_ambiguous(written), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_3des_or_rc2_key_wrap_keeps_its_rfc_in_the_name() {
+        let plain = |written| reported(NameSyntax::Plain, written);
+        for written in ["DESedeWrap", "TDEAWRAP", "DESEDERFC3217WRAP"] {
+            assert_eq!(plain(written), "3DES-RFC3217", "{written}");
+        }
+        assert_eq!(plain("RC2WRAP"), "RC2-RFC3217");
+        assert_eq!(plain("DESEDERFC3211WRAP"), "3DES-RFC3211");
+        assert_eq!(plain("DESRFC3211WRAP"), "DES-RFC3211");
+        // A wrap pads its own way, so `NoPadding` says nothing, as for KW.
+        assert_eq!(
+            reported(NameSyntax::Transformation, "DESedeWrap/CBC/NoPadding"),
+            "3DES-RFC3217"
+        );
     }
 
     #[test]

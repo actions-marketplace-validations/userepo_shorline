@@ -34,10 +34,16 @@ pub enum Algorithm {
     Ecdsa,
     /// The Edwards-curve Digital Signature Algorithm.
     EdDsa,
+    /// The elliptic-curve Nyberg-Rueppel signature.
+    Ecnr,
     /// Finite-field Diffie-Hellman key agreement.
     Dh,
     /// Elliptic-curve Diffie-Hellman key agreement, X25519 and X448 included.
     Ecdh,
+    /// Finite-field MQV key agreement, which combines static and ephemeral keys.
+    Mqv,
+    /// Elliptic-curve MQV key agreement.
+    Ecmqv,
     /// Taher Elgamal's public-key encryption over a finite field.
     ElGamal,
     /// The Chinese SM2 elliptic-curve scheme, which signs, encrypts and
@@ -83,15 +89,18 @@ pub enum Algorithm {
 
 impl Algorithm {
     /// Every family this model knows, which is every variant but [`Algorithm::Other`].
-    fn families() -> [Self; 26] {
+    fn families() -> [Self; 29] {
         [
             Self::Rsa,
             Self::Dsa,
             Self::Ec,
             Self::Ecdsa,
             Self::EdDsa,
+            Self::Ecnr,
             Self::Dh,
             Self::Ecdh,
+            Self::Mqv,
+            Self::Ecmqv,
             Self::ElGamal,
             Self::Sm2,
             Self::Md2,
@@ -126,8 +135,12 @@ impl Algorithm {
     /// - A padding of none is a part like any other: `RSA-NoPadding`.
     /// - A cipher keyed from a password takes Java's name for the scheme,
     ///   key size included: `PBEWithHmacSHA256AndAES_256`.
+    /// - A scheme that runs a key-derivation function over its secret is
+    ///   named as BouncyCastle names it: key agreement with its hash and
+    ///   KDF after it, `ECDHwithSHA256KDF`, and SM2 encryption with its
+    ///   hash alone, `SM2withSM3`.
     ///
-    /// Parameters that differ give names that differ, with two exceptions:
+    /// Parameters that differ give names that differ, with three exceptions:
     ///
     /// - Free-form text, a curve or a hash, mode or padding this model has
     ///   no value for, is shown as it is spelled, and can spell what
@@ -135,6 +148,8 @@ impl Algorithm {
     /// - A password-based name leaves the derivation out, as Java's names
     ///   do. Each Java name implies one derivation, so the same digest and
     ///   cipher under another derivation get the same name.
+    /// - Outside key agreement, a name with a hash leaves the KDF out, as
+    ///   BouncyCastle's names do. Each such scheme runs one KDF.
     #[must_use]
     pub fn variant_name(&self, parameters: &Parameters) -> String {
         let length = parameters.length();
@@ -143,11 +158,29 @@ impl Algorithm {
             (Self::Sha3, Some(_)) => "SHA3".to_owned(),
             _ => self.to_string(),
         };
-        let mut name = match (parameters.derivation, &parameters.digest, self) {
-            (Some(derivation), _, _) => self.password_based_name(derivation, parameters),
-            (None, Some(digest), Self::Hmac) => format!("{family}-{}", digest.compact_name()),
-            (None, Some(digest), _) => format!("{}with{family}", digest.compact_name()),
-            (None, None, _) => family,
+        let mut name = match (
+            parameters.derivation,
+            parameters.kdf,
+            &parameters.digest,
+            self,
+        ) {
+            (Some(derivation), _, _, _) => self.password_based_name(derivation, parameters),
+            (None, Some(kdf), digest, _) => {
+                let hash = digest.as_ref().map(Digest::compact_name);
+                let agrees =
+                    self.default_primitive(&Parameters::default()) == Some(Primitive::KeyAgree);
+                let kdf = if agrees || hash.is_none() {
+                    kdf.to_string()
+                } else {
+                    String::new()
+                };
+                format!("{family}with{}{kdf}", hash.unwrap_or_default())
+            }
+            (None, None, Some(digest), Self::Hmac) => {
+                format!("{family}-{}", digest.compact_name())
+            }
+            (None, None, Some(digest), _) => format!("{}with{family}", digest.compact_name()),
+            (None, None, None, _) => family,
         };
         let mut push = |part: &str| {
             name.push('-');
@@ -201,7 +234,7 @@ impl Algorithm {
     /// - RSA encrypts, unless the parameters name a digest or PSS padding,
     ///   which only a signature has. A call that signs with RSA and names
     ///   neither says so through [`Finding::primitive`](crate::Finding::primitive).
-    /// - SM2 with a digest signs.
+    /// - SM2 with a KDF encrypts, and SM2 with a digest and no KDF signs.
     /// - A block cipher in an authenticated mode, such as GCM, is
     ///   authenticated encryption. So is ChaCha20 with Poly1305.
     /// - A block cipher in CMAC or GMAC is a MAC.
@@ -214,6 +247,7 @@ impl Algorithm {
             {
                 Some(Primitive::Signature)
             }
+            Self::Sm2 if parameters.kdf.is_some() => Some(Primitive::Pke),
             Self::Sm2 if parameters.digest.is_some() => Some(Primitive::Signature),
             Self::Aes | Self::TripleDes | Self::Des | Self::Rc2
                 if mode.is_some_and(is_authenticated) =>
@@ -227,10 +261,10 @@ impl Algorithm {
             }
             Self::ChaCha20 if mode.is_some_and(is_poly1305) => Some(Primitive::Ae),
             Self::Rsa | Self::ElGamal => Some(Primitive::Pke),
-            Self::Dsa | Self::Ecdsa | Self::EdDsa | Self::MlDsa | Self::SlhDsa => {
+            Self::Dsa | Self::Ecdsa | Self::EdDsa | Self::Ecnr | Self::MlDsa | Self::SlhDsa => {
                 Some(Primitive::Signature)
             }
-            Self::Dh | Self::Ecdh => Some(Primitive::KeyAgree),
+            Self::Dh | Self::Ecdh | Self::Mqv | Self::Ecmqv => Some(Primitive::KeyAgree),
             Self::Md2 | Self::Md4 | Self::Md5 | Self::Sha1 | Self::Sha2 | Self::Sha3 => {
                 Some(Primitive::Hash)
             }
@@ -251,8 +285,11 @@ impl fmt::Display for Algorithm {
             Self::Ec => "EC",
             Self::Ecdsa => "ECDSA",
             Self::EdDsa => "EdDSA",
+            Self::Ecnr => "ECNR",
             Self::Dh => "DH",
             Self::Ecdh => "ECDH",
+            Self::Mqv => "MQV",
+            Self::Ecmqv => "ECMQV",
             Self::ElGamal => "ElGamal",
             Self::Sm2 => "SM2",
             Self::Md2 => "MD2",
@@ -454,6 +491,31 @@ impl fmt::Display for KeyDerivation {
     }
 }
 
+/// The key-derivation function that turns a shared secret into a key.
+///
+/// Each displays as the end of BouncyCastle's key-agreement names, such as
+/// `ECDHwithSHA256KDF`: `KDF`, `CKDF` or `HKDF`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Kdf {
+    /// The KDF of ANSI X9.63, also called KDF2.
+    X963,
+    /// The concatenation KDF of NIST SP 800-56A.
+    Concatenation,
+    /// HKDF, from RFC 5869.
+    Hkdf,
+}
+
+impl fmt::Display for Kdf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::X963 => "KDF",
+            Self::Concatenation => "CKDF",
+            Self::Hkdf => "HKDF",
+        })
+    }
+}
+
 /// How a message is padded before a cipher or signature scheme processes it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
@@ -505,10 +567,15 @@ pub struct Parameters {
     pub mode: Option<Mode>,
     /// The padding scheme.
     pub padding: Option<Padding>,
-    /// The hash a signature scheme, an HMAC or a password-based key is built on.
+    /// The hash a signature scheme, an HMAC, a password-based key or a KDF
+    /// is built on.
     pub digest: Option<Digest>,
     /// How the key is derived from a password; `None` for a key that is not.
     pub derivation: Option<KeyDerivation>,
+    /// The KDF that turns a shared secret into a key, after key agreement
+    /// or inside public-key encryption; `None` when none runs or none is
+    /// known.
+    pub kdf: Option<Kdf>,
 }
 
 impl Parameters {
@@ -568,6 +635,13 @@ impl Parameters {
     #[must_use]
     pub fn with_derivation(mut self, derivation: KeyDerivation) -> Self {
         self.derivation = Some(derivation);
+        self
+    }
+
+    /// The same parameters with a KDF over the shared secret.
+    #[must_use]
+    pub fn with_kdf(mut self, kdf: Kdf) -> Self {
+        self.kdf = Some(kdf);
         self
     }
 }
@@ -849,6 +923,89 @@ mod tests {
         assert_eq!(Algorithm::Sm2.variant_name(&sm3), "SM3withSM2");
         assert_eq!(Algorithm::ElGamal.variant_name(&plain), "ElGamal");
         assert_eq!(Algorithm::Sm2.variant_name(&plain), "SM2");
+    }
+
+    #[test]
+    fn a_scheme_with_a_kdf_is_named_as_bouncycastle_names_it() {
+        let sha256 = Digest::new(Algorithm::Sha2).with_bits(256);
+        let over = |kdf| {
+            Parameters::default()
+                .with_digest(sha256.clone())
+                .with_kdf(kdf)
+        };
+        let cases = [
+            (Algorithm::Ecdh, over(Kdf::X963), "ECDHwithSHA256KDF"),
+            (Algorithm::Dh, over(Kdf::X963), "DHwithSHA256KDF"),
+            (
+                Algorithm::Ecmqv,
+                over(Kdf::Concatenation),
+                "ECMQVwithSHA256CKDF",
+            ),
+            (
+                Algorithm::Mqv,
+                over(Kdf::Concatenation),
+                "MQVwithSHA256CKDF",
+            ),
+            (
+                Algorithm::Ecdh,
+                over(Kdf::Hkdf).with_curve("X25519"),
+                "ECDHwithSHA256HKDF-X25519",
+            ),
+            // Outside key agreement, the hash alone.
+            (Algorithm::Sm2, over(Kdf::X963), "SM2withSHA256"),
+            // With no hash, the KDF alone.
+            (
+                Algorithm::Ecdh,
+                Parameters::default().with_kdf(Kdf::X963),
+                "ECDHwithKDF",
+            ),
+            (
+                Algorithm::Sm2,
+                Parameters::default().with_kdf(Kdf::X963),
+                "SM2withKDF",
+            ),
+        ];
+        for (algorithm, parameters, name) in cases {
+            assert_eq!(algorithm.variant_name(&parameters), name);
+        }
+        let sha1 = Parameters::default()
+            .with_digest(Digest::new(Algorithm::Sha1))
+            .with_kdf(Kdf::X963);
+        assert_eq!(Algorithm::Ecdh.variant_name(&sha1), "ECDHwithSHA1KDF");
+    }
+
+    #[test]
+    fn sm2_with_a_kdf_encrypts_and_the_new_families_have_one_use() {
+        let sm3 = Digest::new(Algorithm::Other("SM3".to_owned()));
+        let encryption = Parameters::default()
+            .with_digest(sm3.clone())
+            .with_kdf(Kdf::X963);
+        assert_eq!(
+            Algorithm::Sm2.default_primitive(&encryption),
+            Some(Primitive::Pke)
+        );
+        assert_eq!(
+            Algorithm::Sm2.default_primitive(&Parameters::default().with_digest(sm3)),
+            Some(Primitive::Signature)
+        );
+        let plain = Parameters::default();
+        assert_eq!(
+            Algorithm::Ecnr.default_primitive(&plain),
+            Some(Primitive::Signature)
+        );
+        for algorithm in [Algorithm::Mqv, Algorithm::Ecmqv] {
+            assert_eq!(
+                algorithm.default_primitive(&plain),
+                Some(Primitive::KeyAgree)
+            );
+        }
+    }
+
+    #[test]
+    fn a_kdf_displays_as_bouncycastle_ends_its_names() {
+        assert_eq!(Kdf::X963.to_string(), "KDF");
+        assert_eq!(Kdf::Concatenation.to_string(), "CKDF");
+        assert_eq!(Kdf::Hkdf.to_string(), "HKDF");
     }
 
     #[test]

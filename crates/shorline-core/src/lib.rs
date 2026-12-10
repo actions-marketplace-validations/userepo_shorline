@@ -18,7 +18,8 @@ mod walk;
 
 #[doc(inline)]
 pub use algorithm::{
-    Algorithm, Digest, Function, KeyDerivation, Mode, Padding, Parameters, Primitive, UnknownName,
+    Algorithm, Digest, Function, Kdf, KeyDerivation, Mode, Padding, Parameters, Primitive,
+    UnknownName,
 };
 #[doc(inline)]
 pub use exclude::{Exclude, PatternError};

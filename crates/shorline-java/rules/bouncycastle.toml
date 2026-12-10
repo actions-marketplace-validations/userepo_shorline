@@ -99,6 +99,29 @@ classes = ["org.bouncycastle.crypto.engines.ChaCha7539Engine"]
 algorithm = "ChaCha20"
 functions = ["encrypt", "decrypt"]
 
+# SM2 encryption hashes with SM3 unless argument 0 is another digest.
+[[new]]
+id = "java/bc/sm2-engine"
+classes = ["org.bouncycastle.crypto.engines.SM2Engine"]
+algorithm = "SM2withSM3"
+digest_argument = 0
+primitive = "pke"
+functions = ["encrypt", "decrypt"]
+
+# Key wraps of RFC 3217.
+
+[[new]]
+id = "java/bc/desede-wrap-engine"
+classes = ["org.bouncycastle.crypto.engines.DESedeWrapEngine"]
+algorithm = "DESedeWrap"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/rc2-wrap-engine"
+classes = ["org.bouncycastle.crypto.engines.RC2WrapEngine"]
+algorithm = "RC2Wrap"
+functions = ["encrypt", "decrypt"]
+
 # RSA padding.
 
 # Argument 1 is the hash, and argument 2 the mask hash or the label.
@@ -242,6 +265,13 @@ primitive = "signature"
 functions = ["sign", "verify"]
 
 [[new]]
+id = "java/bc/ecnr-signer"
+classes = ["org.bouncycastle.crypto.signers.ECNRSigner"]
+algorithm = "ECNR"
+primitive = "signature"
+functions = ["sign", "verify"]
+
+[[new]]
 id = "java/bc/sm2-signer"
 classes = ["org.bouncycastle.crypto.signers.SM2Signer"]
 algorithm = "SM2"
@@ -292,6 +322,91 @@ primitive = "key-agree"
 id = "java/bc/x448-agreement"
 classes = ["org.bouncycastle.crypto.agreement.X448Agreement"]
 algorithm = "X448"
+primitive = "key-agree"
+
+# Cofactor, unified and raw forms compute Diffie-Hellman secrets, so they
+# are DH or ECDH.
+
+[[new]]
+id = "java/bc/dh-agreement"
+classes = ["org.bouncycastle.crypto.agreement.DHAgreement"]
+algorithm = "DH"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/dh-unified-agreement"
+classes = ["org.bouncycastle.crypto.agreement.DHUnifiedAgreement"]
+algorithm = "DH"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/ecdh-raw-agreement"
+classes = ["org.bouncycastle.crypto.agreement.ECDHRawAgreement"]
+algorithm = "ECDH"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/ecdhc-basic-agreement"
+classes = ["org.bouncycastle.crypto.agreement.ECDHCBasicAgreement"]
+algorithm = "ECDH"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/ecdhc-raw-agreement"
+classes = ["org.bouncycastle.crypto.agreement.ECDHCRawAgreement"]
+algorithm = "ECDH"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/ecdhc-staged-agreement"
+classes = ["org.bouncycastle.crypto.agreement.ECDHCStagedAgreement"]
+algorithm = "ECDH"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/ecdhc-unified-agreement"
+classes = ["org.bouncycastle.crypto.agreement.ECDHCUnifiedAgreement"]
+algorithm = "ECDH"
+primitive = "key-agree"
+
+# X25519 or X448, by the key it is given.
+[[new]]
+id = "java/bc/xdh-basic-agreement"
+classes = ["org.bouncycastle.crypto.agreement.XDHBasicAgreement"]
+algorithm = "ECDH"
+primitive = "key-agree"
+
+# Argument 0 is the X25519 or X448 agreement it runs twice.
+[[new]]
+id = "java/bc/xdh-unified-agreement"
+classes = ["org.bouncycastle.crypto.agreement.XDHUnifiedAgreement"]
+engine_argument = 0
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/mqv-basic-agreement"
+classes = ["org.bouncycastle.crypto.agreement.MQVBasicAgreement"]
+algorithm = "MQV"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/ecmqv-basic-agreement"
+classes = ["org.bouncycastle.crypto.agreement.ECMQVBasicAgreement"]
+algorithm = "ECMQV"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/ecmqv-raw-agreement"
+classes = ["org.bouncycastle.crypto.agreement.ECMQVRawAgreement"]
+algorithm = "ECMQV"
+primitive = "key-agree"
+
+# SM2's own key exchange; argument 0 is an optional digest.
+[[new]]
+id = "java/bc/sm2-key-exchange"
+classes = ["org.bouncycastle.crypto.agreement.SM2KeyExchange"]
+algorithm = "SM2"
+part_argument = 0
 primitive = "key-agree"
 
 # Key encapsulation.
