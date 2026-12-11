@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
-use shorline_cbom::{BomOptions, WriteError, write_cyclonedx_json};
+use shorline_cbom::{BomOptions, WriteError, asset_name, write_cyclonedx_json};
 use shorline_core::{
     Algorithm, Confidence, Digest, Finding, FindingKind, Function, Library, LineNumber, Location,
     Mode, Padding, Parameters, Policy, Primitive, RuleId,
@@ -742,4 +742,17 @@ fn stamped_options_carry_a_serial_number_and_a_timestamp() {
         "{document}"
     );
     assert!(document.contains("\"timestamp\": \""), "{document}");
+}
+
+#[test]
+fn asset_name_is_the_name_of_the_component() {
+    for algorithm in [
+        Algorithm::Rsa,
+        Algorithm::Other("EC\r\nP-256\tx\ry\nz".to_owned()),
+    ] {
+        let finding = finding("r", "A.java", 1, Some(algorithm));
+        let written = component(std::slice::from_ref(&finding));
+        assert_eq!(written["name"], asset_name(&finding).as_str());
+    }
+    assert_eq!(asset_name(&finding("r", "A.java", 1, None)), "unknown");
 }

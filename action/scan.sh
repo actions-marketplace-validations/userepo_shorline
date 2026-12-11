@@ -56,6 +56,11 @@ fi
 if [ "${INPUT_FAIL_ON_SKIPPED:-false}" = true ]; then
     args+=(--fail-on-skipped)
 fi
+# A baseline is for the gate: with the gate off there is nothing for it to
+# do, and Shorline takes it without --fail-on for a mistake.
+if [ -n "${INPUT_BASELINE:-}" ] && [ -n "${INPUT_FAIL_ON:-}" ]; then
+    args+=("--baseline=$INPUT_BASELINE")
+fi
 # One pattern per line. The `=` form keeps a pattern that starts with `-`
 # a value.
 while IFS= read -r pattern || [ -n "$pattern" ]; do

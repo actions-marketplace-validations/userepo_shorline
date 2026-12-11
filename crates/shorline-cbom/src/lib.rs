@@ -13,4 +13,4 @@
 mod cyclonedx;
 
 #[doc(inline)]
-pub use cyclonedx::{BomOptions, WriteError, write_cyclonedx_json};
+pub use cyclonedx::{BomOptions, WriteError, asset_name, write_cyclonedx_json};

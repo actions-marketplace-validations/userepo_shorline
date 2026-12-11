@@ -764,6 +764,303 @@ fn a_scan_the_gate_fails_still_writes_every_output() {
     assert_eq!(bom["components"].as_array().unwrap().len(), 2);
 }
 
+/// Writes a CBOM of `root` to a file named for the test, to serve as a
+/// baseline, and returns its path.
+fn baseline_of(root: &Path, name: &str) -> PathBuf {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.cdx.json"));
+    let (code, _, stderr) = run(root, &["--cbom", file.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stderr}");
+    file
+}
+
+/// A class with an RSA call on each line after the first.
+fn rsa_calls(calls: usize) -> String {
+    let call =
+        " Object a() throws Exception { return java.security.KeyFactory.getInstance(\"RSA\"); }\n";
+    format!("class Keys {{\n{}}}\n", call.repeat(calls))
+}
+
+#[test]
+fn with_a_baseline_the_gate_fails_only_on_new_uses() {
+    let root = gated_tree("cli-baseline");
+    let keys = root.join("app/src/main/java/Keys.java");
+    fs::write(&keys, rsa_calls(1)).unwrap();
+    let baseline = baseline_of(&root, "cli-baseline");
+    let gate = [
+        "--fail-on",
+        "quantum-vulnerable",
+        "--baseline",
+        baseline.to_str().unwrap(),
+    ];
+
+    let (code, stdout, stderr) = run(&root, &[&gate[..], &["--markdown", "-"]].concat());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!stderr.contains("the baseline is from"), "{stderr}");
+    // A run the baseline lets pass says so, on both.
+    assert!(
+        stderr.ends_with("\nnothing is new since the baseline\n"),
+        "{stderr}"
+    );
+    assert!(
+        stdout.starts_with("## Shorline\n\nNothing is new since the baseline.\n\n| Verdict"),
+        "{stdout}"
+    );
+
+    // The call moves down two lines.
+    fs::write(&keys, format!("\n\n{}", rsa_calls(1))).unwrap();
+    let (code, _, stderr) = run(&root, &gate);
+    assert_eq!(code, Some(0), "{stderr}");
+
+    // A second call in the same file fails, and only it counts.
+    fs::write(&keys, rsa_calls(2)).unwrap();
+    let (code, stdout, stderr) = run(&root, &[&gate[..], &["--markdown", "-"]].concat());
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.ends_with(
+            "new since the baseline: app/src/main/java/Keys.java: RSA through \
+             KeyFactory.getInstance, 2 uses where the baseline has 1, on lines 2 and 3\n\
+             failed: 1 new quantum-vulnerable or weak-now use (--fail-on quantum-vulnerable, \
+             --baseline)\n"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stdout.starts_with(
+            "## Shorline\n\n\
+             **Failed:** 1 new quantum-vulnerable or weak-now use (--fail-on quantum-vulnerable, \
+             --baseline).\n\n\
+             New since the baseline:\n\n\
+             - <code>app/src/main/java/Keys&#46;java</code>: <code>RSA</code> through \
+             <code>KeyFactory&#46;getInstance</code>, 2 uses where the baseline has 1, on lines 2 \
+             and 3\n\n| Verdict |"
+        ),
+        "{stdout}"
+    );
+
+    // A renamed file is new, all of it.
+    fs::rename(&keys, root.join("app/src/main/java/KeyStore.java")).unwrap();
+    let (code, _, stderr) = run(&root, &gate);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.ends_with(
+            "failed: 2 new quantum-vulnerable or weak-now uses (--fail-on quantum-vulnerable, \
+             --baseline)\n"
+        ),
+        "{stderr}"
+    );
+
+    // With fewer uses than the baseline lists, nothing is new, and the
+    // use removed is told.
+    fs::remove_file(root.join("app/src/main/java/KeyStore.java")).unwrap();
+    let (code, _, stderr) = run(&root, &gate);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.ends_with(
+            "\nnothing is new since the baseline\n\
+             the baseline lists 1 use the code no longer has: a new use in the place of each \
+             passes until the baseline is written again\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn standard_error_names_the_first_places_with_new_uses() {
+    let root = gated_tree("cli-baseline-many");
+    let baseline = baseline_of(&root, "cli-baseline-many");
+    for index in 0..=100 {
+        let file = root.join(format!("app/src/main/java/Keys{index:03}.java"));
+        fs::write(file, rsa_calls(1)).unwrap();
+    }
+    let gate = [
+        "--fail-on",
+        "quantum-vulnerable",
+        "--baseline",
+        baseline.to_str().unwrap(),
+    ];
+    let (code, _, stderr) = run(&root, &gate);
+    assert_eq!(code, Some(1), "{stderr}");
+    let named = stderr
+        .lines()
+        .filter(|line| line.starts_with("new since the baseline: app/"))
+        .count();
+    assert_eq!(named, 100, "{stderr}");
+    assert!(
+        stderr.ends_with(
+            "Keys099.java: RSA through KeyFactory.getInstance, 1 use where the baseline has \
+             none, on line 2\n\
+             new since the baseline: 1 more place not shown\n\
+             failed: 101 new quantum-vulnerable or weak-now uses (--fail-on quantum-vulnerable, \
+             --baseline)\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_removed_name_constant_no_call_uses_is_no_leftover_use() {
+    let root = fresh_tree("cli-baseline-constant");
+    let names = root.join("Names.java");
+    let keys = root.join("Keys.java");
+    // A constant of DSA, which no call uses, beside a call of RSA.
+    fs::write(
+        &names,
+        "class Names {\n    static final String KEYS = \"DSA\";\n}\n",
+    )
+    .unwrap();
+    fs::write(&keys, rsa_calls(1)).unwrap();
+    let baseline = baseline_of(&root, "cli-baseline-constant");
+    let bom: serde_json::Value = serde_json::from_slice(&fs::read(&baseline).unwrap()).unwrap();
+    // The analyzer gave the constant the rule a baseline knows it by.
+    assert!(
+        bom.to_string()
+            .contains(r#"{"name":"shorline:rule","value":"java/name-constant"}"#),
+        "{bom}"
+    );
+    let gate = [
+        "--fail-on",
+        "quantum-vulnerable",
+        "--baseline",
+        baseline.to_str().unwrap(),
+    ];
+
+    fs::remove_file(&names).unwrap();
+    let (code, _, stderr) = run(&root, &gate);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.ends_with("\nnothing is new since the baseline\n"),
+        "{stderr}"
+    );
+
+    // The call removed is a leftover use.
+    fs::remove_file(&keys).unwrap();
+    let (code, _, stderr) = run(&root, &gate);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.ends_with("\nthe baseline lists 1 use the code no longer has: a new use in the place of each passes until the baseline is written again\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_baseline_needs_the_gate_and_must_be_a_cbom_of_shorline() {
+    let root = gated_tree("cli-baseline-bad");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let not_json = dir.join("cli-baseline-bad.txt");
+    fs::write(&not_json, "not json").unwrap();
+    let other = dir.join("cli-baseline-other.json");
+    fs::write(
+        &other,
+        r#"{"bomFormat": "CycloneDX", "metadata": {"tools": {"components": [{"name": "cdxgen"}]}}}"#,
+    )
+    .unwrap();
+    let missing = dir.join("cli-baseline-missing.json");
+    let _ = fs::remove_file(&missing);
+    let good = baseline_of(&root, "cli-baseline-good");
+    let markdown = root.join("summary.md");
+    for (options, message) in [
+        (vec!["--baseline", good.to_str().unwrap()], "--fail-on"),
+        (
+            vec![
+                "--fail-on",
+                "weak-now",
+                "--baseline",
+                not_json.to_str().unwrap(),
+            ],
+            "it is not JSON",
+        ),
+        (
+            vec![
+                "--fail-on",
+                "weak-now",
+                "--baseline",
+                other.to_str().unwrap(),
+            ],
+            "no tool in it is named shorline",
+        ),
+        (
+            vec![
+                "--fail-on",
+                "weak-now",
+                "--baseline",
+                missing.to_str().unwrap(),
+            ],
+            "reading the baseline",
+        ),
+    ] {
+        let options = [&options[..], &["--markdown", markdown.to_str().unwrap()]].concat();
+        let (code, stdout, stderr) = run(&root, &options);
+        assert_eq!(code, Some(2), "{options:?}: {stderr}");
+        assert_eq!(stdout, "", "{options:?}");
+        assert!(stderr.contains(message), "{options:?}: {stderr}");
+        assert!(!markdown.exists(), "{options:?}");
+    }
+}
+
+#[test]
+fn no_output_but_the_cbom_may_write_over_the_baseline() {
+    let root = gated_tree("cli-baseline-overwrite");
+    let baseline = baseline_of(&root, "cli-baseline-overwrite");
+    let before = fs::read(&baseline).unwrap();
+    // The same file by another name.
+    let other_name = baseline
+        .parent()
+        .unwrap()
+        .join(".")
+        .join(baseline.file_name().unwrap());
+    let path = baseline.to_str().unwrap();
+    for (option, target) in [
+        ("--markdown", path),
+        ("--sarif", path),
+        ("--sarif", other_name.to_str().unwrap()),
+    ] {
+        let options = ["--fail-on", "weak-now", "--baseline", path, option, target];
+        let (code, _, stderr) = run(&root, &options);
+        assert_eq!(code, Some(2), "{options:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!("{option} would write over the baseline")),
+            "{options:?}: {stderr}"
+        );
+        assert_eq!(fs::read(&baseline).unwrap(), before, "{options:?}");
+    }
+    let options = [
+        "--fail-on",
+        "weak-now",
+        "--baseline",
+        path,
+        "--markdown",
+        "-",
+    ];
+    // Standard output is no file: the run goes ahead, and passes.
+    let (code, _, stderr) = run(&root, &options);
+    assert_eq!(code, Some(0), "{stderr}");
+}
+
+#[test]
+fn a_baseline_of_another_version_warns_and_can_be_written_again_in_one_run() {
+    let root = gated_tree("cli-baseline-version");
+    let baseline = baseline_of(&root, "cli-baseline-version");
+    let mut bom: serde_json::Value = serde_json::from_slice(&fs::read(&baseline).unwrap()).unwrap();
+    bom["metadata"]["tools"]["components"][0]["version"] = "0.0.1".into();
+    fs::write(&baseline, serde_json::to_vec(&bom).unwrap()).unwrap();
+
+    let path = baseline.to_str().unwrap();
+    let options = ["--fail-on", "weak-now", "--baseline", path, "--cbom", path];
+    let (code, _, stderr) = run(&root, &options);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.starts_with(&format!(
+            "warning: the baseline is from Shorline 0.0.1, not {}:",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{stderr}"
+    );
+    // The run read the baseline before it wrote the CBOM over it.
+    let (code, _, stderr) = run(&root, &options);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!stderr.contains("the baseline is from"), "{stderr}");
+}
+
 #[test]
 fn an_excluded_file_still_sets_the_versions_of_others() {
     let root = fresh_tree("cli-exclude-version");

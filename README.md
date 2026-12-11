@@ -107,6 +107,7 @@ shorline scan path/to/project --cbom cbom.cdx.json
 | `--fail-on weak-now` | Fails the scan if a call uses an algorithm that is weak now. |
 | `--fail-on quantum-vulnerable` | Fails the scan if a call uses one that is quantum-vulnerable or weak now. |
 | `--fail-on-skipped` | Fails the scan if a file or directory was skipped, or a Java file has syntax errors. |
+| `--baseline <file>` | With `--fail-on`, fails only on uses that this earlier CBOM does not list. Without `--fail-on` it is an error. See below. |
 
 `--cbom`, `--sarif` and `--markdown` each replace their file, and each needs a file of its own. One of them may be `-`, which writes to standard output in place of the table. Use that to add the table to a GitHub job summary:
 
@@ -131,6 +132,28 @@ files scanned: 42, skipped: 0, findings: 7
 `skipped` counts files and directories Shorline could not read, including a build file over 4 MiB, a `pom.xml` that cannot be read as a POM, and a version catalog that is not TOML. A Java file with syntax errors is not skipped: what parses is scanned, with a warning that findings may be missing.
 
 Files are scanned in parallel, one thread per logical CPU. To use fewer, set `RAYON_NUM_THREADS`, such as `RAYON_NUM_THREADS=4`. The output is the same on any number of threads.
+
+### Failing only on new uses
+
+A project that already uses RSA fails `--fail-on quantum-vulnerable` on every run until all of it is replaced. A baseline lets the gate pass what is there today and fail on what is added. Write today's CBOM once and commit it:
+
+```sh
+shorline scan --cbom shorline-baseline.cdx.json
+```
+
+Write it with the same `--exclude` options as the gate run. Then give it to each scan of the same directory:
+
+```sh
+shorline scan --fail-on quantum-vulnerable --baseline shorline-baseline.cdx.json
+```
+
+- **New:** a file has more calls of an algorithm through one API, such as RSA through `KeyPairGenerator.getInstance`, than the baseline lists for it. Lines do not count, so code that moves within its file is not new. Calls are counted as the CBOM lists them, so two equal calls on one line are one, where the table counts two.
+- **Reported:** each place with new uses, a file, an algorithm and an API, goes to standard error and to the `--markdown` summary with its lines. Both name the first 100 places, and the summary stops sooner if they are long. When nothing is new, both say so. The table and the other outputs still list every use.
+- **Limits:** a renamed or moved file counts as new. A Shorline update that names an algorithm more exactly can make old uses look new, so Shorline warns when another version wrote the baseline. In either case, write the baseline again.
+- **Removed uses:** a use removed from the code stays in the baseline, and a new use at its place passes until the baseline is written again. Standard error and the summary say how many such uses the baseline lists at the gate's verdict or worse, leaving out files that `--exclude` matches. A removed name constant counts too when calls use its algorithm, as the CBOM lists them together.
+- **Updating:** `--baseline` and `--cbom` may name the same file. The run is gated by the old baseline, then writes the new one over it, even when the gate fails. That accepts every use it found, so do it on purpose, not in every run.
+- **The file:** a CBOM that Shorline wrote, of at most 64 MiB. Anything else is an error. `--sarif` and `--markdown` may not name it.
+- **Pull requests:** a pull request can change the baseline it is gated by, as it can a `.gitignore`. Have CODEOWNERS review changes to the baseline, or read it from the base branch before the scan, such as with `git restore --source=origin/main -- shorline-baseline.cdx.json` once `main` is fetched. That writes the file as Git holds it, in any shell; a shell redirect such as `git show … >` may change its encoding.
 
 ## Reading the CBOM
 
@@ -175,6 +198,7 @@ steps:
 | `fail-on` | empty | `weak-now` or `quantum-vulnerable`, as for `--fail-on`. Empty fails on nothing. |
 | `fail-on-skipped` | `false` | `true` fails the job as `--fail-on-skipped` does. |
 | `exclude` | empty | Patterns as for `--exclude`, one per line. |
+| `baseline` | empty | A CBOM, as for `--baseline`, from a scan of the same `path`. Not read while `fail-on` is empty. |
 | `code-scanning` | `false` | `true` uploads the SARIF file to GitHub code scanning; see below. |
 | `category` | `shorline` | The code scanning category. Give each scan its own when a repository uploads several. |
 | `binary` | empty | A Shorline program to run in place of the release one. |

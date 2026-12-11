@@ -10,6 +10,7 @@
 //! The scan uses one thread per logical CPU. `RAYON_NUM_THREADS` sets
 //! another number; the output is the same on any number.
 
+mod baseline;
 mod escape;
 mod report;
 mod sarif;
@@ -29,8 +30,9 @@ use shorline_java::{
     PomError, Scan, ScanError, is_gradle_file, is_pom,
 };
 
+use crate::baseline::{Baseline, NewUse};
 use crate::escape::{printable, printable_json};
-use crate::report::{Report, Run, counted};
+use crate::report::{NOTHING_NEW, Report, Run, counted, describe_new_use, gone_uses};
 use crate::sarif::{MAX_RESULTS, path_in_repository, sarif};
 
 #[derive(Parser)]
@@ -79,6 +81,12 @@ struct ScanArgs {
     /// file has syntax errors.
     #[arg(long)]
     fail_on_skipped: bool,
+    /// With --fail-on, fail only on uses that this CBOM, from an earlier
+    /// scan of the same directory, does not list: more calls of an
+    /// algorithm through one API in one file than it has. Lines do not
+    /// count, so code that moves within its file is not new.
+    #[arg(long, value_name = "FILE", requires = "fail_on")]
+    baseline: Option<PathBuf>,
 }
 
 /// The least urgent verdict that fails the build, by its name in the CBOM.
@@ -89,6 +97,24 @@ enum FailOn {
     /// MD5, SHA-1, DES, short keys and the like
     WeakNow,
 }
+
+impl FailOn {
+    /// The least urgent verdict that fails, its name as an option value,
+    /// and the verdicts that fail, in words.
+    fn words(self) -> (Verdict, &'static str, &'static str) {
+        match self {
+            Self::QuantumVulnerable => (
+                Verdict::QuantumVulnerable,
+                "quantum-vulnerable",
+                "quantum-vulnerable or weak-now",
+            ),
+            Self::WeakNow => (Verdict::WeakNow, "weak-now", "weak-now"),
+        }
+    }
+}
+
+/// The most places with new uses the scan names on standard error.
+const MAX_NEW_USES_LOGGED: usize = 100;
 
 /// How a scan that ran to its end went.
 enum Outcome {
@@ -129,6 +155,9 @@ fn run_scan(args: &ScanArgs) -> anyhow::Result<Outcome> {
     let path = args.path.as_path();
     check_targets(args)?;
     let exclude = Exclude::new(&args.exclude).context("reading --exclude")?;
+    // Read first, so a baseline that cannot be read stops the run before
+    // the scan, and an output may replace it.
+    let baseline = args.baseline.as_deref().map(read_baseline).transpose()?;
     let listing = shorline_core::walk(path)?;
     let mut skipped_entries = 0_usize;
     for entry in &listing.skipped {
@@ -151,11 +180,23 @@ fn run_scan(args: &ScanArgs) -> anyhow::Result<Outcome> {
 
     let options = BomOptions::stamped(component_name(path))?;
     let report = Report::new(&scan.findings, &options.policy);
-    let failures = failures(args, &report, &scan);
+    let (new_uses, headroom) = match (&baseline, args.fail_on) {
+        (Some(baseline), Some(fail_on)) => {
+            let threshold = fail_on.words().0;
+            (
+                baseline.new_uses(&scan.findings, &options.policy, threshold),
+                Some(baseline.headroom(&scan.findings, threshold, &exclude)),
+            )
+        }
+        _ => (Vec::new(), None),
+    };
+    let failures = failures(args, &report, &scan, &new_uses);
     let run = Run {
         scanned: scan.scanned,
         skipped: scan.skipped,
         failures: &failures,
+        new_uses: &new_uses,
+        headroom,
     };
 
     // Every document is complete before the first output is opened, so a
@@ -206,6 +247,7 @@ fn run_scan(args: &ScanArgs) -> anyhow::Result<Outcome> {
         scan.skipped,
         scan.findings.len()
     ));
+    log_baseline(&run);
     for failure in &failures {
         log(&format!("failed: {failure}"));
     }
@@ -216,8 +258,52 @@ fn run_scan(args: &ScanArgs) -> anyhow::Result<Outcome> {
     })
 }
 
+/// Says on standard error what the baseline made of the scan: the first
+/// places with new uses, or that there are none, and the uses it lists that
+/// the code no longer has.
+fn log_baseline(run: &Run<'_>) {
+    for new_use in run.new_uses.iter().take(MAX_NEW_USES_LOGGED) {
+        log(&format!(
+            "new since the baseline: {}",
+            describe_new_use(new_use, str::to_owned)
+        ));
+    }
+    let hidden = run.new_uses.len().saturating_sub(MAX_NEW_USES_LOGGED);
+    if hidden > 0 {
+        log(&format!(
+            "new since the baseline: {} not shown",
+            counted(hidden, "more place", "more places")
+        ));
+    }
+    if run.headroom.is_some() && run.new_uses.is_empty() {
+        log(&NOTHING_NEW.to_lowercase());
+    }
+    if let Some(gone) = run.headroom.and_then(gone_uses) {
+        log(&gone.to_lowercase());
+    }
+}
+
+/// Reads the baseline at `path`, with a warning when another version of
+/// Shorline wrote it.
+fn read_baseline(path: &Path) -> anyhow::Result<Baseline> {
+    let baseline = Baseline::read(path)?;
+    let ours = env!("CARGO_PKG_VERSION");
+    if baseline.version.as_deref() != Some(ours) {
+        warn(&format!(
+            "the baseline is from Shorline {}, not {ours}: a name that changed makes \
+             old uses look new, so write the baseline again",
+            baseline
+                .version
+                .as_deref()
+                .unwrap_or("of an unknown version")
+        ));
+    }
+    Ok(baseline)
+}
+
 /// Fails when two of the output options would write to the same place, by
-/// the same name or, for a file that exists, by two.
+/// the same name or, for a file that exists, by two. So does `--sarif` or
+/// `--markdown` on the baseline; `--cbom` may replace it.
 fn check_targets(args: &ScanArgs) -> anyhow::Result<()> {
     let targets: Vec<(&str, &PathBuf)> = [
         ("--cbom", &args.cbom),
@@ -229,13 +315,9 @@ fn check_targets(args: &ScanArgs) -> anyhow::Result<()> {
     .collect();
     for (index, (first_option, first)) in targets.iter().enumerate() {
         for (second_option, second) in targets.iter().skip(index.saturating_add(1)) {
-            let one_file = || match (first.canonicalize(), second.canonicalize()) {
-                (Ok(first), Ok(second)) => first == second,
-                _ => false,
-            };
             let to_stdout = is_stdout(first) || is_stdout(second);
             anyhow::ensure!(
-                first != second && (to_stdout || !one_file()),
+                first != second && (to_stdout || !one_file(first, second)),
                 "{first_option} and {second_option} would both write to {}",
                 if to_stdout {
                     "standard output".to_owned()
@@ -245,29 +327,50 @@ fn check_targets(args: &ScanArgs) -> anyhow::Result<()> {
             );
         }
     }
+    if let Some(baseline) = &args.baseline {
+        for (option, target) in [("--sarif", &args.sarif), ("--markdown", &args.markdown)] {
+            let Some(target) = target else { continue };
+            anyhow::ensure!(
+                is_stdout(target) || (target != baseline && !one_file(target, baseline)),
+                "{option} would write over the baseline {}",
+                baseline.display()
+            );
+        }
+    }
     Ok(())
 }
 
+/// Whether two paths name one file that exists.
+fn one_file(first: &Path, second: &Path) -> bool {
+    match (first.canonicalize(), second.canonicalize()) {
+        (Ok(first), Ok(second)) => first == second,
+        _ => false,
+    }
+}
+
 /// Why the build gate fails the scan; empty when it passes or is off.
-fn failures(args: &ScanArgs, report: &Report, scan: &TreeScan) -> Vec<String> {
+///
+/// With a baseline, `new_uses` holds the uses it does not list, and only
+/// those fail.
+fn failures(args: &ScanArgs, report: &Report, scan: &TreeScan, new_uses: &[NewUse]) -> Vec<String> {
     let mut failures = Vec::new();
     if let Some(fail_on) = args.fail_on {
-        let (threshold, name, verdicts) = match fail_on {
-            FailOn::QuantumVulnerable => (
-                Verdict::QuantumVulnerable,
-                "quantum-vulnerable",
-                "quantum-vulnerable or weak-now",
-            ),
-            FailOn::WeakNow => (Verdict::WeakNow, "weak-now", "weak-now"),
+        let (threshold, name, verdicts) = fail_on.words();
+        let (uses, new, baseline) = if args.baseline.is_some() {
+            let new = new_uses
+                .iter()
+                .fold(0_usize, |sum, new_use| sum.saturating_add(new_use.count()));
+            (new, "new ", ", --baseline")
+        } else {
+            (report.uses_at_least(threshold), "", "")
         };
-        let uses = report.uses_at_least(threshold);
         if uses > 0 {
             let uses = counted(
                 uses,
-                &format!("{verdicts} use"),
-                &format!("{verdicts} uses"),
+                &format!("{new}{verdicts} use"),
+                &format!("{new}{verdicts} uses"),
             );
-            failures.push(format!("{uses} (--fail-on {name})"));
+            failures.push(format!("{uses} (--fail-on {name}{baseline})"));
         }
     }
     if args.fail_on_skipped {

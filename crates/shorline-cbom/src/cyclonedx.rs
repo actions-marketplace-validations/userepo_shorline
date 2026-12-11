@@ -173,6 +173,14 @@ pub fn write_cyclonedx_json(
     Ok(())
 }
 
+/// The name [`write_cyclonedx_json`] gives the asset of `finding`: the
+/// algorithm's name with its parameters, with each line break or tab made
+/// a space, as CycloneDX names hold neither.
+#[must_use]
+pub fn asset_name(finding: &Finding) -> String {
+    NormalizedString::new(&finding.variant_name()).to_string()
+}
+
 fn build(findings: &[Finding], options: &BomOptions) -> Result<Bom, WriteError> {
     let assets = collect_assets(findings, &options.policy)?;
     let (asset_refs, components): (Vec<String>, Vec<Component>) = assets.into_iter().unzip();

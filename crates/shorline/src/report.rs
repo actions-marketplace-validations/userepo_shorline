@@ -7,6 +7,7 @@ use std::fmt::Write;
 
 use shorline_core::{Finding, FindingKind, LineNumber, Policy, Verdict};
 
+use crate::baseline::NewUse;
 use crate::escape::{markdown_code, printable};
 
 /// The most rows the Markdown table shows. GitHub drops a job summary over
@@ -19,6 +20,13 @@ const MAX_ALGORITHM_CHARS: usize = 60;
 
 /// The most characters of a path a table shows, counted from its end.
 const MAX_PATH_CHARS: usize = 240;
+
+/// The most lines a report names for one place with new uses.
+const MAX_LINES_SHOWN: usize = 10;
+
+/// The most bytes the Markdown list of places with new uses takes. With
+/// the table at its largest, the page stays under GitHub's 1 MiB.
+const MAX_NEW_USES_BYTES: usize = 200 * 1024;
 
 /// What a scan found, by algorithm.
 #[derive(Debug)]
@@ -51,6 +59,11 @@ pub(crate) struct Run<'a> {
     pub(crate) skipped: usize,
     /// Why the build gate fails; empty when it passes or is off.
     pub(crate) failures: &'a [String],
+    /// The places with uses the baseline does not list.
+    pub(crate) new_uses: &'a [NewUse],
+    /// When the gate has a baseline, how many uses it lists at the gate's
+    /// verdict or worse that the code no longer has.
+    pub(crate) headroom: Option<usize>,
 }
 
 impl Report {
@@ -175,6 +188,31 @@ impl Report {
         for failure in run.failures {
             push_line(&mut page, format_args!("**Failed:** {failure}.\n"));
         }
+        if !run.new_uses.is_empty() {
+            page.push_str("New since the baseline:\n\n");
+            let mut shown = 0_usize;
+            let mut bytes = 0_usize;
+            for new_use in run.new_uses.iter().take(MAX_MARKDOWN_ROWS) {
+                let line = format!("- {}\n", describe_new_use(new_use, markdown_code));
+                bytes = bytes.saturating_add(line.len());
+                if bytes > MAX_NEW_USES_BYTES {
+                    break;
+                }
+                page.push_str(&line);
+                shown = shown.saturating_add(1);
+            }
+            let hidden = run.new_uses.len().saturating_sub(shown);
+            if hidden > 0 {
+                let hidden = counted(hidden, "more place", "more places");
+                push_line(&mut page, format_args!("- Not shown: {hidden}."));
+            }
+            page.push('\n');
+        } else if run.headroom.is_some() {
+            push_line(&mut page, format_args!("{NOTHING_NEW}.\n"));
+        }
+        if let Some(gone) = run.headroom.and_then(gone_uses) {
+            push_line(&mut page, format_args!("{gone}.\n"));
+        }
         if self.rows.is_empty() {
             push_line(&mut page, format_args!("{}\n", run.without_rows()));
         } else {
@@ -243,17 +281,87 @@ impl Row {
     /// The path and line; of a long path, its end, which names the file.
     fn shown_place(&self) -> String {
         let (path, line) = &self.first_seen;
-        let cut = path.chars().count().saturating_sub(MAX_PATH_CHARS);
-        let mut place = if cut == 0 {
-            path.clone()
-        } else {
-            std::iter::once('…').chain(path.chars().skip(cut)).collect()
-        };
+        let mut place = shown_path(path);
         if let Some(line) = line {
             place.push(':');
             place.push_str(&line.to_string());
         }
         place
+    }
+}
+
+/// A place with new uses in one sentence, such as `a/Keys.java: RSA
+/// through KeyPairGenerator.getInstance, 3 uses where the baseline has 1,
+/// on lines 7, 9 and 12`. Each name from the tree goes through `code`.
+pub(crate) fn describe_new_use(new_use: &NewUse, code: impl Fn(&str) -> String) -> String {
+    let place = &new_use.place;
+    let mut line = format!(
+        "{}: {}",
+        code(&shown_path(&place.path)),
+        code(&shown_algorithm(&place.algorithm))
+    );
+    if let Some(symbol) = &place.symbol {
+        line.push_str(" through ");
+        line.push_str(&code(&shown_algorithm(symbol)));
+    }
+    let before = match new_use.before {
+        0 => "none".to_owned(),
+        before => before.to_string(),
+    };
+    // Writing to a `String` does not fail.
+    let _ = write!(
+        line,
+        ", {} where the baseline has {before}",
+        counted(new_use.now, "use", "uses")
+    );
+    let mut lines: Vec<String> = new_use
+        .lines
+        .iter()
+        .take(MAX_LINES_SHOWN)
+        .map(u32::to_string)
+        .collect();
+    let more = new_use.lines.len().saturating_sub(MAX_LINES_SHOWN);
+    if more > 0 {
+        lines.push(counted(more, "more", "more"));
+    }
+    if let Some((last, rest)) = lines.split_last() {
+        let word = if new_use.lines.len() == 1 {
+            "line"
+        } else {
+            "lines"
+        };
+        let _ = if rest.is_empty() {
+            write!(line, ", on {word} {last}")
+        } else {
+            write!(line, ", on {word} {} and {last}", rest.join(", "))
+        };
+    }
+    line
+}
+
+/// What a report says when the gate has a baseline and no use is new.
+pub(crate) const NOTHING_NEW: &str = "Nothing is new since the baseline";
+
+/// What a report says of the uses a baseline lists that the code no longer
+/// has; `None` when there are none.
+pub(crate) fn gone_uses(headroom: usize) -> Option<String> {
+    (headroom > 0).then(|| {
+        format!(
+            "The baseline lists {} the code no longer has: a new use in the place of each \
+             passes until the baseline is written again",
+            counted(headroom, "use", "uses")
+        )
+    })
+}
+
+/// A path as a report shows it: of a long path, its end, which names the
+/// file.
+fn shown_path(path: &str) -> String {
+    let cut = path.chars().count().saturating_sub(MAX_PATH_CHARS);
+    if cut == 0 {
+        path.to_owned()
+    } else {
+        std::iter::once('…').chain(path.chars().skip(cut)).collect()
     }
 }
 
@@ -281,6 +389,7 @@ mod tests {
     use shorline_core::{Algorithm, Confidence, Library, Location, Parameters, RuleId};
 
     use super::*;
+    use crate::baseline::Place;
 
     fn finding(kind: FindingKind, algorithm: Option<Algorithm>, path: &str, line: u32) -> Finding {
         let location = Location::new(path).with_line(LineNumber::new(line).unwrap());
@@ -305,6 +414,8 @@ mod tests {
             scanned,
             skipped: 0,
             failures: &[],
+            new_uses: &[],
+            headroom: None,
         }
     }
 
@@ -386,6 +497,8 @@ Also found: 1 algorithm with no known problem, 1 name constant, 2 crypto librari
             scanned: 5,
             skipped: 2,
             failures: &failures,
+            new_uses: &[],
+            headroom: None,
         });
         assert_eq!(
             page,
@@ -427,6 +540,103 @@ Files scanned: 5, skipped: 2.
         }
     }
 
+    fn new_use(path: &str, symbol: Option<&str>, lines: Vec<u32>, before: usize) -> NewUse {
+        NewUse {
+            place: Place {
+                path: path.to_owned(),
+                algorithm: "RSA".to_owned(),
+                symbol: symbol.map(str::to_owned),
+            },
+            now: lines.len().max(1),
+            before,
+            lines,
+        }
+    }
+
+    #[test]
+    fn a_new_use_is_told_in_one_sentence() {
+        let plain = |text: &str| text.to_owned();
+        let api = Some("KeyFactory.getInstance");
+        assert_eq!(
+            describe_new_use(&new_use("a/Keys.java", api, vec![7], 0), plain),
+            "a/Keys.java: RSA through KeyFactory.getInstance, 1 use where the baseline has none, \
+             on line 7"
+        );
+        assert_eq!(
+            describe_new_use(&new_use("a/Keys.java", api, (1..=12).collect(), 3), plain),
+            "a/Keys.java: RSA through KeyFactory.getInstance, 12 uses where the baseline has 3, \
+             on lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 2 more"
+        );
+        assert_eq!(
+            describe_new_use(&new_use("a/Keys.java", None, Vec::new(), 0), plain),
+            "a/Keys.java: RSA, 1 use where the baseline has none"
+        );
+        assert_eq!(
+            describe_new_use(
+                &new_use("a\n##[error]/K.java", api, vec![1], 0),
+                markdown_code
+            ),
+            "<code>a&#92;n&#35;&#92;u&#123;23&#125;&#91;error&#93;/K&#46;java</code>: <code>RSA</code> \
+             through <code>KeyFactory&#46;getInstance</code>, 1 use where the baseline has none, \
+             on line 1"
+        );
+    }
+
+    #[test]
+    fn the_markdown_says_when_a_baseline_lets_every_use_pass() {
+        let findings = [call(Algorithm::Rsa, "a/Keys.java", 7)];
+        let page = report(&findings).markdown(&Run {
+            headroom: Some(0),
+            ..passed(1)
+        });
+        assert!(
+            page.starts_with("## Shorline\n\nNothing is new since the baseline.\n\n| Verdict |"),
+            "{page}"
+        );
+        let page = report(&findings).markdown(&Run {
+            headroom: Some(2),
+            ..passed(1)
+        });
+        assert!(
+            page.starts_with(
+                "## Shorline\n\nNothing is new since the baseline.\n\n\
+                 The baseline lists 2 uses the code no longer has: a new use in the place of \
+                 each passes until the baseline is written again.\n\n| Verdict |"
+            ),
+            "{page}"
+        );
+        let without = report(&findings).markdown(&passed(1));
+        assert!(!without.contains("baseline"), "{without}");
+    }
+
+    #[test]
+    fn the_markdown_lists_the_first_places_with_new_uses() {
+        let failures = ["101 new weak-now uses (--fail-on weak-now, --baseline)".to_owned()];
+        let new_uses: Vec<NewUse> = (0..=MAX_MARKDOWN_ROWS)
+            .map(|index| new_use(&format!("{index:03}.java"), None, vec![1], 0))
+            .collect();
+        let page = report(&[]).markdown(&Run {
+            scanned: 1,
+            skipped: 0,
+            failures: &failures,
+            new_uses: &new_uses,
+            headroom: Some(0),
+        });
+        assert!(
+            page.starts_with(
+                "## Shorline\n\n**Failed:** 101 new weak-now uses (--fail-on weak-now, \
+                 --baseline).\n\nNew since the baseline:\n\n- <code>000&#46;java</code>: "
+            ),
+            "{page}"
+        );
+        let listed = page
+            .lines()
+            .filter(|line| line.starts_with("- <code>"))
+            .count();
+        assert_eq!(listed, MAX_MARKDOWN_ROWS);
+        assert!(page.contains("\n- Not shown: 1 more place.\n\n"), "{page}");
+    }
+
     #[test]
     fn long_names_and_long_lists_stay_under_the_limit_of_a_job_summary() {
         // Every character of the path is written as a long escape.
@@ -437,7 +647,26 @@ Files scanned: 5, skipped: 2.
                 call(Algorithm::Other(name), &path, 1)
             })
             .collect();
-        let page = report(&findings).markdown(&passed(1));
+        let new_uses: Vec<NewUse> = (0..=MAX_MARKDOWN_ROWS)
+            .map(|index| NewUse {
+                place: Place {
+                    path: path.clone(),
+                    algorithm: format!("{index:03}{}", "\u{e0001}".repeat(4000)),
+                    symbol: Some("\u{e0001}".repeat(4000)),
+                },
+                now: 2000,
+                before: 0,
+                lines: (1..=2000).collect(),
+            })
+            .collect();
+        let failures = ["202 new uses".to_owned()];
+        let page = report(&findings).markdown(&Run {
+            scanned: 1,
+            skipped: 0,
+            failures: &failures,
+            new_uses: &new_uses,
+            headroom: Some(0),
+        });
         assert!(page.len() < 1024 * 1024, "{}", page.len());
         let rows = page
             .lines()
@@ -445,6 +674,18 @@ Files scanned: 5, skipped: 2.
             .count();
         assert_eq!(rows, MAX_MARKDOWN_ROWS);
         assert!(page.contains("Not shown: 1 more algorithm."));
+        // The list of places stops at its byte limit, and says how many
+        // it leaves out.
+        let listed = page
+            .lines()
+            .filter(|line| line.starts_with("- <code>"))
+            .count();
+        assert!(listed > 0 && listed < MAX_MARKDOWN_ROWS, "{listed}");
+        let hidden = new_uses.len() - listed;
+        assert!(
+            page.contains(&format!("- Not shown: {hidden} more places.")),
+            "{listed}"
+        );
     }
 
     #[test]

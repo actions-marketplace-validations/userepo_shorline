@@ -37,8 +37,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
-      # The Action on the binary just built, once with the gate failing
-      # and once with it off. The release workflow runs it on macOS too.
+      # The Action on the binary just built: with the gate failing, with
+      # it off, and with a baseline. The release workflow runs it on macOS too.
       - name: Build the binary for the Action
         id: binary
         shell: bash
@@ -64,6 +64,8 @@ jobs:
           CBOM: ${{ steps.failing.outputs.cbom }}
           SARIF: ${{ steps.failing.outputs.sarif }}
         run: bash .github/scripts/check-action.sh "$OUTCOME" "$EXIT_CODE" "$CBOM" "$SARIF" 1
+      # With the gate off the baseline is left out: passed on without
+      # fail-on, it would stop the scan with a usage error.
       - name: Run the Action, gate off
         id: passing
         uses: ./
@@ -71,6 +73,7 @@ jobs:
           binary: ${{ steps.binary.outputs.path }}
           path: crates/shorline/tests/action
           exclude: /src/test/
+          baseline: no-such-baseline.cdx.json
       - name: Check the outputs, gate off
         shell: bash
         env:
@@ -78,6 +81,25 @@ jobs:
           EXIT_CODE: ${{ steps.passing.outputs.exit-code }}
           CBOM: ${{ steps.passing.outputs.cbom }}
           SARIF: ${{ steps.passing.outputs.sarif }}
+        run: bash .github/scripts/check-action.sh "$OUTCOME" "$EXIT_CODE" "$CBOM" "$SARIF" 0
+      # The gate with the CBOM of the run above as its baseline: nothing in
+      # the tree is new, so it passes.
+      - name: Run the Action, baseline
+        id: baseline
+        uses: ./
+        with:
+          binary: ${{ steps.binary.outputs.path }}
+          path: crates/shorline/tests/action
+          exclude: /src/test/
+          fail-on: quantum-vulnerable
+          baseline: ${{ steps.passing.outputs.cbom }}
+      - name: Check the outputs, baseline
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.baseline.outcome }}
+          EXIT_CODE: ${{ steps.baseline.outputs.exit-code }}
+          CBOM: ${{ steps.baseline.outputs.cbom }}
+          SARIF: ${{ steps.baseline.outputs.sarif }}
         run: bash .github/scripts/check-action.sh "$OUTCOME" "$EXIT_CODE" "$CBOM" "$SARIF" 0
       # A Java file with a syntax error fails the job only when asked.
       - name: Run the Action, fail-on-skipped

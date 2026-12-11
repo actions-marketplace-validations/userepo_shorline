@@ -21,6 +21,11 @@ inputs:
       Paths to leave out, one pattern per line, written as in a .gitignore
       file at the top of the scanned directory, such as **/src/test/.
     default: ""
+  baseline:
+    description: >-
+      A CBOM from an earlier scan of the same path. With fail-on, the job
+      fails only on uses it does not list. Without fail-on it is not read.
+    default: ""
   code-scanning:
     description: >-
       Upload the SARIF file to GitHub code scanning. The job needs
@@ -68,6 +73,7 @@ runs:
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_FAIL_ON_SKIPPED: ${{ inputs.fail-on-skipped }}
         INPUT_EXCLUDE: ${{ inputs.exclude }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
         INPUT_CODE_SCANNING: ${{ inputs.code-scanning }}
       run: bash "$GITHUB_ACTION_PATH/action/scan.sh"
 
