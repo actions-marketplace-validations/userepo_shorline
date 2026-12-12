@@ -1,0 +1,30 @@
+# The projects of the accuracy run, one per line, with tabs between fields.
+#
+#   name    the project's short name, used for file names
+#   role    known: used while Shorline was written; first: new, scanned first;
+#           held-back: new, scanned after any fixes; reserve: new, scanned
+#           only if the held-back projects fall short
+#   url     the repository
+#   commit  the commit scanned: the head of the default branch when this list
+#           was made, early on 11 Dec 2026 (UTC), or the commit already in
+#           use for the known projects
+#   tests   directories of code for tests, examples, samples and benchmarks,
+#           beyond those every project shares (see README.md); `-` for none
+#
+# A pattern matches paths from the repository's root, one directory per part:
+# `*` matches within a part, and `**` any number of parts.
+name	role	url	commit	tests
+keycloak	known	https://github.com/keycloak/keycloak	c41e335a8ef722a0842e8ce2a9c91b62190f4bd5	tests/ testsuite/ test-framework/ quarkus/tests/ authzen/tests/ scim/tests/
+web3j	known	https://github.com/LFDT-web3j/web3j	d6b9b5be8a03e7c886c092c08e90f9d8145387b1	-
+jjwt	known	https://github.com/jwtk/jjwt	fb71496164c71442d08adec4571d9616ed5e1b8d	-
+spring-security	first	https://github.com/spring-projects/spring-security	2d74e6b24b7fd0423faf2fd76afa28cf160ab8a6	itest/ test/ kerberos/kerberos-test/ docs/ **/src/opensaml5Test/
+kafka	first	https://github.com/apache/kafka	81ba12e292861337d447c9b6d2c194d8dbd4bab9	examples/ jmh-benchmarks/ streams/examples/ streams/test-utils/ test-common/ trogdor/ connect/test-plugins/ tests/
+mina-sshd	first	https://github.com/apache/mina-sshd	19b0977d48f964a08aab8116298d24b717ad02fa	sshd-benchmarks/
+cxf	first	https://github.com/apache/cxf	3499cbccbc54a5a57f4a11126013b46d2981cf38	benchmark/ systests/ services/sts/systests/ testutils/ distribution/src/main/release/samples/
+pdfbox	first	https://github.com/apache/pdfbox	ab1dc7e7654a746ba69231c91070eecb54f663b2	examples/ benchmark/ pdfbox-layout-*/src/main/java/org/apache/pdfbox/glyphlayout/examples/
+wildfly-elytron	first	https://github.com/wildfly-security/wildfly-elytron	3b5933c1faaaa955410f405c0f8c0e65f002002f	-
+jenkins	held-back	https://github.com/jenkinsci/jenkins	cb10ba3334de1cdca205e932700826303db2ee5a	-
+netty	held-back	https://github.com/netty/netty	77be586a4e3f50f0bc3ad037e7eef3d24d4e893d	example/ microbench/ pkitesting/ testsuite*/ transport-native-unix-common-tests/
+nifi	held-back	https://github.com/apache/nifi	bcefa7f0e8397de33fa4cf47523d35965501c063	nifi-system-tests/ nifi-mock/ nifi-connector-mock-bundle/ **/nifi-*-test-utils/ **/nifi-mock-record-utils/ **/nifi-graph-test-clients/ nifi-registry/nifi-registry-core/nifi-registry-test/
+tomcat	reserve	https://github.com/apache/tomcat	cb2a2056543c4122ae99a1557e5d368f611744d3	test/ webapps/examples/ webapps/docs/
+cas	reserve	https://github.com/apereo/cas	a377ab699f8ee6f3267f10df7d9ed3a09e61e209	ci/

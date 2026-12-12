@@ -1,6 +1,6 @@
-# Every push and pull request: format and lints on Linux, the test suite
-# and the Action on Linux and Windows, and the dependency policy. The
-# toolchain comes from rust-toolchain.toml.
+# Every push and pull request: format, lints and the tests of the accuracy
+# scripts on Linux, the test suite and the Action on Linux and Windows, and
+# the dependency policy. The toolchain comes from rust-toolchain.toml.
 name: CI
 
 on:
@@ -35,6 +35,9 @@ jobs:
       - name: Clippy
         if: runner.os == 'Linux'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test the accuracy scripts
+        if: runner.os == 'Linux'
+        run: python3 accuracy/test_score.py
       - name: Test
         run: cargo test --workspace --locked
       # The Action on the binary just built: with the gate failing, with

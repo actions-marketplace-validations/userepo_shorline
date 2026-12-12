@@ -11,3 +11,6 @@
 
 # insta: a snapshot that did not match, awaiting review
 *.snap.new
+
+# Python's cache, which the accuracy scripts' tests leave
+__pycache__/

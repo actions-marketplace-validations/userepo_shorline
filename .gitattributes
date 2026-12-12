@@ -1,3 +1,7 @@
 # bash runs these on every system. On Windows, git would otherwise check
 # them out with CRLF line ends, which bash reads as part of each command.
 *.sh text eol=lf
+
+# The accuracy run's results give the SHA-256 of these files, so every
+# checkout must hold the same bytes.
+accuracy/** text eol=lf
