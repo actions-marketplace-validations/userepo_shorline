@@ -1,5 +1,6 @@
 //! Names that JDK 25 and BouncyCastle 1.85 offer for public-key families,
-//! weak ciphers and KEMs, each run through a scan in the call that takes it.
+//! weak ciphers, KEMs and secret key factories, each run through a scan in
+//! the call that takes it.
 
 #![allow(clippy::unwrap_used, reason = "test crate")]
 
@@ -11,7 +12,7 @@ use shorline_java::Analyzer;
 
 /// The API, the name as the provider registers it, the name a report
 /// gives it, and its verdict.
-const NAMES: [(&str, &str, &str, &str); 154] = [
+const NAMES: [(&str, &str, &str, &str); 186] = [
     (
         "KeyAgreement",
         "DHUWITHSHA1CKDF",
@@ -776,6 +777,182 @@ const NAMES: [(&str, &str, &str, &str); 154] = [
     ("KEM", "ML-KEM-512", "ML-KEM-512", "fine"),
     ("KEM", "ML-KEM-768", "ML-KEM-768", "fine"),
     ("KEM", "ML-KEM-1024", "ML-KEM-1024", "fine"),
+    // The names SunJCE registers for a `SecretKeyFactory`, with its aliases
+    // `TripleDES` and `PBE` but not its OID aliases. The name table has no
+    // entry for PBKDF2 on its own, so those names get no verdict. Nor does
+    // `PBE`: it means `PBEWithMD5AndDES` only to SunJCE.
+    ("SecretKeyFactory", "DES", "DES", "weak-now"),
+    ("SecretKeyFactory", "DESede", "3DES", "weak-now"),
+    ("SecretKeyFactory", "TripleDES", "3DES", "weak-now"),
+    ("SecretKeyFactory", "PBE", "PBE", "unknown"),
+    (
+        "SecretKeyFactory",
+        "PBEWithMD5AndDES",
+        "PBEWithMD5AndDES",
+        "weak-now",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithMD5AndTripleDES",
+        "PBEWithMD5AndTripleDES",
+        "weak-now",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithSHA1AndDESede",
+        "PBEWithSHA1AndDESede",
+        "weak-now",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithSHA1AndRC2_128",
+        "PBEWithSHA1AndRC2_128",
+        "weak-now",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithSHA1AndRC2_40",
+        "PBEWithSHA1AndRC2_40",
+        "weak-now",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithSHA1AndRC4_128",
+        "PBEWithSHA1AndRC4_128",
+        "weak-now",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithSHA1AndRC4_40",
+        "PBEWithSHA1AndRC4_40",
+        "weak-now",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithHmacSHA1AndAES_128",
+        "PBEWithHmacSHA1AndAES_128",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithHmacSHA1AndAES_256",
+        "PBEWithHmacSHA1AndAES_256",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithHmacSHA224AndAES_128",
+        "PBEWithHmacSHA224AndAES_128",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithHmacSHA224AndAES_256",
+        "PBEWithHmacSHA224AndAES_256",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithHmacSHA256AndAES_128",
+        "PBEWithHmacSHA256AndAES_128",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithHmacSHA256AndAES_256",
+        "PBEWithHmacSHA256AndAES_256",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithHmacSHA384AndAES_128",
+        "PBEWithHmacSHA384AndAES_128",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithHmacSHA384AndAES_256",
+        "PBEWithHmacSHA384AndAES_256",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithHmacSHA512/224AndAES_128",
+        "PBEWithHmacSHA512/224AndAES_128",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithHmacSHA512/224AndAES_256",
+        "PBEWithHmacSHA512/224AndAES_256",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithHmacSHA512/256AndAES_128",
+        "PBEWithHmacSHA512/256AndAES_128",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithHmacSHA512/256AndAES_256",
+        "PBEWithHmacSHA512/256AndAES_256",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithHmacSHA512AndAES_128",
+        "PBEWithHmacSHA512AndAES_128",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBEWithHmacSHA512AndAES_256",
+        "PBEWithHmacSHA512AndAES_256",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WithHmacSHA1",
+        "PBKDF2WITHHMACSHA1",
+        "unknown",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WithHmacSHA224",
+        "PBKDF2WITHHMACSHA224",
+        "unknown",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WithHmacSHA256",
+        "PBKDF2WITHHMACSHA256",
+        "unknown",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WithHmacSHA384",
+        "PBKDF2WITHHMACSHA384",
+        "unknown",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WithHmacSHA512/224",
+        "PBKDF2WITHHMACSHA512/224",
+        "unknown",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WithHmacSHA512/256",
+        "PBKDF2WITHHMACSHA512/256",
+        "unknown",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WithHmacSHA512",
+        "PBKDF2WITHHMACSHA512",
+        "unknown",
+    ),
 ];
 
 #[test]
@@ -789,6 +966,7 @@ fn each_provider_name_gets_its_name_and_verdict_in_a_call() {
          import javax.crypto.Cipher;
          import javax.crypto.KEM;
          import javax.crypto.KeyAgreement;
+         import javax.crypto.SecretKeyFactory;
 
          final class Names {
     void calls() throws Exception {

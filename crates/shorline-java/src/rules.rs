@@ -113,6 +113,12 @@ pub(crate) enum AlgorithmSource {
     /// The class says it: `ECGenParameterSpec` is always EC. The text is
     /// a name from the name table.
     Fixed(String),
+    /// A name the class fixes and the name table lacks.
+    ///
+    /// `RIPEMD160Digest` is always RIPEMD-160. Reports show the text as it
+    /// is here and give it no verdict, as they do a name an argument gives
+    /// that the table lacks.
+    Unrated(String),
     /// The engine it is given: `GCMBlockCipher` runs whichever block
     /// cipher it wraps.
     Engine,
@@ -200,6 +206,7 @@ struct RawRule {
     classes: Vec<String>,
     method: Option<String>,
     algorithm: Option<String>,
+    unrated: Option<String>,
     algorithm_argument: Option<usize>,
     names: Option<NameSyntax>,
     curve_argument: Option<usize>,
@@ -315,6 +322,7 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
         argument_list("part_argument", raw.part_argument).map_err(|reason| fault(&reason))?;
     let algorithm = algorithm_source(
         raw.algorithm,
+        raw.unrated,
         raw.algorithm_argument,
         raw.names,
         !engine_arguments.is_empty(),
@@ -431,22 +439,42 @@ fn read_target(is_call: bool, method: Option<String>) -> Result<Target, String> 
 /// Where a rule finds its algorithm, from the fields that can say.
 fn algorithm_source(
     algorithm: Option<String>,
+    unrated: Option<String>,
     argument: Option<usize>,
     names: Option<NameSyntax>,
     has_engine: bool,
 ) -> Result<AlgorithmSource, &'static str> {
-    match (algorithm, argument, names) {
-        (Some(name), None, None) => Ok(AlgorithmSource::Fixed(name)),
-        (None, Some(index), Some(names)) => Ok(AlgorithmSource::Argument { index, names }),
-        (None, None, None) if has_engine => Ok(AlgorithmSource::Engine),
-        (Some(_), Some(_), _) => {
+    match (algorithm, unrated, argument, names) {
+        (Some(name), None, None, None) => Ok(AlgorithmSource::Fixed(name)),
+        (None, Some(name), None, None) if is_unrated_name(&name) => {
+            Ok(AlgorithmSource::Unrated(name))
+        }
+        (None, Some(_), None, None) => {
+            Err("an `unrated` name is upper-case letters, digits and `-`")
+        }
+        (None, None, Some(index), Some(names)) => Ok(AlgorithmSource::Argument { index, names }),
+        (None, None, None, None) if has_engine => Ok(AlgorithmSource::Engine),
+        (Some(_), Some(_), _, _) => Err("a rule takes `algorithm` or `unrated`, not both"),
+        (Some(_), None, Some(_), _) | (None, Some(_), Some(_), _) => {
             Err("a rule names its algorithm or the argument that holds it, not both")
         }
-        (None, None, None) => {
-            Err("a rule needs `algorithm`, `algorithm_argument` or `engine_argument`")
+        (None, None, None, None) => {
+            Err("a rule needs `algorithm`, `unrated`, `algorithm_argument` or `engine_argument`")
         }
-        (_, _, _) => Err("`names` goes with `algorithm_argument`, and only with it"),
+        (_, _, _, _) => Err("`names` goes with `algorithm_argument`, and only with it"),
     }
+}
+
+/// Whether `text` can be the name of an algorithm the name table lacks.
+///
+/// Reports put such a name in upper case when an argument gives it, since
+/// Java ignores its case. A rule's name is written that way already, so
+/// the class and the argument come out as one algorithm.
+fn is_unrated_name(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// A rule's classes, each split into its package and its own name.
@@ -680,7 +708,7 @@ mod tests {
         let neither = SPEC.replace("algorithm = \"EC\"", "");
         assert_eq!(
             reason(&neither),
-            "a rule needs `algorithm`, `algorithm_argument` or `engine_argument`"
+            "a rule needs `algorithm`, `unrated`, `algorithm_argument` or `engine_argument`"
         );
 
         let syntax_alone = SPEC.replace("algorithm =", "names = \"plain\"\nalgorithm =");
@@ -697,6 +725,60 @@ mod tests {
             reason(&same),
             "`curve_argument` and `algorithm_argument` name the same argument"
         );
+    }
+
+    const DIGEST: &str = r#"
+        [[new]]
+        id = "test/digest"
+        classes = ["org.example.digests.OddDigest"]
+        unrated = "ODD-160"
+        primitive = "hash"
+    "#;
+
+    #[test]
+    fn a_rule_can_name_an_algorithm_the_name_table_lacks() {
+        let rules = parse(DIGEST).unwrap();
+        assert_eq!(
+            rules[0].algorithm,
+            AlgorithmSource::Unrated("ODD-160".to_owned())
+        );
+        assert_eq!(rules[0].primitive, Some(Primitive::Hash));
+
+        // It is one more place a rule takes its algorithm from.
+        let with_table_name = DIGEST.replace("primitive =", "algorithm = \"MD5\"\nprimitive =");
+        assert_eq!(
+            reason(&with_table_name),
+            "a rule takes `algorithm` or `unrated`, not both"
+        );
+        let with_argument = DIGEST.replace("primitive =", "algorithm_argument = 0\nprimitive =");
+        assert_eq!(
+            reason(&with_argument),
+            "a rule names its algorithm or the argument that holds it, not both"
+        );
+        let with_syntax = DIGEST.replace("primitive =", "names = \"plain\"\nprimitive =");
+        assert_eq!(
+            reason(&with_syntax),
+            "`names` goes with `algorithm_argument`, and only with it"
+        );
+        // An engine beside it is a role only, as with a fixed algorithm.
+        let with_engine = DIGEST.replace("primitive =", "engine_argument = 0\nprimitive =");
+        assert_eq!(
+            parse(&with_engine).unwrap()[0].algorithm,
+            AlgorithmSource::Unrated("ODD-160".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_unrated_name_is_written_as_reports_show_it() {
+        for name in ["", "odd160", "Odd160", "ODD 160", "ODD/160", "ODD_160"] {
+            let text = DIGEST.replace("ODD-160", name);
+            assert_eq!(
+                reason(&text),
+                "an `unrated` name is upper-case letters, digits and `-`",
+                "{name:?}"
+            );
+        }
+        assert!(is_unrated_name("RIPEMD160"));
     }
 
     const WRAPPER: &str = r#"

@@ -12,11 +12,12 @@
 //!
 //! The rules cover the factory methods of the Java Cryptography
 //! Architecture: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`,
-//! `KeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator` and `KEM`, and
-//! the `ECGenParameterSpec` constructor. They also cover BouncyCastle's
-//! own API: its engines, integrated encryption, modes, paddings, signers,
-//! agreements, key encapsulation, key pair generators, MACs, digests and
-//! curve lookups, built with `new` or with a static `newInstance()`.
+//! `KeyFactory`, `SecretKeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator`
+//! and `KEM`, and the `ECGenParameterSpec` constructor. They also cover
+//! BouncyCastle's own API: its engines, integrated encryption, modes,
+//! paddings, signers, agreements, key encapsulation, key pair generators,
+//! MACs, digests and curve lookups, built with `new` or with a static
+//! `newInstance()`, and the `JcaContentSignerBuilder` of its PKIX library.
 //!
 //! An argument is read when it is a string literal, a constant the file
 //! declares, or a local variable given exactly one literal value and never
@@ -45,6 +46,11 @@
 //!   takes its algorithm from such an engine, built inline, is a finding
 //!   with no algorithm, and a digest passed beside the engine is reported
 //!   on its own.
+//! - A class whose algorithm has no family, such as `RIPEMD160Digest`, is
+//!   a finding with no verdict. Built inline as the digest another class
+//!   hashes with, it does not fold in: that class is reported with no
+//!   digest, and the digest beside it. Built inline as a part, such as
+//!   OAEP's hash or a mask hash, it folds in and is not reported.
 //! - A curve looked up by name reaches a BouncyCastle key pair generator
 //!   through other objects, so it is reported on its own, and the
 //!   generator as EC with no curve.

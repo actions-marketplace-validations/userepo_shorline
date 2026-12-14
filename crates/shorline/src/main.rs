@@ -290,8 +290,8 @@ fn read_baseline(path: &Path) -> anyhow::Result<Baseline> {
     let ours = env!("CARGO_PKG_VERSION");
     if baseline.version.as_deref() != Some(ours) {
         warn(&format!(
-            "the baseline is from Shorline {}, not {ours}: a name that changed makes \
-             old uses look new, so write the baseline again",
+            "the baseline is from Shorline {}, not {ours}: a call read only now, or a name \
+             that changed, makes old uses look new, so write the baseline again",
             baseline
                 .version
                 .as_deref()

@@ -13,6 +13,9 @@
 #                       "signature" (SHA256withRSA)
 #   algorithm           the algorithm, when the class itself fixes it; a
 #                       name from names.toml, in place of the two above
+#   unrated             in place of `algorithm`, for a class that fixes an
+#                       algorithm names.toml has no family for: the name
+#                       reports show, in upper case, with no verdict
 #   curve_argument      which argument names the curve, counted from 0
 #   key_size_argument   which argument gives the key size or digest length;
 #                       it wins over a size the algorithm's name fixes
@@ -40,7 +43,9 @@
 #
 # A constructor or factory call built inline as an engine, digest or part
 # argument folds into the finding of the code it is passed to and is not
-# reported on its own. Built anywhere else, it is.
+# reported on its own. Built anywhere else, it is. One exception: a
+# digest argument with no verdict, such as RIPEMD-160, does not fold in.
+# The code is reported without a digest and the digest beside it.
 
 [[call]]
 id = "java/jca/cipher"
@@ -79,6 +84,16 @@ primitive = "key-agree"
 [[call]]
 id = "java/jca/key-factory"
 classes = ["java.security.KeyFactory"]
+method = "getInstance"
+algorithm_argument = 0
+names = "plain"
+
+# Secret keys, from key bytes or from a password. A password-based name
+# given here is often given again to the `Cipher` that uses the key, and
+# each call is reported.
+[[call]]
+id = "java/jca/secret-key-factory"
+classes = ["javax.crypto.SecretKeyFactory"]
 method = "getInstance"
 algorithm_argument = 0
 names = "plain"

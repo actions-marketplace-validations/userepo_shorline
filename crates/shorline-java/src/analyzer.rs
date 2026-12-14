@@ -99,7 +99,7 @@ pub struct Analyzer {
 /// What the names a rule gives mean, read from the name table once.
 #[derive(Debug)]
 struct RuleNames {
-    /// The algorithm the rule fixes.
+    /// The algorithm the rule fixes, in the name table or not.
     fixed: Option<Named>,
     /// The engine its class builds for itself when given none.
     default_engine: Option<Named>,
@@ -190,6 +190,24 @@ impl Analyzer {
                 rule: rule.id.to_string(),
                 reason,
             };
+            // A name the table explains, as a plain name or a signature,
+            // gets a verdict where a call gives it, and a rule that calls
+            // it unrated would hide that verdict. An unrated name has no
+            // slash, so a transformation explains nothing more.
+            let unrated = |name: &str| {
+                let read = names.resolve(rules::NameSyntax::Plain, name);
+                let signature = names.resolve(rules::NameSyntax::Signature, name);
+                if [&read, &signature]
+                    .iter()
+                    .all(|named| matches!(named.algorithm, Algorithm::Other(_)))
+                {
+                    Ok(read)
+                } else {
+                    Err(fault(format!(
+                        "the name table reads `{name}`, so it is not `unrated`"
+                    )))
+                }
+            };
             let engine_families: Vec<(Algorithm, Algorithm)> = rule
                 .engine_families
                 .iter()
@@ -219,7 +237,14 @@ impl Analyzer {
             }
             rule_names.push(RuleNames {
                 fixed: match &rule.algorithm {
-                    AlgorithmSource::Fixed(name) => Some(meaning(name)?),
+                    // A fixed name fails only when the table lacks it.
+                    AlgorithmSource::Fixed(name) => Some(meaning(name).map_err(|_| {
+                        fault(format!(
+                            "algorithm `{name}` is not in the name table; a name with no \
+                             family goes in `unrated`"
+                        ))
+                    })?),
+                    AlgorithmSource::Unrated(name) => Some(unrated(name)?),
                     AlgorithmSource::Argument { .. } | AlgorithmSource::Engine => None,
                 },
                 default_engine,
@@ -298,7 +323,9 @@ impl Analyzer {
             let indexes = rule.into_iter().flat_map(|rule| {
                 let algorithm = match rule.algorithm {
                     AlgorithmSource::Argument { index, .. } => Some(index),
-                    AlgorithmSource::Fixed(_) | AlgorithmSource::Engine => None,
+                    AlgorithmSource::Fixed(_)
+                    | AlgorithmSource::Unrated(_)
+                    | AlgorithmSource::Engine => None,
                 };
                 algorithm
                     .into_iter()
@@ -551,7 +578,7 @@ impl<'tree> File<'_, 'tree> {
                 }
             }
             // The class itself names the algorithm.
-            AlgorithmSource::Fixed(_) => (
+            AlgorithmSource::Fixed(_) | AlgorithmSource::Unrated(_) => (
                 analyzer
                     .rule_names
                     .get(found.rule)
@@ -2262,7 +2289,7 @@ mod tests {
         let ids: Vec<&str> = analyzer.rule_ids().map(RuleId::as_str).collect();
         // The calls of both tables, then the constructors of both.
         assert_eq!(
-            ids.get(..15),
+            ids.get(..17),
             Some(
                 &[
                     "java/jca/cipher",
@@ -2270,12 +2297,14 @@ mod tests {
                     "java/jca/key-pair-generator",
                     "java/jca/key-agreement",
                     "java/jca/key-factory",
+                    "java/jca/secret-key-factory",
                     "java/jca/message-digest",
                     "java/jca/mac",
                     "java/jca/key-generator",
                     "java/jca/kem",
                     "java/bc/custom-named-curves",
                     "java/bc/sec-named-curves",
+                    "java/bc/nist-named-curves",
                     "java/bc/ec-named-curve-table",
                     "java/bc/jce-ec-named-curve-table",
                     "java/jca/ec-gen-parameter-spec",
@@ -2285,9 +2314,9 @@ mod tests {
         );
         assert_eq!(
             ids.get(ids.len().saturating_sub(2)..),
-            Some(&["java/bc/sha3-digest", "java/name-constant"][..])
+            Some(&["java/bc/ripemd160-digest", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 101);
+        assert_eq!(ids.len(), 105);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.
@@ -3404,7 +3433,8 @@ class A {
         let error = Analyzer::with_tables(rules, crate::NAMES).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "rule `test/made-up`: algorithm `Blowfish` is not in the name table"
+            "rule `test/made-up`: algorithm `Blowfish` is not in the name table; \
+             a name with no family goes in `unrated`"
         );
 
         let scheme = r#"
@@ -3449,6 +3479,32 @@ class A {
             error.to_string(),
             "rule `test/made-up`: algorithm `Blowfish` is not in the name table"
         );
+    }
+
+    #[test]
+    fn an_unrated_algorithm_must_not_be_in_the_name_table() {
+        let rules = r#"
+            [[new]]
+            id = "test/made-up"
+            classes = ["org.example.Thing"]
+            unrated = "SHA-256"
+        "#;
+        let error = Analyzer::with_tables(rules, crate::NAMES).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "rule `test/made-up`: the name table reads `SHA-256`, so it is not `unrated`"
+        );
+        // A name the table reads through a pattern counts too, and so does
+        // one it reads only as a signature.
+        for known in ["HMACSHA256", "SHA256WITHRSA"] {
+            let named = rules.replace("SHA-256", known);
+            assert!(
+                Analyzer::with_tables(&named, crate::NAMES).is_err(),
+                "{known}"
+            );
+        }
+        let lacking = rules.replace("SHA-256", "WHIRLPOOL");
+        assert!(Analyzer::with_tables(&lacking, crate::NAMES).is_ok());
     }
 
     /// The imports of BouncyCastle's lightweight API that the tests use.
@@ -3703,6 +3759,153 @@ class A {
         let source =
             format!("{BC}class A {{ void a() {{ new SM2Signer(new SHA256Digest()); }} }}\n");
         assert_eq!(seen(&source), [named("SM2", 7), named("SHA-256", 7)]);
+    }
+
+    #[test]
+    fn a_class_with_an_unrated_algorithm_reads_as_its_jca_name_does() {
+        let source = format!(
+            "{BC}import java.security.MessageDigest;
+class A {{ void a() throws Exception {{
+    new RIPEMD160Digest();
+    MessageDigest.getInstance(\"ripemd160\");
+}} }}
+"
+        );
+        let scan = scan(&source);
+        let [class, jca] = scan.findings.as_slice() else {
+            panic!("expected two findings, got {:?}", scan.findings);
+        };
+        assert_eq!(class.rule_id.as_str(), "java/bc/ripemd160-digest");
+        assert_eq!(
+            class.algorithm,
+            Some(Algorithm::Other("RIPEMD160".to_owned()))
+        );
+        assert_eq!(class.algorithm, jca.algorithm);
+        assert_eq!(class.parameters, jca.parameters);
+        assert_eq!(class.variant_name(), "RIPEMD160");
+        assert_eq!(class.resolved_primitive(), jca.resolved_primitive());
+        assert_eq!(class.primitive, Some(Primitive::Hash));
+        assert_eq!(class.functions, BTreeSet::from([Function::Digest]));
+        assert_eq!(class.symbol.as_deref(), Some("new RIPEMD160Digest"));
+        assert_eq!(class.confidence, Confidence::High);
+    }
+
+    #[test]
+    fn an_unrated_digest_built_inline_is_reported_beside_what_takes_it() {
+        // The class that takes it stays as it is when the digest cannot
+        // be read: it has no digest, and the same name and verdict.
+        let source = format!(
+            "{BC}class A {{ void a(Digest held) {{
+    new HMac(new RIPEMD160Digest());
+    new HMac(held);
+    new RSADigestSigner(new RIPEMD160Digest());
+    new RSADigestSigner(held);
+    new PSSSigner(new RSAEngine(), new RIPEMD160Digest(), 20);
+    new OAEPEncoding(new RSAEngine(), new SHA256Digest(), new RIPEMD160Digest(), null);
+}} }}
+"
+        );
+        assert_eq!(
+            seen(&source),
+            [
+                named("HMAC", 8),
+                named("RIPEMD160", 8),
+                named("HMAC", 9),
+                named("RSA", 10),
+                named("RIPEMD160", 10),
+                named("RSA", 11),
+                named("RSA-PSS", 12),
+                named("RIPEMD160", 12),
+                // A part folds in and changes nothing, whatever it is.
+                named("RSA-OAEP", 13),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_constructor_rule_reads_a_name_from_its_argument() {
+        let source = r#"import java.security.PrivateKey;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+class A {
+    static final String NAME = "SHA256withECDSA";
+    void a(PrivateKey key) throws Exception {
+        new JcaContentSignerBuilder("SHA256WithRSAEncryption").build(key);
+        new JcaContentSignerBuilder(NAME).setProvider("BC").build(key);
+        new JcaContentSignerBuilder("SHA256withRSAandMGF1");
+        new JcaContentSignerBuilder(key.getAlgorithm());
+    }
+}
+"#;
+        // The constant a constructor reads is not reported on its own.
+        assert_eq!(
+            seen(source),
+            [
+                named("SHA256withRSA", 6),
+                named("SHA256withECDSA", 7),
+                named("SHA256withRSA-PSS", 8),
+                named("unknown", 9),
+            ]
+        );
+        let scan = scan(source);
+        let first = &scan.findings[0];
+        assert_eq!(first.rule_id.as_str(), "java/bc/jca-content-signer-builder");
+        assert_eq!(first.kind, FindingKind::SourceCall);
+        assert_eq!(first.symbol.as_deref(), Some("new JcaContentSignerBuilder"));
+        assert_eq!(first.primitive, Some(Primitive::Signature));
+        assert_eq!(first.functions, BTreeSet::from([Function::Sign]));
+        assert_eq!(first.confidence, Confidence::High);
+        assert_eq!(scan.findings[3].confidence, Confidence::Medium);
+    }
+
+    #[test]
+    fn a_secret_key_factory_reads_a_plain_name() {
+        let source = r#"import javax.crypto.SecretKeyFactory;
+class A {
+    void a(String name) throws Exception {
+        SecretKeyFactory.getInstance("DES");
+        SecretKeyFactory.getInstance("DESede", "SunJCE");
+        SecretKeyFactory.getInstance("PBEWithMD5AndDES");
+        SecretKeyFactory.getInstance("PBEWithHmacSHA256AndAES_256");
+        SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+        SecretKeyFactory.getInstance(name);
+    }
+}
+"#;
+        assert_eq!(
+            seen(source),
+            [
+                named("DES", 4),
+                named("3DES", 5),
+                named("PBEWithMD5AndDES", 6),
+                named("PBEWithHmacSHA256AndAES_256", 7),
+                // The name table has no entry for PBKDF2 on its own.
+                named("PBKDF2WITHHMACSHA256", 8),
+                named("unknown", 9),
+            ]
+        );
+        let scan = scan(source);
+        assert_eq!(
+            scan.findings[0].symbol.as_deref(),
+            Some("SecretKeyFactory.getInstance")
+        );
+        assert_eq!(
+            scan.findings[0].rule_id.as_str(),
+            "java/jca/secret-key-factory"
+        );
+    }
+
+    #[test]
+    fn a_nist_curve_lookup_reads_the_curve_by_its_nist_name() {
+        let source = r#"import org.bouncycastle.asn1.nist.NISTNamedCurves;
+class A {
+    void a(String name) {
+        NISTNamedCurves.getByName("P-256");
+        NISTNamedCurves.getByName(name);
+        NISTNamedCurves.getName(null);
+    }
+}
+"#;
+        assert_eq!(seen(source), [named("EC-secp256r1", 4), named("EC", 5)]);
     }
 
     #[test]

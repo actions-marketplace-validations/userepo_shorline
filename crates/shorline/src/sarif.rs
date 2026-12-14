@@ -10,7 +10,9 @@ use std::fmt::Write;
 use std::path::Path;
 
 use serde::Serialize;
-use shorline_core::{Algorithm, Concern, Finding, FindingKind, LineNumber, Policy, Verdict};
+use shorline_core::{
+    Algorithm, Concern, Finding, FindingKind, LineNumber, Parameters, Policy, Verdict,
+};
 
 use crate::report::shown_algorithm;
 
@@ -66,7 +68,7 @@ pub(crate) fn sarif(
             rule_index,
             level: level(verdict),
             message: Text {
-                text: message(&name, algorithm, &concern, policy),
+                text: message(&name, algorithm, &finding.parameters, &concern, policy),
             },
             locations: [Location {
                 physical_location: PhysicalLocation {
@@ -156,10 +158,20 @@ fn uri(prefix: &str, path: &str) -> String {
 
 /// What a result says: the algorithm as the scan names it, and what is
 /// wrong with it.
-fn message(name: &str, algorithm: &Algorithm, concern: &Concern, policy: &Policy) -> String {
+///
+/// The cause is named where the name alone does not say it: a scheme
+/// built on a weak hash or cipher, and a cipher keyed from a password,
+/// whose name gives a hash too.
+fn message(
+    name: &str,
+    algorithm: &Algorithm,
+    parameters: &Parameters,
+    concern: &Concern,
+    policy: &Policy,
+) -> String {
     let name = shown_name(name, algorithm);
     match concern {
-        Concern::Weak(cause) if cause != algorithm => {
+        Concern::Weak(cause) if cause != algorithm || parameters.derivation.is_some() => {
             format!("{name} is weak now: it uses {cause}.")
         }
         Concern::ShortKey => format!(
@@ -301,7 +313,9 @@ const fn quantum(
 }
 
 const HASH_INSTEAD: &str = "Use SHA-256, SHA-384, SHA-512 or SHA-3.";
-const CIPHER_INSTEAD: &str = "Use AES in GCM mode, or ChaCha20-Poly1305.";
+const CIPHER_INSTEAD: &str = "Use AES in GCM mode, or ChaCha20-Poly1305. For a key from a \
+                              password, derive it with PBKDF2, as \
+                              PBEWithHmacSHA256AndAES_256 does.";
 
 /// Every rule, in the order the document lists them. A rule's place here
 /// is its `ruleIndex`.
@@ -656,7 +670,7 @@ struct ResultProperties {
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
-    use shorline_core::{Confidence, Digest, Library, Location, Parameters, RuleId};
+    use shorline_core::{Confidence, Digest, KeyDerivation, Library, Location, RuleId};
 
     use super::*;
 
@@ -1045,6 +1059,52 @@ mod tests {
         assert_eq!(
             said[1].1,
             format!("EC-{}\u{2026} is quantum-vulnerable.", "c".repeat(57))
+        );
+    }
+
+    #[test]
+    fn a_weak_cipher_keyed_from_a_password_takes_the_ciphers_rule() {
+        let pbe = |hash: Algorithm, derivation| over(hash).with_derivation(derivation);
+        let findings = [
+            call(
+                Algorithm::Des,
+                pbe(Algorithm::Md5, KeyDerivation::Pbkdf1),
+                1,
+            ),
+            call(
+                Algorithm::TripleDes,
+                pbe(Algorithm::Sha1, KeyDerivation::Pkcs12),
+                2,
+            ),
+            call(
+                Algorithm::Rc4,
+                pbe(Algorithm::Sha1, KeyDerivation::Pkcs12).with_key_size(128),
+                3,
+            ),
+            // A cipher that is not weak leaves the hash as the cause.
+            call(
+                Algorithm::Aes,
+                pbe(Algorithm::Sha1, KeyDerivation::Pbkdf1),
+                4,
+            ),
+        ];
+        assert_eq!(
+            said(&run(&findings)),
+            [
+                ("weak-now/des", "PBEWithMD5AndDES is weak now: it uses DES."),
+                (
+                    "weak-now/3des",
+                    "PBEWithSHA1AndDESede is weak now: it uses 3DES."
+                ),
+                (
+                    "weak-now/rc4",
+                    "PBEWithSHA1AndRC4_128 is weak now: it uses RC4."
+                ),
+                (
+                    "weak-now/sha-1",
+                    "PBEWithSHA1AndAES is weak now: it uses SHA-1."
+                ),
+            ]
         );
     }
 

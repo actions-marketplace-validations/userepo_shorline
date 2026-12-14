@@ -1,5 +1,7 @@
 # BouncyCastle's own API: the engines, modes, signers and other classes of
-# its lightweight API, which code uses without going through the JCA.
+# its lightweight API, which code uses without going through the JCA, and
+# classes of its other libraries, such as the PKIX signer builder, that
+# take a JCA name but are not reached through the JCA.
 #
 # The fields are those of jca.toml. The post-quantum classes moved from
 # `org.bouncycastle.pqc.crypto` to `org.bouncycastle.crypto` in 1.84, and
@@ -19,6 +21,14 @@ curve_argument = 0
 [[call]]
 id = "java/bc/sec-named-curves"
 classes = ["org.bouncycastle.asn1.sec.SECNamedCurves"]
+method = "getByName"
+algorithm = "EC"
+curve_argument = 0
+
+# The NIST names only, such as `P-256`.
+[[call]]
+id = "java/bc/nist-named-curves"
+classes = ["org.bouncycastle.asn1.nist.NISTNamedCurves"]
 method = "getByName"
 algorithm = "EC"
 curve_argument = 0
@@ -325,6 +335,16 @@ classes = [
 algorithm = "SLH-DSA"
 primitive = "signature"
 functions = ["sign", "verify"]
+
+# The signer of a certificate, a CRL or a CMS message, in BouncyCastle's
+# PKIX library. Argument 0 is a JCA signature name, such as SHA256withRSA.
+[[new]]
+id = "java/bc/jca-content-signer-builder"
+classes = ["org.bouncycastle.operator.jcajce.JcaContentSignerBuilder"]
+algorithm_argument = 0
+names = "signature"
+primitive = "signature"
+functions = ["sign"]
 
 # Key agreement.
 
@@ -695,5 +715,16 @@ id = "java/bc/sha3-digest"
 classes = ["org.bouncycastle.crypto.digests.SHA3Digest"]
 algorithm = "SHA3-256"
 key_size_argument = 0
+primitive = "hash"
+functions = ["digest"]
+
+# RIPEMD-160 has no family in names.toml, so it has no verdict, as the
+# JCA name `RIPEMD160` has none. Passed inline as the digest a class
+# hashes with, it is reported beside that class and not as its digest.
+# Passed inline as a part, such as OAEP's hash, it folds in and is lost.
+[[new]]
+id = "java/bc/ripemd160-digest"
+classes = ["org.bouncycastle.crypto.digests.RIPEMD160Digest"]
+unrated = "RIPEMD160"
 primitive = "hash"
 functions = ["digest"]

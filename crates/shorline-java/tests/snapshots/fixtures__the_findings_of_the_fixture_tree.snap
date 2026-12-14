@@ -227,6 +227,18 @@ rules/java/bc/ies-engine/Match.java
    16  java/bc/ies-engine  DHIES  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        new IESEngine: new IESEngine(new DHBasicAgreement(), kdf, mac)
 rules/java/bc/ies-engine/NoMatch.java
+rules/java/bc/jca-content-signer-builder/Match.java
+   13  java/bc/jca-content-signer-builder  SHA256withRSA  primitive=signature  functions=[sign]  verdict=quantum-vulnerable  confidence=high
+       new JcaContentSignerBuilder: new JcaContentSignerBuilder("SHA256WithRSAEncryption")
+   17  java/bc/jca-content-signer-builder  SHA384withECDSA  primitive=signature  functions=[sign]  verdict=quantum-vulnerable  confidence=high
+       new JcaContentSignerBuilder: new JcaContentSignerBuilder(DEVICE_SIGNATURE)
+   21  java/bc/jca-content-signer-builder  SHA256withRSA-PSS  primitive=signature  functions=[sign]  verdict=quantum-vulnerable  confidence=high
+       new JcaContentSignerBuilder: new JcaContentSignerBuilder("SHA256withRSAandMGF1")
+   25  java/bc/jca-content-signer-builder  SHA1withRSA  primitive=signature  functions=[sign]  verdict=weak-now  confidence=high
+       new JcaContentSignerBuilder: new JcaContentSignerBuilder("SHA1withRSA")
+   29  java/bc/jca-content-signer-builder  unknown  primitive=signature  functions=[sign]  verdict=unknown  confidence=medium
+       new JcaContentSignerBuilder: new JcaContentSignerBuilder(key.getAlgorithm())
+rules/java/bc/jca-content-signer-builder/NoMatch.java
 rules/java/bc/jce-ec-named-curve-table/Match.java
     9  java/bc/jce-ec-named-curve-table  EC-secp521r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        ECNamedCurveTable.getParameterSpec: ECNamedCurveTable.getParameterSpec("secp521r1")
@@ -275,6 +287,12 @@ rules/java/bc/mqv-basic-agreement/Match.java
     8  java/bc/mqv-basic-agreement  MQV  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new MQVBasicAgreement: new MQVBasicAgreement()
 rules/java/bc/mqv-basic-agreement/NoMatch.java
+rules/java/bc/nist-named-curves/Match.java
+    9  java/bc/nist-named-curves  EC-secp384r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       NISTNamedCurves.getByName: NISTNamedCurves.getByName("P-384")
+   13  java/bc/nist-named-curves  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       NISTNamedCurves.getByName: NISTNamedCurves.getByName(name)
+rules/java/bc/nist-named-curves/NoMatch.java
 rules/java/bc/oaep-encoding/Match.java
    12  java/bc/oaep-encoding  RSA-OAEP  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        new OAEPEncoding: new OAEPEncoding(new RSABlindedEngine(), new SHA256Digest())
@@ -315,6 +333,12 @@ rules/java/bc/rc4-engine/Match.java
     9  java/bc/rc4-engine  RC4  primitive=stream-cipher  functions=[encrypt,decrypt]  verdict=weak-now  confidence=high
        new RC4Engine: new RC4Engine()
 rules/java/bc/rc4-engine/NoMatch.java
+rules/java/bc/ripemd160-digest/Match.java
+    9  java/bc/ripemd160-digest  RIPEMD160  primitive=hash  functions=[digest]  verdict=unknown  confidence=high
+       new RIPEMD160Digest: new RIPEMD160Digest()
+   13  java/bc/ripemd160-digest  RIPEMD160  primitive=hash  functions=[digest]  verdict=unknown  confidence=high
+       new RIPEMD160Digest: new RIPEMD160Digest(earlier)
+rules/java/bc/ripemd160-digest/NoMatch.java
 rules/java/bc/rsa-blinded-engine/Match.java
     9  java/bc/rsa-blinded-engine  RSA  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        new RSABlindedEngine: new RSABlindedEngine()
@@ -571,6 +595,20 @@ rules/java/jca/message-digest/Match.java
    37  java/jca/message-digest  RIPEMD160  primitive=hash  functions=[digest]  verdict=unknown  confidence=high
        MessageDigest.getInstance: MessageDigest.getInstance("RIPEMD160")
 rules/java/jca/message-digest/NoMatch.java
+rules/java/jca/secret-key-factory/Match.java
+    9  java/jca/secret-key-factory  3DES  primitive=block-cipher  functions=[]  verdict=weak-now  confidence=high
+       SecretKeyFactory.getInstance: SecretKeyFactory.getInstance("DESede")
+   13  java/jca/secret-key-factory  PBEWithMD5AndDES  primitive=block-cipher  functions=[]  verdict=weak-now  confidence=high
+       SecretKeyFactory.getInstance: SecretKeyFactory.getInstance("PBEWithMD5AndDES")
+   17  java/jca/secret-key-factory  PBEWithSHA1AndDESede  primitive=block-cipher  functions=[]  verdict=weak-now  confidence=high
+       SecretKeyFactory.getInstance: SecretKeyFactory.getInstance("PBEWithSHA1AndDESede")
+   21  java/jca/secret-key-factory  PBEWithHmacSHA256AndAES_256  primitive=block-cipher  functions=[]  verdict=fine  confidence=high
+       SecretKeyFactory.getInstance: SecretKeyFactory.getInstance("PBEWithHmacSHA256AndAES_256")
+   25  java/jca/secret-key-factory  PBKDF2WITHHMACSHA256  primitive=unknown  functions=[]  verdict=unknown  confidence=high
+       SecretKeyFactory.getInstance: SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+   30  java/jca/secret-key-factory  unknown  primitive=unknown  functions=[]  verdict=unknown  confidence=medium
+       SecretKeyFactory.getInstance: SecretKeyFactory.getInstance(algorithm, provider)
+rules/java/jca/secret-key-factory/NoMatch.java
 rules/java/jca/signature/Match.java
     9  java/jca/signature  SHA256withECDSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
        Signature.getInstance: Signature.getInstance("SHA256withECDSA")

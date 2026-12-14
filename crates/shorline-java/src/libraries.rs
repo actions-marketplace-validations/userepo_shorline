@@ -186,6 +186,16 @@ mod tests {
         assert!(libraries.find("io.jsonwebtoken", "jjwt-gson").is_none());
         assert!(
             libraries
+                .find("com.webauthn4j", "webauthn4j-core")
+                .is_some()
+        );
+        assert!(
+            libraries
+                .find("com.webauthn4j", "webauthn4j-util")
+                .is_none()
+        );
+        assert!(
+            libraries
                 .find("org.apache.commons", "commons-lang3")
                 .is_none()
         );

@@ -86,6 +86,14 @@ group = "org.bitbucket.b_c"
 artifacts = ["jose4j"]
 about = "JWT and JOSE"
 
+# WebAuthn.
+
+[[library]]
+name = "WebAuthn4J"
+group = "com.webauthn4j"
+artifacts = ["webauthn4j-core"]
+about = "WebAuthn attestation and assertion checks"
+
 # XML and web services.
 
 [[library]]

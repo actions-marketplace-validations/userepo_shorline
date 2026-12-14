@@ -95,8 +95,16 @@ impl Policy {
     /// broken hash a scheme is built on, the weak cipher integrated
     /// encryption uses, then the algorithm itself or its short key.
     /// [`Policy::verdict`] says when each holds.
+    ///
+    /// A weak cipher keyed from a password comes before the hash that
+    /// derives its key: `PBEWithMD5AndDES` is weak for DES. The name gives
+    /// the cipher, which is weak whatever derives the key.
     #[must_use]
     pub fn concern(&self, algorithm: &Algorithm, parameters: &Parameters) -> Option<Concern> {
+        let own = self.own_concern(algorithm, parameters);
+        if parameters.derivation.is_some() && matches!(own, Some(Concern::Weak(_))) {
+            return own;
+        }
         let collisions_harmless = *algorithm == Algorithm::Hmac
             || parameters.derivation == Some(KeyDerivation::Pbkdf2)
             || parameters.kdf.is_some();
@@ -116,6 +124,13 @@ impl Policy {
         if let Some(cipher) = weak_cipher {
             return Some(Concern::Weak(cipher.clone()));
         }
+        own
+    }
+
+    /// What is wrong with `algorithm` itself, whatever it is built on.
+    ///
+    /// It is weak, its key is short, or a quantum computer breaks it.
+    fn own_concern(&self, algorithm: &Algorithm, parameters: &Parameters) -> Option<Concern> {
         match algorithm {
             Algorithm::Md2
             | Algorithm::Md4
@@ -521,6 +536,51 @@ mod tests {
         assert_eq!(
             policy.verdict(Some(&Algorithm::Des), &pbkdf2_sha1),
             Verdict::WeakNow
+        );
+    }
+
+    #[test]
+    fn a_weak_cipher_keyed_from_a_password_is_the_reason_before_its_hash() {
+        let policy = Policy::default();
+        let pbe = |hash: Algorithm, derivation| {
+            Parameters::default()
+                .with_digest(Digest::new(hash))
+                .with_derivation(derivation)
+        };
+        let weak = |algorithm| Some(Concern::Weak(algorithm));
+        // As Java's names pair them: PBEWithMD5AndDES, PBEWithMD5AndTripleDES,
+        // PBEWithSHA1AndDESede, PBEWithSHA1AndRC2_40, PBEWithSHA1AndRC4_128
+        // and PBEWithMD2AndDES.
+        for (cipher, hash, derivation) in [
+            (Algorithm::Des, Algorithm::Md5, KeyDerivation::Pbkdf1),
+            (Algorithm::TripleDes, Algorithm::Md5, KeyDerivation::Other),
+            (Algorithm::TripleDes, Algorithm::Sha1, KeyDerivation::Pkcs12),
+            (Algorithm::Rc2, Algorithm::Sha1, KeyDerivation::Pkcs12),
+            (Algorithm::Rc4, Algorithm::Sha1, KeyDerivation::Pkcs12),
+            (Algorithm::Des, Algorithm::Md2, KeyDerivation::Pbkdf1),
+        ] {
+            let parameters = pbe(hash.clone(), derivation);
+            assert_eq!(
+                policy.concern(&cipher, &parameters),
+                weak(cipher.clone()),
+                "{cipher} {hash}"
+            );
+            assert_eq!(policy.verdict(Some(&cipher), &parameters), Verdict::WeakNow);
+        }
+        // A cipher that is not weak leaves the hash as the reason.
+        assert_eq!(
+            policy.concern(
+                &Algorithm::Aes,
+                &pbe(Algorithm::Sha1, KeyDerivation::Pbkdf1)
+            ),
+            weak(Algorithm::Sha1)
+        );
+        // Only a key from a password changes the order: a weak cipher
+        // with a broken hash beside it still gives the hash.
+        let hashed = Parameters::default().with_digest(Digest::new(Algorithm::Md5));
+        assert_eq!(
+            policy.concern(&Algorithm::Des, &hashed),
+            weak(Algorithm::Md5)
         );
     }
 
