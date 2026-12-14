@@ -479,6 +479,22 @@ algorithm = "ML-KEM"
 primitive = "kem"
 functions = ["decapsulate"]
 
+# Streamlined NTRU Prime has no family in names.toml, so it has no
+# verdict, as the JCA name `SNTRUPRIME` has none.
+[[new]]
+id = "java/bc/sntruprime-kem-generator"
+classes = ["org.bouncycastle.pqc.crypto.ntruprime.SNTRUPrimeKEMGenerator"]
+unrated = "SNTRUPRIME"
+primitive = "kem"
+functions = ["encapsulate"]
+
+[[new]]
+id = "java/bc/sntruprime-kem-extractor"
+classes = ["org.bouncycastle.pqc.crypto.ntruprime.SNTRUPrimeKEMExtractor"]
+unrated = "SNTRUPRIME"
+primitive = "kem"
+functions = ["decapsulate"]
+
 # ECIES and RSA run as KEMs. The KDF each is given is reported on its own.
 
 [[new]]
@@ -596,6 +612,14 @@ classes = [
 ]
 algorithm = "ML-KEM"
 initializer = "init"
+functions = ["keygen"]
+
+# No verdict, as its KEM classes above have none.
+[[new]]
+id = "java/bc/sntruprime-key-pair-generator"
+classes = ["org.bouncycastle.pqc.crypto.ntruprime.SNTRUPrimeKeyPairGenerator"]
+unrated = "SNTRUPRIME"
+primitive = "kem"
 functions = ["keygen"]
 
 [[new]]

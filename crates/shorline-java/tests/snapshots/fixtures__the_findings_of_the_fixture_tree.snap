@@ -429,6 +429,20 @@ rules/java/bc/sm2-signer/Match.java
     8  java/bc/sm2-signer  SM2  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
        new SM2Signer: new SM2Signer()
 rules/java/bc/sm2-signer/NoMatch.java
+rules/java/bc/sntruprime-kem-extractor/Match.java
+    9  java/bc/sntruprime-kem-extractor  SNTRUPRIME  primitive=kem  functions=[decapsulate]  verdict=unknown  confidence=high
+       new SNTRUPrimeKEMExtractor: new SNTRUPrimeKEMExtractor(key)
+rules/java/bc/sntruprime-kem-extractor/NoMatch.java
+rules/java/bc/sntruprime-kem-generator/Match.java
+    9  java/bc/sntruprime-kem-generator  SNTRUPRIME  primitive=kem  functions=[encapsulate]  verdict=unknown  confidence=high
+       new SNTRUPrimeKEMGenerator: new SNTRUPrimeKEMGenerator(random)
+   13  java/bc/sntruprime-kem-generator  SNTRUPRIME  primitive=kem  functions=[encapsulate]  verdict=unknown  confidence=high
+       new SNTRUPrimeKEMGenerator: new org.bouncycastle.pqc.crypto.ntruprime.SNTRUPrimeKEMGenerator(random)
+rules/java/bc/sntruprime-kem-generator/NoMatch.java
+rules/java/bc/sntruprime-key-pair-generator/Match.java
+   12  java/bc/sntruprime-key-pair-generator  SNTRUPRIME  primitive=kem  functions=[keygen]  verdict=unknown  confidence=high
+       new SNTRUPrimeKeyPairGenerator: new SNTRUPrimeKeyPairGenerator()
+rules/java/bc/sntruprime-key-pair-generator/NoMatch.java
 rules/java/bc/x25519-agreement/Match.java
     8  java/bc/x25519-agreement  ECDH-X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new X25519Agreement: new X25519Agreement()

@@ -30,6 +30,8 @@ Not yet:
 - BouncyCastle curve tables other than `CustomNamedCurves`, `SECNamedCurves`, `NISTNamedCurves` and the two `ECNamedCurveTable` classes. A lookup in another table is not reported.
 - BouncyCastle digest classes other than those of MD2, MD4, MD5, SHA-1, SHA-256, SHA-512, SHA-3 and RIPEMD-160. One built on its own is not reported, and a class given one inline is reported without its digest.
 - A verdict for RIPEMD-160. `new RIPEMD160Digest()` and the name `RIPEMD160` are reported as `unknown`. A BouncyCastle class given that digest inline as the digest it hashes with is reported without it, and the digest beside it. Given inline as OAEP's hash or a mask hash, it is not reported at all.
+- A verdict for Streamlined NTRU Prime, a post-quantum KEM that is not a NIST standard. BouncyCastle's `SNTRUPrimeKeyPairGenerator`, `SNTRUPrimeKEMGenerator` and `SNTRUPrimeKEMExtractor`, and the name `SNTRUPRIME`, are reported as `unknown`.
+- BouncyCastle KEM classes other than those of ML-KEM, Streamlined NTRU Prime, ECIES and RSA. Another, such as `NTRULPRimeKEMGenerator` or `FrodoKEMGenerator`, is not reported, and neither is its key pair generator.
 - PBKDF2 names given to a `SecretKeyFactory`, such as `PBKDF2WithHmacSHA256`, and the bare name `PBE`, which SunJCE takes as `PBEWithMD5AndDES`. The call is reported, with the verdict `unknown`.
 - One report for a password-based key named twice: to a `SecretKeyFactory`, then to the `Cipher` that uses the key. Each call is reported, so one use of `PBEWithMD5AndDES` can give two alerts.
 - A library version set by an imported BOM, by a parent POM outside the scanned tree, or by a profile's properties. The library is reported without a version.

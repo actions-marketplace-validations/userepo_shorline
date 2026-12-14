@@ -2316,7 +2316,7 @@ mod tests {
             ids.get(ids.len().saturating_sub(2)..),
             Some(&["java/bc/ripemd160-digest", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 105);
+        assert_eq!(ids.len(), 108);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.
@@ -4105,6 +4105,43 @@ import org.bouncycastle.pqc.crypto.mlkem.MLKEMGenerator;
 class A { Object a(SecureRandom random) { return new MLKEMGenerator(random); } }
 ";
         assert_eq!(seen(source), [named("ML-KEM", 3)]);
+    }
+
+    #[test]
+    fn streamlined_ntru_prime_has_one_name_and_no_verdict_by_class_or_by_jca_name() {
+        let source = "import java.security.KeyPairGenerator;
+import java.security.SecureRandom;
+import org.bouncycastle.pqc.crypto.ntruprime.*;
+class A { void a(SecureRandom random, SNTRUPrimePrivateKeyParameters key) throws Exception {
+    new SNTRUPrimeKeyPairGenerator();
+    new SNTRUPrimeKEMGenerator(random);
+    new SNTRUPrimeKEMExtractor(key);
+    KeyPairGenerator.getInstance(\"SNTRUPrime\", \"BCPQC\");
+} }
+";
+        let scan = scan(source);
+        let [pair, generator, extractor, jca] = scan.findings.as_slice() else {
+            panic!("expected four findings, got {:?}", scan.findings);
+        };
+        // No family in the name table, so no verdict, by class or by name.
+        let unrated = Some(Algorithm::Other("SNTRUPRIME".to_owned()));
+        for finding in [pair, generator, extractor, jca] {
+            assert_eq!(finding.algorithm, unrated);
+            assert_eq!(finding.confidence, Confidence::High);
+        }
+        assert_eq!(
+            pair.rule_id.as_str(),
+            "java/bc/sntruprime-key-pair-generator"
+        );
+        assert_eq!(pair.functions, BTreeSet::from([Function::Keygen]));
+        assert_eq!(generator.functions, BTreeSet::from([Function::Encapsulate]));
+        assert_eq!(extractor.functions, BTreeSet::from([Function::Decapsulate]));
+        // The classes say what the algorithm is for. The name alone does
+        // not, so a report keeps a key made by name apart from the classes.
+        for class in [pair, generator, extractor] {
+            assert_eq!(class.primitive, Some(Primitive::Kem));
+        }
+        assert_eq!(jca.primitive, None);
     }
 
     #[test]
