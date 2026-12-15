@@ -128,7 +128,7 @@ pub enum WriteError {
 /// Findings that name the same algorithm with the same parameters, put to
 /// the same kind of use, become one component. Every place they were seen
 /// is listed as evidence, with the finding's symbol, such as the API that
-/// was called, and the matched source text.
+/// was called, and the matched source text, as the finding has it.
 ///
 /// Each component carries these properties:
 ///

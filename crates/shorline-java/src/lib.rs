@@ -54,10 +54,18 @@
 //! file shows how many bytes the key takes: the length the constructor is
 //! passed, or else the length of the array, made in place as `new
 //! byte[16]` or with its elements written out, or held in a name of the
-//! file that can hold only that array. Its source text leaves the bytes
-//! out, unless they are a plain name, since code can hold the secret
-//! there: `new SecretKeySpec(…, "AES")`. An `IvParameterSpec` names no
+//! file that can hold only that array. An `IvParameterSpec` names no
 //! algorithm and is not reported.
+//!
+//! The source text of a finding leaves out the parts of the code that can
+//! hold a secret, since reports are passed on to others. A string or
+//! character literal stays only where the matched call takes it itself, as
+//! in `Cipher.getInstance("AES", "BC")`, also through parentheses, a cast,
+//! `?:`, `+`, an assignment and the results of a `switch`. One inside
+//! another call becomes `…`, as in `Hex.decode(…)`, and so do the elements
+//! of an array written out, the bytes of a key unless they are a plain
+//! name, and code that does not parse. Comments are left out. A secret
+//! given straight to a matched call, or written as a number, still shows.
 //!
 //! BouncyCastle code builds one object from others: an engine inside a
 //! mode, a digest inside a signer. What is built inline as such an

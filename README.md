@@ -163,7 +163,7 @@ Write it with the same `--exclude` options as the gate run. Then give it to each
 shorline scan --fail-on quantum-vulnerable --baseline shorline-baseline.cdx.json
 ```
 
-- **New:** a file has more calls of an algorithm through one API, such as RSA through `KeyPairGenerator.getInstance`, than the baseline lists for it. Lines do not count, so code that moves within its file is not new. Calls are counted as the CBOM lists them, so two equal calls on one line are one, where the table counts two.
+- **New:** a file has more calls of an algorithm through one API, such as RSA through `KeyPairGenerator.getInstance`, than the baseline lists for it. Lines do not count, so code that moves within its file is not new. Calls are counted as the CBOM lists them, so two calls on one line are one when their source text there reads the same, where the table counts two. That text leaves out what can hold a secret, so `load("a")` and `load("b")` read the same.
 - **Reported:** each place with new uses, a file, an algorithm and an API, goes to standard error and to the `--markdown` summary with its lines. Both name the first 100 places, and the summary stops sooner if they are long. When nothing is new, both say so. The table and the other outputs still list every use.
 - **Keys:** a key built from bytes is not a use. The baseline does not count it, so a key is never new.
 - **Limits:** a renamed or moved file counts as new. A Shorline update that finds calls it did not read before, or names an algorithm more exactly, can make old uses look new, so Shorline warns when another version wrote the baseline. In either case, write the baseline again.
@@ -184,9 +184,17 @@ Each algorithm is a component of type `cryptographic-asset`. Its `evidence` list
 | `shorline:rule` | the rule that matched, once per rule |
 | `shorline:scope` | on libraries: each Maven scope or Gradle configuration the library is declared in, such as `compile`, `implementation` or `runtimeClasspath`; in a Gradle script, other calls given coordinates count too, such as `force` |
 
-Keys built from bytes are components of type `cryptographic-asset` too, with the asset type `related-crypto-material` in place of `algorithm`: one for each algorithm the keys are for, at each size. Such a component is named `AES key`, or `AES key, 128 bits` where the code shows the size. Its `relatedCryptoMaterialProperties` give the type `secret-key` and, when known, the `size` in bits. It has the same properties, with the verdict of the algorithm the key is for, and does not refer to that algorithm's component. The source text of a key leaves its bytes out, since code can hold the secret there: `new SecretKeySpec(…, "AES")`. Only a plain name stays, as in `new SecretKeySpec(keyBytes, "AES")`.
+Keys built from bytes are components of type `cryptographic-asset` too, with the asset type `related-crypto-material` in place of `algorithm`: one for each algorithm the keys are for, at each size. Such a component is named `AES key`, or `AES key, 128 bits` where the code shows the size. Its `relatedCryptoMaterialProperties` give the type `secret-key` and, when known, the `size` in bits. It has the same properties, with the verdict of the algorithm the key is for, and does not refer to that algorithm's component. In the source text, the bytes of a key stay only when they are a plain name, as in `new SecretKeySpec(keyBytes, "AES")`.
 
 Each crypto library a build file declares, at each version, is a component of type `library`. Its `bom-ref` and `purl` are its package URL, such as `pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86`, and its `description` says what the library is for. Its `evidence` lists every declaration, with the coordinates as the file writes them. A library has no verdict: the build file names it, not which of its algorithms the code uses. A library in a version catalog has no scope, since a catalog names no configuration.
+
+A CBOM is made to be passed on, so the source text leaves out the parts of the code that can hold a secret:
+
+- A string or character literal stays only where the call takes it itself, as in `Cipher.getInstance("AES", "BC")`. One inside another call becomes `…`, as in `new MLKEMExtractor(load(…))`.
+- The elements of an array written out become `…`, and so does code that does not parse.
+- Comments are left out.
+
+This is not a promise that a CBOM holds no secret. One given straight to a call Shorline reports, or written as a plain number, still shows.
 
 `weak-now` means broken or too weak today, quantum computers aside:
 

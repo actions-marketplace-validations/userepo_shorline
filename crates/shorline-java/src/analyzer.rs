@@ -29,6 +29,13 @@ const MAX_SNIPPET_CHARS: usize = 200;
 /// one whole would cost the square of a file's size.
 const MAX_SNIPPET_SOURCE_BYTES: usize = 4096;
 
+/// The most nodes of the syntax tree a snippet is made from.
+///
+/// The first word of `a + b + …` lies under every `+`, so a long sum takes
+/// many nodes before it gives any text, and each call around it reads it
+/// again. A snippet's characters never need this many in ordinary code.
+const MAX_SNIPPET_NODES: usize = 4096;
+
 /// The longest string literal taken as an algorithm name, in characters.
 ///
 /// A name becomes a component's name in reports. Real names stay well
@@ -681,8 +688,8 @@ struct File<'scan, 'tree> {
 
 impl<'tree> File<'_, 'tree> {
     /// The finding for `found`, where it starts, and a finding for each
-    /// other name its argument can hold. A constant a name was read from
-    /// goes into `used_constants`.
+    /// other name its argument can hold. A constant a call's name was read
+    /// from goes into `used_constants`.
     fn finding(
         &self,
         found: &Match<'tree>,
@@ -2000,17 +2007,54 @@ fn text<'source>(node: Node<'_>, source: &'source [u8]) -> Cow<'source, str> {
 }
 
 /// The snippet of the call or constructor `node`, up to the end of its
-/// arguments.
+/// arguments. The body of an anonymous class after them is other code.
 ///
-/// The body of an anonymous class after them is other code, and can hold
-/// a secret.
+/// Its own arguments keep their literals: the name of an algorithm or of a
+/// provider. See [`Excerpt`] for what is left out.
 fn call_snippet(node: Node<'_>, arguments: Node<'_>, source: &[u8]) -> String {
-    let range = node.start_byte()..arguments.end_byte();
-    one_line(source.get(range).unwrap_or_default())
+    let mut excerpt = Excerpt::of_callee(node, arguments, source);
+    let mut walker = arguments.walk();
+    for part in arguments.children(&mut walker) {
+        if excerpt.is_full() {
+            break;
+        }
+        excerpt.add(part, Literals::Keep);
+    }
+    one_line(&excerpt.code)
 }
 
-/// The snippet of the constant `name`, declared with `value`: what
-/// `declaration` says of all its constants, then this one alone.
+/// The snippet of code that builds a key, `node`, with the bytes of the
+/// key left out: `new SecretKeySpec(…, "AES")`.
+///
+/// The argument at `bytes`, counted from 0, can be the secret itself,
+/// written as a string or an array. It stays only when it is a plain name,
+/// such as `key` or `this.key`.
+fn key_snippet(node: Node<'_>, arguments: Node<'_>, bytes: usize, source: &[u8]) -> String {
+    let mut excerpt = Excerpt::of_callee(node, arguments, source);
+    let mut walker = arguments.walk();
+    let given = arguments
+        .named_children(&mut walker)
+        .filter(|child| !child.is_extra());
+    let mut separator = "(";
+    for (index, argument) in given.enumerate() {
+        if excerpt.is_full() {
+            break;
+        }
+        excerpt.push(separator);
+        separator = ", ";
+        if index == bytes && !is_name_or_path(argument) {
+            excerpt.push("…");
+        } else {
+            excerpt.end = argument.start_byte();
+            excerpt.add(argument, Literals::Keep);
+        }
+    }
+    excerpt.push(if separator == "(" { "()" } else { ")" });
+    one_line(&excerpt.code)
+}
+
+/// The snippet of the constant `name`, declared with the literal `value`:
+/// what `declaration` says of all its constants, then this one alone.
 ///
 /// The others can hold a secret: in `static final String ALGORITHM =
 /// "AES", PASSWORD = "…";` only the first is a name.
@@ -2020,52 +2064,184 @@ fn constant_snippet(
     value: Node<'_>,
     source: &[u8],
 ) -> String {
-    let first = declaration
-        .child_by_field_name("declarator")
-        .map_or(name.start_byte(), |first| first.start_byte());
-    let mut code = source_part(declaration.start_byte()..first, source).to_vec();
-    code.extend_from_slice(source_part(name.start_byte()..value.end_byte(), source));
-    code.push(b';');
-    one_line(&code)
+    let mut excerpt = Excerpt::new(declaration.start_byte(), source);
+    let mut walker = declaration.walk();
+    for part in declaration
+        .children(&mut walker)
+        .take_while(|part| part.kind() != "variable_declarator")
+    {
+        excerpt.add(part, Literals::Hide);
+    }
+    excerpt.push(" ");
+    excerpt.end = name.start_byte();
+    excerpt.add(name, Literals::Hide);
+    // A comment can stand on either side of the `=`.
+    let between = name.end_byte()..value.start_byte();
+    let is_plain = source.get(between).is_some_and(|between| {
+        between
+            .iter()
+            .all(|&byte| byte == b'=' || byte.is_ascii_whitespace())
+    });
+    if !is_plain {
+        excerpt.push(" = ");
+        excerpt.end = value.start_byte();
+    }
+    excerpt.add(value, Literals::Keep);
+    excerpt.push(";");
+    one_line(&excerpt.code)
 }
 
-/// The source text at `range`, as far as a snippet can use it and one
-/// byte more, so that a longer part is still seen to be cut.
-fn source_part(range: Range<usize>, source: &[u8]) -> &[u8] {
-    let text = source.get(range).unwrap_or_default();
-    text.get(..MAX_SNIPPET_SOURCE_BYTES.saturating_add(1))
-        .unwrap_or(text)
+/// Whether the string and character literals of a part of the code stay in
+/// an [`Excerpt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Literals {
+    Keep,
+    Hide,
 }
 
-/// The snippet of code that builds a key, `node`, with the bytes of the
-/// key left out: `new SecretKeySpec(…, "AES")`.
+impl Literals {
+    /// What holds for `part`, a child of `node`, when `self` holds for
+    /// `node`.
+    ///
+    /// A literal is still what the call takes inside parentheses, a cast,
+    /// `a ? b : c`, `"SHA" + size`, `name = "AES"` and the results of a
+    /// `switch`. Inside anything else, such as the arguments of another
+    /// call or a `case` label, it is not.
+    fn inside(self, node: Node<'_>, part: Node<'_>) -> Self {
+        let passes = match (node.kind(), part.kind()) {
+            (
+                "parenthesized_expression"
+                | "cast_expression"
+                | "ternary_expression"
+                | "assignment_expression"
+                | "expression_statement"
+                | "yield_statement",
+                _,
+            )
+            // Of the statements in a `switch`, only a rule's expression and
+            // a `yield` give a result.
+            | ("switch_expression", "switch_block")
+            | ("switch_block", "switch_rule" | "switch_block_statement_group")
+            | ("switch_rule", "expression_statement" | "block")
+            | ("switch_block_statement_group", "block" | "yield_statement")
+            | ("block", "yield_statement") => true,
+            ("binary_expression", _) => node
+                .child_by_field_name("operator")
+                .is_some_and(|operator| operator.kind() == "+"),
+            _ => false,
+        };
+        if passes { self } else { Self::Hide }
+    }
+}
+
+/// Source text for a report, without the places that can hold a secret:
+/// code can write one out, and reports are passed on to others.
 ///
-/// The argument at `bytes`, counted from 0, can be the secret itself,
-/// written as a string or an array, and reports are passed on to others.
-/// It stays only when it is a plain name, such as `key` or `this.key`.
-fn key_snippet(node: Node<'_>, arguments: Node<'_>, bytes: usize, source: &[u8]) -> String {
-    let mut walker = arguments.walk();
-    let given: Vec<Node<'_>> = arguments
-        .named_children(&mut walker)
-        .filter(|child| !child.is_extra())
-        .collect();
+/// A string or character literal becomes `…` unless the code around it
+/// keeps it, and so do the elements of an array written out and code that
+/// does not parse. A comment is left out.
+struct Excerpt<'source> {
+    source: &'source [u8],
+    code: Vec<u8>,
+    /// Where the source added last ends. What lies between there and the
+    /// next part added is white space.
+    end: usize,
+    /// How many more nodes may be looked at; none once it is cut short.
+    nodes_left: usize,
+}
 
-    let mut code = source_part(node.start_byte()..arguments.start_byte(), source).to_vec();
-    // What is between the arguments can be a comment that holds the key
-    // too, so the arguments are put together again without it.
-    for (index, argument) in given.iter().enumerate() {
-        code.extend_from_slice(if index == 0 { b"(" } else { b", " });
-        if index == bytes && !is_name_or_path(*argument) {
-            code.extend_from_slice("…".as_bytes());
-        } else {
-            code.extend_from_slice(source_part(argument.byte_range(), source));
-        }
-        if code.len() > MAX_SNIPPET_SOURCE_BYTES {
-            break;
+impl<'source> Excerpt<'source> {
+    /// An empty excerpt, of the source from `start` on.
+    fn new(start: usize, source: &'source [u8]) -> Self {
+        Self {
+            source,
+            code: Vec::new(),
+            end: start,
+            nodes_left: MAX_SNIPPET_NODES,
         }
     }
-    code.extend_from_slice(if given.is_empty() { b"()" } else { b")" });
-    one_line(&code)
+
+    /// The part of the call or constructor `node` before its `arguments`.
+    fn of_callee(node: Node<'_>, arguments: Node<'_>, source: &'source [u8]) -> Self {
+        let mut excerpt = Self::new(node.start_byte(), source);
+        let mut walker = node.walk();
+        for part in node
+            .children(&mut walker)
+            .take_while(|part| part.start_byte() < arguments.start_byte())
+        {
+            excerpt.add(part, Literals::Hide);
+        }
+        excerpt.add_source(arguments.start_byte());
+        excerpt
+    }
+
+    /// Whether there is as much code as a snippet is made from.
+    fn is_full(&self) -> bool {
+        self.code.len() > MAX_SNIPPET_SOURCE_BYTES || self.nodes_left == 0
+    }
+
+    fn push(&mut self, text: &str) {
+        self.code.extend_from_slice(text.as_bytes());
+    }
+
+    /// Adds the source up to `end`, as far as a snippet can use it and one
+    /// byte more, so that longer code is still seen to be cut.
+    fn add_source(&mut self, end: usize) {
+        let text = self.source.get(self.end..end).unwrap_or_default();
+        let most = MAX_SNIPPET_SOURCE_BYTES.saturating_add(1);
+        self.code
+            .extend_from_slice(text.get(..most).unwrap_or(text));
+        self.end = end;
+    }
+
+    /// Adds `node`, its string and character literals as `literals` says.
+    ///
+    /// It goes no further than a snippet does, and ends in `…` where it
+    /// runs out of nodes. It keeps its own stack, since code can nest to
+    /// any depth.
+    fn add(&mut self, node: Node<'_>, literals: Literals) {
+        let mut pending = vec![(node, literals)];
+        while let Some((node, literals)) = pending.pop() {
+            if self.is_full() {
+                return;
+            }
+            self.add_source(node.start_byte());
+            let shown = match node.kind() {
+                _ if node.is_error() => Some("…"),
+                // A comment can part two words.
+                _ if node.is_extra() => Some(" "),
+                "string_literal" | "character_literal" if literals == Literals::Hide => Some("…"),
+                // The second is an array in an annotation.
+                "array_initializer" | "element_value_array_initializer"
+                    if node.named_child_count() > 0 =>
+                {
+                    Some("{…}")
+                }
+                _ => None,
+            };
+            if let Some(shown) = shown {
+                self.push(shown);
+                self.end = node.end_byte();
+            } else if node.child_count() == 0 || node.kind() == "string_literal" {
+                self.add_source(node.end_byte());
+            } else {
+                let mut walker = node.walk();
+                let parts: Vec<Node<'_>> =
+                    node.children(&mut walker).take(self.nodes_left).collect();
+                self.nodes_left = self.nodes_left.saturating_sub(parts.len());
+                if self.nodes_left == 0 {
+                    self.push("…");
+                    return;
+                }
+                pending.extend(
+                    parts
+                        .into_iter()
+                        .rev()
+                        .map(|part| (part, literals.inside(node, part))),
+                );
+            }
+        }
+    }
 }
 
 /// Whether `node` is a name, or a path of names such as `this.key`.
@@ -5742,13 +5918,8 @@ class A {
     Object a() { return new AESEngine() { String note = "s3cret"; }; }
 }
 "#;
-        let snippets: Vec<String> = scan(source)
-            .findings
-            .into_iter()
-            .filter_map(|finding| finding.snippet)
-            .collect();
         assert_eq!(
-            snippets,
+            snippets(source),
             [
                 "private static final String DIGEST = \"MD5\";",
                 "private static final String OTHER = \"SHA-224\";",
@@ -5756,6 +5927,178 @@ class A {
                 "new AESEngine()",
             ]
         );
+    }
+
+    /// The source text of each finding, in the order of the file.
+    fn snippets(source: &str) -> Vec<String> {
+        scan(source)
+            .findings
+            .into_iter()
+            .filter_map(|finding| finding.snippet)
+            .collect()
+    }
+
+    #[test]
+    fn the_source_text_keeps_the_literals_the_call_itself_takes() {
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    void a(boolean old, String bits) throws Exception {
+        Cipher.getInstance("AES", "BC");
+        Cipher.getInstance(("DES"));
+        Cipher.getInstance((String) "DES");
+        Cipher.getInstance(old ? "RC4" : (bits == null ? "AES" : "DES"));
+        Cipher.getInstance("AES_" + bits + "/GCM/NoPadding");
+        Cipher.getInstance("""
+            s3cret""");
+    }
+}
+"#;
+        assert_eq!(
+            snippets(source),
+            [
+                "Cipher.getInstance(\"AES\", \"BC\")",
+                "Cipher.getInstance((\"DES\"))",
+                "Cipher.getInstance((String) \"DES\")",
+                "Cipher.getInstance(old ? \"RC4\" : (bits == null ? \"AES\" : \"DES\"))",
+                "Cipher.getInstance(old ? \"RC4\" : (bits == null ? \"AES\" : \"DES\"))",
+                "Cipher.getInstance(old ? \"RC4\" : (bits == null ? \"AES\" : \"DES\"))",
+                "Cipher.getInstance(\"AES_\" + bits + \"/GCM/NoPadding\")",
+                "Cipher.getInstance(\"\"\" s3cret\"\"\")",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_text_keeps_the_names_a_switch_or_an_assignment_gives() {
+        // No name is read here, so a reader has to look at the code.
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    void a(String kind, String name) throws Exception {
+        Cipher.getInstance(name = "AES");
+        Cipher.getInstance(switch (kind) { case "s3cret" -> "AES"; default -> "DES"; });
+        Cipher.getInstance(switch (load("s3cret")) {
+            case "s3cret": yield "AES";
+            default: { log("s3cret"); yield "DES"; }
+        });
+        Cipher.getInstance(switch ("s3cret") {
+            case 1 -> { name = "s3cret"; yield "RC4"; }
+            default -> load("s3cret");
+        });
+    }
+}
+"#;
+        assert_eq!(
+            snippets(source),
+            [
+                "Cipher.getInstance(name = \"AES\")",
+                "Cipher.getInstance(switch (kind) { case … -> \"AES\"; default -> \"DES\"; })",
+                "Cipher.getInstance(switch (load(…)) { case …: yield \"AES\"; default: { log(…); yield \"DES\"; } })",
+                "Cipher.getInstance(switch (…) { case 1 -> { name = …; yield \"RC4\"; } default -> load(…); })",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_text_leaves_out_what_can_hold_a_secret() {
+        let source = r#"import javax.crypto.Cipher;
+import org.bouncycastle.crypto.kems.MLKEMExtractor;
+import org.bouncycastle.crypto.kems.MLKEMGenerator;
+import org.bouncycastle.crypto.kems.RSAKEMExtractor;
+class A {
+    Object key;
+    void a(Object given, String name) throws Exception {
+        new MLKEMExtractor(new MLKEMPrivateKeyParameters(P.ml_kem_768, Hex.decode("s3cret")));
+        new RSAKEMExtractor(new RSAKeyParameters(true, n, new BigInteger("s3cret", 16)), 32, kdf);
+        new MLKEMGenerator(new SecureRandom("s3cret".getBytes()));
+        new MLKEMGenerator(new SecureRandom(new byte[] {83, 51}));
+        new MLKEMExtractor(new Parameters() { String note = "s3cret"; });
+        new MLKEMExtractor(load('s', '3'));
+        new MLKEMExtractor(/* s3cret */ given /* s3cret */);
+        new MLKEMExtractor(this./* s3cret */key);
+        new/* s3cret */MLKEMExtractor(given);
+        Cipher.getInstance("AES", load("s3cret"));
+        Cipher.getInstance(name.equals("s3cret") ? "AES" : "DES");
+        Cipher.getInstance(name == "s3cret" ? "AES" : "DES");
+        Cipher.getInstance("AES" // s3cret
+            );
+    }
+}
+"#;
+        assert_eq!(
+            snippets(source),
+            [
+                "new MLKEMExtractor(new MLKEMPrivateKeyParameters(P.ml_kem_768, Hex.decode(…)))",
+                "new RSAKEMExtractor(new RSAKeyParameters(true, n, new BigInteger(…, 16)), 32, kdf)",
+                "new MLKEMGenerator(new SecureRandom(….getBytes()))",
+                "new MLKEMGenerator(new SecureRandom(new byte[] {…}))",
+                "new MLKEMExtractor(new Parameters() { String note = …; })",
+                "new MLKEMExtractor(load(…, …))",
+                "new MLKEMExtractor( given )",
+                "new MLKEMExtractor(this. key)",
+                "new MLKEMExtractor(given)",
+                "Cipher.getInstance(\"AES\", load(…))",
+                "Cipher.getInstance(name.equals(…) ? \"AES\" : \"DES\")",
+                "Cipher.getInstance(name.equals(…) ? \"AES\" : \"DES\")",
+                "Cipher.getInstance(name == … ? \"AES\" : \"DES\")",
+                "Cipher.getInstance(name == … ? \"AES\" : \"DES\")",
+                "Cipher.getInstance(\"AES\" )",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_text_of_code_that_does_not_parse_leaves_the_same_parts_out() {
+        for (argument, shown) in [
+            ("@ \"s3cret\".getBytes()", "… ….getBytes()"),
+            ("# \"s3cret\".getBytes()", "… ….getBytes()"),
+            ("given, \"s3cret\".getBytes( ", "given, ….getBytes( "),
+            ("Hex.decode(\"s3cret\" \"s3cret\")", "Hex.decode(… …)"),
+        ] {
+            let source = format!(
+                "import org.bouncycastle.crypto.kems.MLKEMExtractor;\n\
+                 class A {{\n    Object a(Object given) {{\n        \
+                 return new MLKEMExtractor({argument});\n    }}\n}}\n"
+            );
+            assert_eq!(snippets(&source), [format!("new MLKEMExtractor({shown})")]);
+        }
+    }
+
+    #[test]
+    fn the_source_text_of_a_constant_holds_its_own_value_alone() {
+        let source = r#"class A {
+    @Named("s3cret") static final /* s3cret */ String FIRST = "SHA-224";
+    static final String SECOND /* s3cret */ = /* s3cret */ "SHA-384";
+    static final String
+        THIRD="SHA-512";
+    @Key(bytes = {83, 51}) static final String FOURTH = "SHA-256";
+}
+"#;
+        assert_eq!(
+            snippets(source),
+            [
+                "@Named(…) static final String FIRST = \"SHA-224\";",
+                "static final String SECOND = \"SHA-384\";",
+                "static final String THIRD=\"SHA-512\";",
+                "@Key(bytes = {…}) static final String FOURTH = \"SHA-256\";",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_text_of_a_long_sum_is_cut_after_a_bounded_number_of_nodes() {
+        // The first text of a sum lies under every `+`.
+        let snippet = |terms: usize| {
+            let source = format!(
+                "import javax.crypto.Cipher;\n\
+                 class A {{ void a() throws Exception {{ Cipher.getInstance({}); }} }}\n",
+                vec!["a"; terms].join(" + ")
+            );
+            scan(&source).findings[0].snippet.clone().unwrap()
+        };
+        let long = snippet(1_000);
+        assert!(long.starts_with("Cipher.getInstance(a + a + a"), "{long}");
+        assert!(long.ends_with('…'), "{long}");
+        assert_eq!(snippet(50_000), "Cipher.getInstance(…");
     }
 
     #[test]
@@ -5772,6 +6115,8 @@ class A {
         new SecretKeySpec(decode("s3cret").bytes, "AES");
         new SecretKeySpec(this.held, "AES");
         new SecretKeySpec(other.held, "AES");
+        new SecretKeySpec(this./* s3cret */held, "AES");
+        new SecretKeySpec(given, nameFor("s3cret"));
         new javax.crypto.spec.SecretKeySpec(
             given,
             "AES") { String note = "s3cret"; };
@@ -5779,13 +6124,8 @@ class A {
     }
 }
 "#;
-        let snippets: Vec<String> = scan(source)
-            .findings
-            .into_iter()
-            .filter_map(|finding| finding.snippet)
-            .collect();
         assert_eq!(
-            snippets,
+            snippets(source),
             [
                 "new SecretKeySpec(…, \"AES\")",
                 "new SecretKeySpec(…, 0, 16, \"AES\")",
@@ -5795,6 +6135,8 @@ class A {
                 "new SecretKeySpec(…, \"AES\")",
                 "new SecretKeySpec(this.held, \"AES\")",
                 "new SecretKeySpec(other.held, \"AES\")",
+                "new SecretKeySpec(this. held, \"AES\")",
+                "new SecretKeySpec(given, nameFor(…))",
                 "new javax.crypto.spec.SecretKeySpec(given, \"AES\")",
                 "new SecretKeySpec()",
             ]
@@ -5805,13 +6147,13 @@ class A {
     fn the_source_text_of_a_long_key_is_cut_and_holds_none_of_its_bytes() {
         let source = format!(
             "import javax.crypto.spec.SecretKeySpec;\n\
-             class A {{ void a() {{ new SecretKeySpec(\"{}\".getBytes(), b(\"{}\")); }} }}\n",
+             class A {{ void a() {{ new SecretKeySpec(\"{}\".getBytes(), \"{}\"); }} }}\n",
             "s".repeat(MAX_SNIPPET_SOURCE_BYTES * 2),
             "n".repeat(MAX_SNIPPET_SOURCE_BYTES * 2),
         );
         let snippet = scan(&source).findings[0].snippet.clone().unwrap();
         assert!(
-            snippet.starts_with("new SecretKeySpec(…, b(\"nnn"),
+            snippet.starts_with("new SecretKeySpec(…, \"nnn"),
             "{snippet}"
         );
         assert!(snippet.ends_with("n…"), "{snippet}");

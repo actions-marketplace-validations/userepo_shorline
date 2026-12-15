@@ -207,8 +207,8 @@ pub struct Finding {
     pub confidence: Confidence,
     /// The matched source text, when the analyzer captured it.
     ///
-    /// For a key built from bytes, the analyzer leaves the bytes out: they
-    /// can be the secret itself, and reports are passed on to others.
+    /// The analyzer leaves out the parts that can hold a secret, such as
+    /// the bytes of a key, since reports are passed on to others.
     pub snippet: Option<String>,
     /// The library a build file declares; set on [`FindingKind::Dependency`]
     /// findings, which name no algorithm.
