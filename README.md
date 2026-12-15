@@ -220,7 +220,7 @@ permissions:
   contents: read
 steps:
   - uses: actions/checkout@v7
-  - uses: userepo/shorline@v0.1.0-rc.3
+  - uses: userepo/shorline@v0.1.0-rc.4
     with:
       fail-on: weak-now
 ```
@@ -246,7 +246,7 @@ steps:
 To keep the CBOM, upload it as an artifact:
 
 ```yaml
-  - uses: userepo/shorline@v0.1.0-rc.3
+  - uses: userepo/shorline@v0.1.0-rc.4
     id: shorline
   - uses: actions/upload-artifact@v7
     with:
@@ -270,7 +270,7 @@ permissions:
   contents: read
 steps:
   - uses: actions/checkout@v7
-  - uses: userepo/shorline@v0.1.0-rc.3
+  - uses: userepo/shorline@v0.1.0-rc.4
     with:
       code-scanning: true
 ```
