@@ -15,7 +15,7 @@ use shorline_core::{
     LineNumber, Location, Mode, Padding, Parameters, Primitive, RuleId, walk,
 };
 use shorline_java::{
-    Analyzer, GradleAnalyzer, GradleFile, MavenAnalyzer, Pom, is_gradle_file, is_pom,
+    Analyzer, ClassFiles, GradleAnalyzer, GradleFile, MavenAnalyzer, Pom, is_gradle_file, is_pom,
 };
 
 fn parse(text: &str) -> Value {
@@ -230,9 +230,19 @@ fn the_document_for_the_java_fixtures_passes_the_official_schema() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../shorline-java/tests/fixtures");
     let analyzer = Analyzer::new().unwrap();
     let mut findings = Vec::new();
-    for file in walk(&root).unwrap().files {
+    let files = walk(&root).unwrap().files;
+    let class_files: ClassFiles = files
+        .iter()
+        .filter_map(|file| analyzer.class_file(file, || fs::read(root.join(file))))
+        .collect();
+    for file in files {
         let source = fs::read(root.join(&file)).unwrap();
-        findings.extend(analyzer.scan(&file, &source).unwrap().findings);
+        findings.extend(
+            analyzer
+                .scan(&file, &source, &class_files)
+                .unwrap()
+                .findings,
+        );
     }
     for rule in analyzer.rule_ids() {
         assert!(

@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use shorline_core::{LineNumber, Policy, Primitive};
-use shorline_java::Analyzer;
+use shorline_java::{Analyzer, ClassFiles};
 
 /// The API, the name as the provider registers it, the name a report
 /// gives it, and its verdict.
@@ -984,7 +984,11 @@ fn each_provider_name_gets_its_name_and_verdict_in_a_call() {
 
     let scan = Analyzer::new()
         .unwrap()
-        .scan(Path::new("Names.java"), source.as_bytes())
+        .scan(
+            Path::new("Names.java"),
+            source.as_bytes(),
+            &ClassFiles::default(),
+        )
         .unwrap();
     assert!(!scan.syntax_errors);
     assert_eq!(scan.findings.len(), NAMES.len());

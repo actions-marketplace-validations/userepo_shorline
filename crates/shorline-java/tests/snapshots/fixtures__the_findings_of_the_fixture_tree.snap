@@ -17,6 +17,18 @@ app/src/main/java/org/harborline/token/TokenService.java
        MessageDigest.getInstance: MessageDigest.getInstance("SHA-256")
    48  java/jca/cipher  RSA-OAEP  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        Cipher.getInstance: Cipher.getInstance( "RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+imports/module/Match.java
+    8  java/jca/message-digest  SHA-256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       MessageDigest.getInstance: MessageDigest.getInstance("SHA-256")
+   12  java/jca/key-pair-generator  EC-secp256r1  primitive=unknown  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("EC")
+   18  java/jca/cipher  3DES-CBC-PKCS5  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=weak-now  confidence=high
+       Cipher.getInstance: Cipher.getInstance("DESede/CBC/PKCS5Padding")
+   19  java/jca/secret-key-spec  3DES  primitive=block-cipher  functions=[]  verdict=weak-now  confidence=high
+       new SecretKeySpec: new SecretKeySpec(key, "DESede")
+   24  java/jsse/ssl-context  TLS 1.3  primitive=unknown  functions=[]  verdict=unknown  confidence=high
+       SSLContext.getInstance: SSLContext.getInstance("TLSv1.3")
+imports/module/NoMatch.java
 rules/java/bc/aes-engine/Match.java
     9  java/bc/aes-engine  AES  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        new AESEngine: new AESEngine()

@@ -1137,6 +1137,75 @@ fn the_strict_gate_fails_on_java_that_does_not_parse() {
 }
 
 #[test]
+fn a_module_import_is_read_and_is_no_syntax_error() {
+    let root = fresh_tree("cli-module-import");
+    fs::write(
+        root.join("Old.java"),
+        "import module java.base;\n\
+         class Old { Object a() throws Exception { return Cipher.getInstance(\"DES\"); } }\n",
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) = run(&root, &["--fail-on-skipped"]);
+
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stderr, "files scanned: 2, skipped: 0, findings: 1\n");
+    assert!(stdout.contains("Old.java:2"), "{stdout}");
+}
+
+#[test]
+fn a_class_of_the_project_beside_a_file_is_not_taken_for_the_jdk_class() {
+    let root = fresh_tree("cli-class-beside");
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let own = "class Mac { static Object getInstance(String name) { return name; } }\n";
+    let caller = "import module java.base;\n\
+                  class Port { Object a() { return Mac.getInstance(\"HmacMD5\"); } }\n";
+    write("net/Mac.java", own);
+    write("net/Port.java", caller);
+    write("seal/Port.java", caller);
+
+    // A file that `--exclude` matches still declares its class.
+    for options in [&[][..], &["--exclude", "Mac.java"]] {
+        let (code, stdout, stderr) = run(&root, &[options, &["--cbom", "-"]].concat());
+
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stdout.contains("seal/Port.java"), "{options:?}: {stdout}");
+        assert!(!stdout.contains("net/Port.java"), "{options:?}: {stdout}");
+    }
+}
+
+#[test]
+fn a_file_that_declares_no_class_of_its_name_hides_nothing_from_the_gate() {
+    let root = fresh_tree("cli-class-not-beside");
+    fs::write(
+        root.join("Port.java"),
+        "package org.harborline.net;\n\
+         import javax.crypto.*;\n\
+         class Port { Object a() throws Exception { return Cipher.getInstance(\"DES\"); } }\n",
+    )
+    .unwrap();
+    let declared = "class Cipher { static Object getInstance(String name) { return name; } }\n";
+
+    for (beside, code) in [
+        (String::new(), 1),
+        (
+            format!("/*\npackage org.harborline.net;\n{declared}*/\n"),
+            1,
+        ),
+        (format!("package org.harborline.seal;\n{declared}"), 1),
+        (format!("package org.harborline.net;\n{declared}"), 0),
+    ] {
+        fs::write(root.join("Cipher.java"), &beside).unwrap();
+        let (found, _, stderr) = run(&root, &["--fail-on", "weak-now"]);
+        assert_eq!(found, Some(code), "{beside}: {stderr}");
+    }
+}
+
+#[test]
 fn a_reader_that_stops_changes_neither_the_outputs_nor_the_exit_code() {
     let root = gated_tree("cli-closed-pipe");
     let cbom = root.join("out.json");

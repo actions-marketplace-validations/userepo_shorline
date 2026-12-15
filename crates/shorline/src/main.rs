@@ -26,8 +26,8 @@ use rayon::prelude::*;
 use shorline_cbom::{BomOptions, write_cyclonedx_json};
 use shorline_core::{Exclude, Finding, Verdict};
 use shorline_java::{
-    Analyzer, GradleAnalyzer, GradleError, GradleFile, MAX_BUILD_FILE_BYTES, MavenAnalyzer, Pom,
-    PomError, Scan, ScanError, is_gradle_file, is_pom,
+    Analyzer, ClassFile, ClassFiles, GradleAnalyzer, GradleError, GradleFile, MAX_BUILD_FILE_BYTES,
+    MavenAnalyzer, Pom, PomError, Scan, ScanError, is_gradle_file, is_pom,
 };
 
 use crate::baseline::{Baseline, NewUse};
@@ -440,7 +440,7 @@ enum FileScan {
     Unreadable(io::Error),
     /// A `.java` file that takes too long to parse: why, in words.
     TooSlow(String),
-    /// A `.java` file that `--exclude` matches. It is not read: it could
+    /// A `.java` file that `--exclude` matches. It is not scanned: it could
     /// give no findings, and parsing it takes time.
     Excluded,
 }
@@ -470,8 +470,10 @@ struct Analyzers {
 /// take no value past it.
 ///
 /// A build file that `exclude` matches is read all the same, since it may
-/// hold a version another one uses. A Java file it matches is not read.
-/// Neither gives findings or warnings, and neither is counted.
+/// hold a version another one uses. A Java file it matches is read only
+/// when it is named like a class Shorline looks for, since it may declare
+/// the class that its neighbors mean by that name. Neither gives findings
+/// or warnings, and neither is counted.
 fn scan_tree(root: &Path, files: &[PathBuf], exclude: &Exclude) -> anyhow::Result<TreeScan> {
     let analyzers = Analyzers {
         java: Analyzer::new().context("loading the Java rules")?,
@@ -538,7 +540,10 @@ fn scan_tree(root: &Path, files: &[PathBuf], exclude: &Exclude) -> anyhow::Resul
 }
 
 /// Reads and scans each of `files`, with the outcomes in the order of
-/// `files`. A Java file that `exclude` matches is left unread.
+/// `files`. A Java file that `exclude` matches is not scanned.
+///
+/// The classes of the tree that can hide one Shorline looks for come
+/// first, since the scan of each Java file needs them.
 ///
 /// The files are shared among one thread per logical CPU. Where the system
 /// will not start those threads, as under a limit on processes, the calling
@@ -549,7 +554,16 @@ fn scan_each(
     files: &[&PathBuf],
     exclude: &Exclude,
 ) -> Vec<Result<FileScan, ScanError>> {
-    let scan = |file: &&PathBuf| {
+    let class_file = |file: &&PathBuf| {
+        is_java(file)
+            .then(|| {
+                analyzers
+                    .java
+                    .class_file(file, || fs::read(root.join(file)))
+            })
+            .flatten()
+    };
+    let scan = |file: &&PathBuf, class_files: &ClassFiles| {
         let path = root.join(file);
         if is_pom(file) || is_gradle_file(file) {
             let source = match read_at_most(&path, MAX_BUILD_FILE_BYTES) {
@@ -573,14 +587,22 @@ fn scan_each(
             return Ok(FileScan::Excluded);
         }
         match fs::read(path) {
-            Ok(source) => java_outcome(analyzers.java.scan(file, &source)),
+            Ok(source) => java_outcome(analyzers.java.scan(file, &source, class_files)),
             Err(error) => Ok(FileScan::Unreadable(error)),
         }
     };
-    match rayon::ThreadPoolBuilder::new().build() {
-        Ok(pool) => pool.install(|| files.par_iter().map(scan).collect()),
-        Err(_) => files.iter().map(scan).collect(),
-    }
+    let Ok(pool) = rayon::ThreadPoolBuilder::new().build() else {
+        let class_files: ClassFiles = files.iter().filter_map(class_file).collect();
+        return files.iter().map(|file| scan(file, &class_files)).collect();
+    };
+    pool.install(|| {
+        let found: Vec<ClassFile> = files.par_iter().filter_map(class_file).collect();
+        let class_files: ClassFiles = found.into_iter().collect();
+        files
+            .par_iter()
+            .map(|file| scan(file, &class_files))
+            .collect()
+    })
 }
 
 /// What the scan of one Java file gave. One file that takes too long to

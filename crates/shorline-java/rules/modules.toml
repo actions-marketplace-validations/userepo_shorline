@@ -1,0 +1,20 @@
+# The packages that a module import, such as `import module java.base;`,
+# brings in.
+#
+# Each [[module]] lists only the packages that hold a class some rule
+# matches, not all that the module exports. A module that is not here
+# brings in nothing.
+#
+#   names     the modules that bring these packages in
+#   packages  the packages
+
+[[module]]
+# `java.se` requires `java.base` transitively, so it brings in the same.
+names = ["java.base", "java.se"]
+packages = [
+    "java.security",
+    "java.security.spec",
+    "javax.crypto",
+    "javax.crypto.spec",
+    "javax.net.ssl",
+]

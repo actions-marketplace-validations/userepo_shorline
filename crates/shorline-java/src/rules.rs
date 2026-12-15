@@ -60,6 +60,14 @@ pub enum RuleError {
         /// What is wrong with it.
         reason: String,
     },
+    /// An entry of the module table holds a value that makes no sense.
+    #[error("module `{name}`: {reason}")]
+    Module {
+        /// The module at fault.
+        name: String,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// The parser rejected the Java grammar.
     #[error("cannot set up the Java parser")]
     Parser(#[source] Box<dyn Error + Send + Sync + 'static>),
@@ -694,7 +702,7 @@ fn one_role_per_argument(
 ///
 /// Rule tables name classes and methods of real libraries, which stay
 /// within ASCII, so anything else is a mistake in the table.
-fn is_identifier(text: &str) -> bool {
+pub(crate) fn is_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()

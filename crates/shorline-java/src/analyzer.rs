@@ -3,8 +3,10 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
+use std::ffi::OsStr;
+use std::io;
 use std::ops::{ControlFlow, Range};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use shorline_core::{
@@ -12,13 +14,14 @@ use shorline_core::{
 };
 use tree_sitter::{Language, Node, ParseOptions, ParseState, Parser, Tree};
 
+use crate::modules::ModuleTable;
 use crate::names::{NameTable, Named, hash_digest, protocol};
 use crate::rules::{
     self, AlgorithmSource, ClassName, FACTORY_METHOD, Position, Rule, RuleError, Target,
 };
 use crate::scope::{
-    Frame, Method, Names, Resolved, VariableIndex, VariableKind, leftmost, path_parts,
-    qualified_name,
+    Frame, Method, Names, Resolved, VariableIndex, VariableKind, is_type_declaration, leftmost,
+    path_parts, qualified_name,
 };
 
 /// The longest matched source text a finding carries, in characters.
@@ -105,6 +108,57 @@ pub struct Scan {
     pub syntax_errors: bool,
 }
 
+/// A Java file that declares a class with the name of one some rule
+/// matches, and is named after it, such as `Mac.java` with a class `Mac`.
+///
+/// [`Analyzer::class_file`] makes one, and [`ClassFiles`] holds those of a tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassFile {
+    directory: PathBuf,
+    /// The package the file says it is in.
+    package: Option<String>,
+    /// The class's own name, such as `Mac`.
+    class: String,
+}
+
+/// Each [`ClassFile`] of a tree.
+///
+/// A scan opens only the file it is given. This tells it which classes are
+/// declared beside that file: where `Mac.java` declares a `Mac` in the
+/// file's own package, `Mac` is that class and not the JDK's, unless the
+/// file imports the JDK's by name. The default holds no files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClassFiles {
+    by_directory: HashMap<PathBuf, Vec<ClassFile>>,
+}
+
+impl ClassFiles {
+    /// The classes declared in the directory of `path` and in `package`,
+    /// the package of the file at `path`.
+    fn beside(&self, path: &Path, package: Option<&str>) -> HashSet<&str> {
+        path.parent()
+            .and_then(|directory| self.by_directory.get(directory))
+            .into_iter()
+            .flatten()
+            .filter(|file| file.package.as_deref() == package)
+            .map(|file| file.class.as_str())
+            .collect()
+    }
+}
+
+impl FromIterator<ClassFile> for ClassFiles {
+    fn from_iter<I: IntoIterator<Item = ClassFile>>(files: I) -> Self {
+        let mut by_directory: HashMap<PathBuf, Vec<ClassFile>> = HashMap::new();
+        for file in files {
+            by_directory
+                .entry(file.directory.clone())
+                .or_default()
+                .push(file);
+        }
+        Self { by_directory }
+    }
+}
+
 /// Finds the code in Java source that selects a cryptographic algorithm.
 ///
 /// An analyzer holds the rules and scans any number of files. It keeps no
@@ -115,7 +169,7 @@ pub struct Scan {
 /// ```
 /// use std::path::Path;
 ///
-/// use shorline_java::Analyzer;
+/// use shorline_java::{Analyzer, ClassFiles};
 ///
 /// let analyzer = Analyzer::new()?;
 /// let source = br#"
@@ -127,7 +181,7 @@ pub struct Scan {
 ///         }
 ///     }
 /// "#;
-/// let scan = analyzer.scan(Path::new("Signer.java"), source)?;
+/// let scan = analyzer.scan(Path::new("Signer.java"), source, &ClassFiles::default())?;
 ///
 /// let names: Vec<String> = scan.findings.iter().map(|f| f.variant_name()).collect();
 /// assert_eq!(names, ["SHA256withRSA"]);
@@ -140,6 +194,7 @@ pub struct Analyzer {
     /// What the names each rule gives mean, in the order of `rules`.
     rule_names: Vec<RuleNames>,
     names: NameTable,
+    modules: ModuleTable,
     name_constant: RuleId,
 }
 
@@ -237,9 +292,9 @@ impl Analyzer {
     ///
     /// # Errors
     ///
-    /// Returns [`RuleError`] when the rule or name tables are malformed or
-    /// the parser rejects the Java grammar. Both ship inside the crate,
-    /// so an error here is a defect in Shorline.
+    /// Returns [`RuleError`] when the rule, name or module table is
+    /// malformed or the parser rejects the Java grammar. All of them ship
+    /// inside the crate, so an error here is a defect in Shorline.
     pub fn new() -> Result<Self, RuleError> {
         Self::with_tables(crate::RULES, crate::NAMES)
     }
@@ -247,6 +302,7 @@ impl Analyzer {
     fn with_tables(rules: &str, names: &str) -> Result<Self, RuleError> {
         let rules = rules::parse(rules)?;
         let names = NameTable::parse(names)?;
+        let modules = ModuleTable::parse(crate::MODULES)?;
         let mut rule_names = Vec::with_capacity(rules.len());
         for rule in &rules {
             let meaning = |name: &str| {
@@ -335,6 +391,7 @@ impl Analyzer {
             rules,
             rule_names,
             names,
+            modules,
             name_constant: RuleId::new(NAME_CONSTANT_RULE),
         })
     }
@@ -348,6 +405,44 @@ impl Analyzer {
             .chain(std::iter::once(&self.name_constant))
     }
 
+    /// The Java file at `path` as a [`ClassFile`], when it is one.
+    ///
+    /// `read` gives the file's content. It is called only for a file named
+    /// like a class some rule matches, which few are. One that cannot be
+    /// read or parsed, or that declares no class of its name, gives `None`:
+    /// its name alone must not hide the JDK's class.
+    ///
+    /// The file is parsed here and again when it is scanned, each time for
+    /// at most 10 seconds. One that takes longer gives `None` with no
+    /// warning: the scan of that file warns, unless the file is left out.
+    ///
+    /// Ask for every Java file of the tree, also those that are not
+    /// scanned, with the path written as [`Analyzer::scan`] is given it.
+    pub fn class_file(
+        &self,
+        path: &Path,
+        read: impl FnOnce() -> io::Result<Vec<u8>>,
+    ) -> Option<ClassFile> {
+        let name = path.file_stem().and_then(OsStr::to_str)?;
+        let directory = path.parent()?;
+        if !self.classes().any(|class| class.simple == name) {
+            return None;
+        }
+        let source = read().ok()?;
+        let tree = self.tree(&source).ok()?;
+        let root = tree.root_node();
+        let mut walker = root.walk();
+        root.children(&mut walker)
+            .filter(|child| is_type_declaration(child.kind()))
+            .filter_map(|declaration| declaration.child_by_field_name("name"))
+            .any(|declared| is_text(declared, name, &source))
+            .then(|| ClassFile {
+                directory: directory.to_path_buf(),
+                package: Imports::read(root, &source, &self.modules).package,
+                class: name.to_owned(),
+            })
+    }
+
     /// Scans one Java file.
     ///
     /// `path` is recorded in each finding's location and is not opened;
@@ -356,18 +451,22 @@ impl Analyzer {
     ///
     /// A call or constructor matches a rule when its class is the rule's
     /// class: written in full, or by its own name with an import that
-    /// brings that class in.
+    /// brings that class in. A compact source file, whose methods sit in
+    /// no class, imports `java.base` without saying so. An import of a
+    /// whole package or module brings in no class of a name that
+    /// `class_files` has in the file's own package and directory.
     ///
     /// # Errors
     ///
     /// Returns [`ScanError`] when the parser cannot be set up, produces no
     /// syntax tree, or takes more than 10 seconds.
-    pub fn scan(&self, path: &Path, source: &[u8]) -> Result<Scan, ScanError> {
-        let mut parser = Parser::new();
-        parser
-            .set_language(&self.language)
-            .map_err(|error| ScanError::Parser(Box::new(error)))?;
-        let tree = parse(&mut parser, source, MAX_PARSE_TIME)?;
+    pub fn scan(
+        &self,
+        path: &Path,
+        source: &[u8],
+        class_files: &ClassFiles,
+    ) -> Result<Scan, ScanError> {
+        let tree = self.tree(source)?;
         let root = tree.root_node();
 
         let Outline {
@@ -377,14 +476,15 @@ impl Analyzer {
             names,
             sources,
         } = self.outline(root, source);
-        let imports = Imports::read(root, source);
+        let imports = Imports::read(root, source, &self.modules);
+        let beside = class_files.beside(path, imports.package.as_deref());
         let meanings: Vec<Vec<Meaning>> = self
             .rules
             .iter()
             .map(|rule| {
                 rule.classes
                     .iter()
-                    .map(|class| Meaning::read(class, &imports, &declared))
+                    .map(|class| Meaning::read(class, &imports, &declared, &beside))
                     .collect()
             })
             .collect();
@@ -462,6 +562,15 @@ impl Analyzer {
             findings: findings.into_iter().map(|(_, finding)| finding).collect(),
             syntax_errors: root.has_error(),
         })
+    }
+
+    /// The syntax tree of a Java file.
+    fn tree(&self, source: &[u8]) -> Result<Tree, ScanError> {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&self.language)
+            .map_err(|error| ScanError::Parser(Box::new(error)))?;
+        parse(&mut parser, source, MAX_PARSE_TIME)
     }
 
     /// The names to look up in a file: those the rules' arguments and the
@@ -1632,12 +1741,13 @@ struct Declared {
 /// Where in one file a class is what its simple name means.
 ///
 /// A type of that name declared in the file wins wherever it is in scope.
-/// Elsewhere a single-type import decides, and without one an on-demand
-/// import of the class's package brings it in.
+/// Elsewhere a single-type import decides. Without one, a class of that
+/// name in the file's own package does, when a [`ClassFile`] in the same
+/// directory declares it. Then an on-demand import of the class's package,
+/// or of a module that has it, brings it in.
 ///
-/// Two types declared in other files can hide the class too, and are not
-/// seen here: a member type an enclosing class inherits, and a type in the
-/// file's own package, which hides an on-demand import.
+/// Other types declared in other files can hide the class too, and are not
+/// seen here: the crate's documentation lists them.
 #[derive(Debug, PartialEq, Eq)]
 enum Meaning {
     /// The same answer for the whole file.
@@ -1650,7 +1760,12 @@ enum Meaning {
 impl Meaning {
     /// Works the answer out once for a file, so that asking it for each
     /// call costs the same however many imports and types the file has.
-    fn read(class: &ClassName, imports: &Imports, declared: &[Declared]) -> Self {
+    fn read(
+        class: &ClassName,
+        imports: &Imports,
+        declared: &[Declared],
+        beside: &HashSet<&str>,
+    ) -> Self {
         let mut same_named = imports
             .single
             .iter()
@@ -1663,7 +1778,10 @@ impl Meaning {
         let is_imported = if same_named.peek().is_some() {
             same_named.any(|import| *import == class.full)
         } else {
-            imports.on_demand.contains(&class.package)
+            // In the class's own package, the one declared beside is it.
+            let is_hidden = beside.contains(class.simple.as_str())
+                && imports.package.as_ref() != Some(&class.package);
+            !is_hidden && imports.on_demand.contains(&class.package)
         };
         if !is_imported {
             return Self::Everywhere(false);
@@ -1841,25 +1959,33 @@ fn this_field_type<'tree>(access: Node<'tree>, source: &[u8]) -> Option<Node<'tr
     declaration.child_by_field_name("type")
 }
 
-/// The type imports of one file. Static imports bring in members, not
-/// types, and are left out. So are module imports, which name a module
-/// and not a type or a package.
+/// The package of one file and its type imports. Static imports bring in
+/// members, not types, and are left out.
 #[derive(Debug, Default)]
 struct Imports {
+    /// The package the file says it is in.
+    package: Option<String>,
     /// `import javax.crypto.Cipher;` as `javax.crypto.Cipher`.
     single: Vec<String>,
-    /// `import javax.crypto.*;` as `javax.crypto`.
+    /// `import javax.crypto.*;` as `javax.crypto`, and the packages that
+    /// the modules imported bring in.
     on_demand: Vec<String>,
 }
 
 impl Imports {
-    fn read(root: Node<'_>, source: &[u8]) -> Self {
+    fn read(root: Node<'_>, source: &[u8], modules: &ModuleTable) -> Self {
         let mut imports = Self::default();
+        let mut has_method = false;
         let mut walker = root.walk();
-        for declaration in root
-            .children(&mut walker)
-            .filter(|node| node.kind() == "import_declaration")
-        {
+        for declaration in root.children(&mut walker) {
+            match declaration.kind() {
+                "import_declaration" | "package_declaration" => {}
+                "method_declaration" => {
+                    has_method = true;
+                    continue;
+                }
+                _ => continue,
+            }
             let mut is_static = false;
             let mut is_module = false;
             let mut is_on_demand = false;
@@ -1877,11 +2003,23 @@ impl Imports {
                 }
             }
             match name {
-                _ if is_static || is_module => {}
+                None => {}
+                Some(name) if declaration.kind() == "package_declaration" => {
+                    imports.package = Some(name);
+                }
+                Some(_) if is_static => {}
+                Some(name) if is_module => {
+                    imports.on_demand.extend_from_slice(modules.packages(&name));
+                }
                 Some(name) if is_on_demand => imports.on_demand.push(name),
                 Some(name) => imports.single.push(name),
-                _ => {}
             }
+        }
+        // A compact source file, whose methods sit in no class, imports
+        // `java.base` without saying so. Java gives it no package. Broken
+        // code can leave a method outside its class too.
+        if has_method && imports.package.is_none() && !root.has_error() {
+            imports.on_demand.extend_from_slice(modules.base());
         }
         imports
     }
@@ -2371,7 +2509,11 @@ mod tests {
     fn scan(source: &str) -> Scan {
         Analyzer::new()
             .unwrap()
-            .scan(Path::new("Sample.java"), source.as_bytes())
+            .scan(
+                Path::new("Sample.java"),
+                source.as_bytes(),
+                &ClassFiles::default(),
+            )
             .unwrap()
     }
 
@@ -2488,6 +2630,196 @@ mod tests {
     }
 
     #[test]
+    fn a_module_import_brings_in_the_classes_of_its_packages() {
+        let calls = "class A { void a(byte[] key) throws Exception {\n\
+                     Cipher.getInstance(\"DES\");\n\
+                     MessageDigest.getInstance(\"MD5\");\n\
+                     new SecretKeySpec(key, \"AES\");\n\
+                     new ECGenParameterSpec(\"secp256r1\");\n\
+                     SSLContext.getInstance(\"TLSv1.2\");\n\
+                     } }\n";
+        for module in ["java.base", "java.se", "java . base"] {
+            let source = format!("import module {module};\n{calls}");
+            assert!(!scan(&source).syntax_errors, "{module}");
+            assert_eq!(
+                seen(&source)
+                    .iter()
+                    .map(|(_, line)| *line)
+                    .collect::<Vec<_>>(),
+                [3, 4, 5, 6, 7],
+                "{module}"
+            );
+        }
+
+        // These modules do not bring in the JCA.
+        for module in ["java.sql", "java.xml.crypto", "org.example.base"] {
+            let source = format!("import module {module};\n{calls}");
+            assert!(!scan(&source).syntax_errors, "{module}");
+            assert_eq!(seen(&source), [], "{module}");
+        }
+    }
+
+    #[test]
+    fn a_module_import_gives_way_to_a_single_import_and_to_a_type_of_the_file() {
+        let call = "class A { Object a() { return Cipher.getInstance(\"DES\"); } }\n";
+        let seen_with = |import: &str, after: &str| {
+            names_seen(&format!(
+                "import module java.base;\n{import}\n{call}{after}"
+            ))
+        };
+
+        assert_eq!(seen_with("", ""), ["DES"]);
+        assert_eq!(seen_with("import javax.crypto.Cipher;", ""), ["DES"]);
+        assert_eq!(seen_with("import org.example.Cipher;", ""), [""; 0]);
+        assert_eq!(seen_with("", "class Cipher {}\n"), [""; 0]);
+        // A `Cipher` in that package would win, but no file here shows one.
+        assert_eq!(seen_with("import org.example.*;", ""), ["DES"]);
+    }
+
+    #[test]
+    fn only_a_module_import_as_java_writes_it_is_one() {
+        let call = "class A { Object a() { return Cipher.getInstance(\"DES\"); } }\n";
+        for import in [
+            "import module java.base",
+            "import static module java.base;",
+            "import module java.base.*;",
+        ] {
+            assert!(scan(&format!("{import}\n{call}")).syntax_errors, "{import}");
+        }
+
+        // A class and a package, of a package named `module`.
+        let source = format!("import module.Cipher;\nimport javax.crypto.*;\n{call}");
+        assert!(!scan(&source).syntax_errors);
+        assert_eq!(seen(&source), []);
+        let source = format!("import module.java.base.*;\n{call}");
+        assert!(!scan(&source).syntax_errors);
+        assert_eq!(seen(&source), []);
+    }
+
+    #[test]
+    fn a_compact_source_file_has_the_base_module_with_no_import() {
+        let main = "void main() throws Exception { Cipher.getInstance(\"DES\"); }\n";
+        assert_eq!(names_seen(main), ["DES"]);
+        let with_class = format!("class Help {{}}\n{main}");
+        assert_eq!(names_seen(&with_class), ["DES"]);
+        let own = format!("{main}class Cipher {{}}\n");
+        assert_eq!(seen(&own), []);
+
+        // Java gives such a file no package.
+        assert_eq!(seen(&format!("package p;\n{main}")), []);
+        // A brace too many leaves a method outside its class.
+        let broken = format!("class A {{ void a() {{ }} }}\n{main}}}\n");
+        assert!(scan(&broken).syntax_errors);
+        assert_eq!(seen(&broken), []);
+        // Methods in a class are no such file.
+        assert_eq!(seen(&format!("class A {{ {main} }}\n")), []);
+    }
+
+    #[test]
+    fn a_class_in_a_file_beside_hides_the_import_of_a_package_or_module() {
+        let analyzer = Analyzer::new().unwrap();
+        let class_files: ClassFiles = [
+            ("Cipher.java", "class Cipher {}"),
+            ("net/Mac.java", "enum Mac { ONE }"),
+            ("net/sub/Cipher.java", "class Cipher {}"),
+            ("jdk/Cipher.java", "package javax.crypto; class Cipher {}"),
+            ("own/Cipher.java", "package org.example; class Cipher {}"),
+        ]
+        .into_iter()
+        .filter_map(|(path, source)| {
+            analyzer.class_file(Path::new(path), || Ok(source.as_bytes().to_vec()))
+        })
+        .collect();
+        let names = |path: &str, head: &str, class: &str| -> Vec<String> {
+            let source =
+                format!("{head}\nclass A {{ Object a = {class}.getInstance(\"DES\"); }}\n");
+            let scan = analyzer
+                .scan(Path::new(path), source.as_bytes(), &class_files)
+                .unwrap();
+            assert!(!scan.syntax_errors, "{source}");
+            scan.findings.iter().map(Finding::variant_name).collect()
+        };
+        let hidden = [""; 0];
+
+        for head in ["import javax.crypto.*;", "import module java.base;"] {
+            assert_eq!(names("net/A.java", head, "Mac"), hidden, "{head}");
+            assert_eq!(names("A.java", head, "Cipher"), hidden, "{head}");
+            // Only a file in the same directory counts, and only for its
+            // own name.
+            assert_eq!(names("net/A.java", head, "Cipher"), ["DES"], "{head}");
+            assert_eq!(names("other/A.java", head, "Mac"), ["DES"], "{head}");
+        }
+
+        // What names the JDK's class is not hidden.
+        let single = "import javax.crypto.Mac;";
+        assert_eq!(names("net/A.java", single, "Mac"), ["DES"]);
+        assert_eq!(names("net/A.java", "", "javax.crypto.Mac"), ["DES"]);
+        // In the package `javax.crypto`, the class beside is the JDK's.
+        let jdk = "package javax.crypto;\nimport javax.crypto.*;";
+        assert_eq!(names("jdk/A.java", jdk, "Cipher"), ["DES"]);
+        // A class of another package is not in scope without an import.
+        let own = "package org.example;\nimport javax.crypto.*;";
+        assert_eq!(names("own/A.java", own, "Cipher"), hidden);
+        assert_eq!(names("jdk/A.java", own, "Cipher"), ["DES"]);
+        assert_eq!(
+            names("own/A.java", "import javax.crypto.*;", "Cipher"),
+            ["DES"]
+        );
+    }
+
+    #[test]
+    fn a_file_is_a_class_file_only_when_it_declares_the_class_it_is_named_after() {
+        let analyzer = Analyzer::new().unwrap();
+        let class_file = |path: &str, source: &str| {
+            analyzer.class_file(Path::new(path), || Ok(source.as_bytes().to_vec()))
+        };
+        let mac = |package: Option<&str>| {
+            Some(ClassFile {
+                directory: PathBuf::from("net"),
+                package: package.map(str::to_owned),
+                class: "Mac".to_owned(),
+            })
+        };
+
+        for source in [
+            "class Mac {}",
+            "public final class Mac {}",
+            "interface Mac {}",
+            "enum Mac { ONE }",
+            "record Mac(String name) {}",
+            "@interface Mac {}",
+            "import java.util.*;\nclass Other {}\n/* here */ class Mac {}",
+        ] {
+            assert_eq!(class_file("net/Mac.java", source), mac(None), "{source}");
+        }
+        assert_eq!(
+            class_file("net/Mac.java", "package org . example;\nclass Mac {}"),
+            mac(Some("org.example"))
+        );
+
+        for source in [
+            "",
+            "/* class Mac {} */",
+            "// class Mac {}",
+            "class Macs {}",
+            "class Other { class Mac {} }",
+        ] {
+            assert_eq!(class_file("net/Mac.java", source), None, "{source}");
+        }
+        assert_eq!(
+            analyzer.class_file(Path::new("net/Mac.java"), || {
+                Err(io::ErrorKind::PermissionDenied.into())
+            }),
+            None
+        );
+        // A file with any other name is not opened.
+        assert_eq!(
+            analyzer.class_file(Path::new("net/Macs.java"), || panic!("opened")),
+            None
+        );
+    }
+
+    #[test]
     fn a_full_name_matches_part_for_part() {
         let call = |object: &str| {
             format!("class A {{ Object a() {{ return {object}.getInstance(\"AES\"); }} }}\n")
@@ -2549,9 +2881,10 @@ mod tests {
         let cipher = rules.first().unwrap().classes.first().unwrap();
         assert_eq!(cipher.simple, "Cipher");
         let imports = Imports {
-            single: Vec::new(),
             on_demand: vec!["javax.crypto".to_owned()],
+            ..Imports::default()
         };
+        let beside = HashSet::new();
         let declared = |name: &str, scope: Range<usize>| Declared {
             name: name.to_owned(),
             scope,
@@ -2565,7 +2898,7 @@ mod tests {
             declared("Cipher", 10..50),
         ];
 
-        let meaning = Meaning::read(cipher, &imports, &declared);
+        let meaning = Meaning::read(cipher, &imports, &declared, &beside);
 
         assert_eq!(meaning, Meaning::Outside(vec![10..50, 60..70]));
         for (place, holds) in [
@@ -2583,21 +2916,26 @@ mod tests {
             assert_eq!(meaning.holds_at(&place), holds, "{place:?}");
         }
         assert_eq!(
-            Meaning::read(cipher, &Imports::default(), &declared),
+            Meaning::read(cipher, &Imports::default(), &declared, &beside),
             Meaning::Everywhere(false)
         );
 
         // A single-type import of the class leaves the same stretches out.
         let single = |class: &str| Imports {
             single: vec![class.to_owned()],
-            on_demand: Vec::new(),
+            ..Imports::default()
         };
         assert_eq!(
-            Meaning::read(cipher, &single("javax.crypto.Cipher"), &declared),
+            Meaning::read(cipher, &single("javax.crypto.Cipher"), &declared, &beside),
             meaning
         );
         assert_eq!(
-            Meaning::read(cipher, &single("org.example.tools.Cipher"), &declared),
+            Meaning::read(
+                cipher,
+                &single("org.example.tools.Cipher"),
+                &declared,
+                &beside
+            ),
             Meaning::Everywhere(false)
         );
     }
@@ -2696,7 +3034,11 @@ mod tests {
                       \x20   Cipher.getInstance(\"DES\");\n\
                       } }\n";
         let scan = analyzer
-            .scan(Path::new("Sample.java"), source.as_bytes())
+            .scan(
+                Path::new("Sample.java"),
+                source.as_bytes(),
+                &ClassFiles::default(),
+            )
             .unwrap();
 
         let found: Vec<(&str, String)> = scan
@@ -2872,7 +3214,7 @@ mod tests {
         );
         let scan = Analyzer::new()
             .unwrap()
-            .scan(Path::new("Sample.java"), &source)
+            .scan(Path::new("Sample.java"), &source, &ClassFiles::default())
             .unwrap();
 
         assert_eq!(scan.findings.len(), 1, "{:?}", scan.findings);
@@ -5149,7 +5491,11 @@ class A {
         let source = "import org.example.Curves;\n\
                       class A { Object a() { return Curves.byName(\"P-256\"); } }\n";
         let scan = analyzer
-            .scan(Path::new("Sample.java"), source.as_bytes())
+            .scan(
+                Path::new("Sample.java"),
+                source.as_bytes(),
+                &ClassFiles::default(),
+            )
             .unwrap();
 
         let [finding] = scan.findings.as_slice() else {
@@ -5162,7 +5508,11 @@ class A {
         // A name that fixes its curve keeps it.
         let fixed = Analyzer::with_tables(&rules.replace("\"EC\"", "\"Ed25519\""), crate::NAMES)
             .unwrap()
-            .scan(Path::new("Sample.java"), source.as_bytes())
+            .scan(
+                Path::new("Sample.java"),
+                source.as_bytes(),
+                &ClassFiles::default(),
+            )
             .unwrap();
         let names: Vec<String> = fixed.findings.iter().map(Finding::variant_name).collect();
         assert_eq!(names, ["EdDSA-Ed25519"]);
@@ -5470,7 +5820,11 @@ class A {
                       new Pair(new Engine());\n\
                       } }\n";
         let names: Vec<String> = analyzer
-            .scan(Path::new("Sample.java"), source.as_bytes())
+            .scan(
+                Path::new("Sample.java"),
+                source.as_bytes(),
+                &ClassFiles::default(),
+            )
             .unwrap()
             .findings
             .iter()
@@ -5538,7 +5892,11 @@ class A {
         let source = "import org.example.*;\n\
                       class A { void a() { new Tagger(new Cut()); } }\n";
         let names: Vec<String> = analyzer
-            .scan(Path::new("Sample.java"), source.as_bytes())
+            .scan(
+                Path::new("Sample.java"),
+                source.as_bytes(),
+                &ClassFiles::default(),
+            )
             .unwrap()
             .findings
             .iter()
@@ -5837,7 +6195,11 @@ class A {
         let source = "import org.example.Cut;\n\
                       class A { void a() { new Cut(); new Cut(384); } }\n";
         let names: Vec<String> = analyzer
-            .scan(Path::new("Sample.java"), source.as_bytes())
+            .scan(
+                Path::new("Sample.java"),
+                source.as_bytes(),
+                &ClassFiles::default(),
+            )
             .unwrap()
             .findings
             .iter()

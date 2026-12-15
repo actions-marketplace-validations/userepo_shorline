@@ -1754,7 +1754,7 @@ impl<'tree> Resolved<'tree> {
     }
 }
 
-fn is_type_declaration(kind: &str) -> bool {
+pub(crate) fn is_type_declaration(kind: &str) -> bool {
     matches!(
         kind,
         "class_declaration"

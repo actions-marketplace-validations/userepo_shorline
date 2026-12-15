@@ -2,6 +2,7 @@
 //!
 //! `fixtures/rules/<rule id>/` holds two files for each rule: `Match.java`,
 //! where the rule must report, and `NoMatch.java`, where nothing may.
+//! `fixtures/imports/module/` holds such a pair for module imports.
 
 #![allow(clippy::unwrap_used, reason = "test crate")]
 
@@ -10,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use shorline_core::{Finding, LineNumber, Policy, walk};
-use shorline_java::{Analyzer, Scan};
+use shorline_java::{Analyzer, ClassFiles, Scan};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -21,7 +22,9 @@ fn scan(analyzer: &Analyzer, relative: &Path) -> Scan {
     let path = fixtures().join(relative);
     let source = fs::read(&path);
     assert!(source.is_ok(), "{}: {source:?}", path.display());
-    analyzer.scan(relative, &source.unwrap()).unwrap()
+    analyzer
+        .scan(relative, &source.unwrap(), &ClassFiles::default())
+        .unwrap()
 }
 
 #[test]
@@ -45,6 +48,34 @@ fn every_rule_has_a_fixture_it_matches_and_one_it_does_not() {
         assert!(!other.syntax_errors, "{id}: NoMatch.java does not parse");
         assert_eq!(other.findings, [], "{id}: NoMatch.java has a finding");
     }
+}
+
+#[test]
+fn a_module_import_has_a_fixture_it_matches_and_one_it_does_not() {
+    let analyzer = Analyzer::new().unwrap();
+    let directory = Path::new("imports/module");
+
+    let matching = scan(&analyzer, &directory.join("Match.java"));
+    assert!(!matching.syntax_errors);
+    let symbols: Vec<&str> = matching
+        .findings
+        .iter()
+        .filter_map(|finding| finding.symbol.as_deref())
+        .collect();
+    assert_eq!(
+        symbols,
+        [
+            "MessageDigest.getInstance",
+            "KeyPairGenerator.getInstance",
+            "Cipher.getInstance",
+            "new SecretKeySpec",
+            "SSLContext.getInstance"
+        ]
+    );
+
+    let other = scan(&analyzer, &directory.join("NoMatch.java"));
+    assert!(!other.syntax_errors);
+    assert_eq!(other.findings, []);
 }
 
 #[test]

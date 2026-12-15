@@ -8,8 +8,9 @@
 //!
 //! What it recognizes is data, not code: a table of rules, each naming a
 //! static method or a constructor and which of its arguments holds the
-//! algorithm name or the curve, and a table of the names and curves Java
-//! code writes. Both ship inside the crate.
+//! algorithm name or the curve; a table of the names and curves Java code
+//! writes; and a table of the modules whose import brings in a class some
+//! rule names. All three ship inside the crate.
 //!
 //! The rules cover the factory methods of the Java Cryptography
 //! Architecture: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`,
@@ -161,10 +162,20 @@
 //!   `EC`, `RSA`, `DH` or `SHA`, is not reported on its own.
 //! - A class is recognized by its imports within one file. A class in the
 //!   same package as the file, used without an import, is not.
-//! - Two kinds of type declared in another file can hide an imported
-//!   class of the same name: a member type that a class inherits, and a
-//!   class in the file's own package, which hides an on-demand import.
-//!   Neither is seen.
+//! - A module import brings in classes only for `java.base` and `java.se`.
+//! - A type declared in another file can hide an imported class of the
+//!   same name. One is seen: a class in the file's own package, which
+//!   hides an on-demand or a module import, when it is in a file of its
+//!   own name in the same directory, as a [`ClassFile`] says. These are
+//!   not seen:
+//!   - one of that package in a file of another name or in another
+//!     directory, as where tests sit apart from the code they test;
+//!   - one that an on-demand import of another package brings in, which
+//!     hides a module import;
+//!   - a member type that a class inherits.
+//! - The fields of a compact source file, whose methods sit in no class,
+//!   are read as locals are: one declared after the method that reads it,
+//!   or read as `this.name`, leaves the argument unknown.
 //!
 //! # Maven build files
 //!
@@ -187,12 +198,13 @@ mod gradle;
 mod libraries;
 mod lines;
 mod maven;
+mod modules;
 mod names;
 mod rules;
 mod scope;
 
 #[doc(inline)]
-pub use analyzer::{Analyzer, Scan, ScanError};
+pub use analyzer::{Analyzer, ClassFile, ClassFiles, Scan, ScanError};
 #[doc(inline)]
 pub use gradle::{GradleAnalyzer, GradleError, GradleFile, is_gradle_file};
 #[doc(inline)]
@@ -213,6 +225,9 @@ const RULES: &str = concat!(
 
 /// The algorithm names that ship with Shorline.
 const NAMES: &str = include_str!("../rules/names.toml");
+
+/// The modules whose import brings in classes the rules match.
+const MODULES: &str = include_str!("../rules/modules.toml");
 
 /// The crypto libraries that ship with Shorline, by Maven coordinates.
 const LIBRARIES: &str = include_str!("../rules/libraries.toml");
