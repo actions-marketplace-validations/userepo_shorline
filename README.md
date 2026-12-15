@@ -140,7 +140,7 @@ Only calls count for `--fail-on`: a library, a constant that names an algorithm,
 
 The scan trusts the `.gitignore` files in the tree. A file that one of them matches is not scanned, even if git tracks it, and neither are hidden files and symbolic links. So a pull request that changes a `.gitignore` can hide code from `--fail-on`.
 
-Patterns for `--exclude` are written as in a `.gitignore` file at the top of the scanned directory, with forward slashes on every system. `**/src/test/` leaves out the test code of every module; `src/test/` only that at the top. Excluded files are not counted, but they are still read, since a build file may set a version that another one uses.
+Patterns for `--exclude` are written as in a `.gitignore` file at the top of the scanned directory, with forward slashes on every system. `**/src/test/` leaves out the test code of every module; `src/test/` only that at the top. Excluded files are not counted. An excluded build file is still read, since it may set a version that another one uses; an excluded Java file is not.
 
 A count goes to standard error:
 
@@ -148,7 +148,7 @@ A count goes to standard error:
 files scanned: 42, skipped: 0, findings: 7
 ```
 
-`skipped` counts files and directories Shorline could not read, including a build file over 4 MiB, a `pom.xml` that cannot be read as a POM, and a version catalog that is not TOML. A Java file with syntax errors is not skipped: what parses is scanned, with a warning that findings may be missing.
+`skipped` counts files and directories Shorline could not read, including a build file over 4 MiB, a `pom.xml` that cannot be read as a POM, a version catalog that is not TOML, and a Java file that takes more than 10 seconds to parse. The 10 seconds are elapsed time, so a file close to the limit can be skipped on a slower or busier machine. A Java file with syntax errors is not skipped: what parses is scanned, with a warning that findings may be missing.
 
 Files are scanned in parallel, one thread per logical CPU. To use fewer, set `RAYON_NUM_THREADS`, such as `RAYON_NUM_THREADS=4`. The output is the same on any number of threads.
 

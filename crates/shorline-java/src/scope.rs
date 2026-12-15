@@ -231,7 +231,7 @@ impl Overwrite<'_> {
 enum Setup<'tree> {
     /// A field's initializer or an initializer block, `static` or not.
     Initializer { is_static: bool },
-    /// A constructor that does not start with `this(…)`.
+    /// A constructor that does not call `this(…)`.
     Constructor(Node<'tree>),
 }
 
@@ -351,7 +351,8 @@ pub(crate) struct Names<'tree> {
     /// Every type body, an anonymous class's too, with the type it is the
     /// body of when that has a name.
     bodies: Vec<(Range<usize>, Option<TypeIndex>)>,
-    /// The constructors of each type with a name.
+    /// The constructors of each type with a name, without those that call
+    /// another of their class to set up the object.
     constructors: Vec<(TypeIndex, Node<'tree>)>,
     /// Each plain name in an assignment's value that is the name it
     /// assigns, with that assignment.
@@ -529,11 +530,13 @@ impl<'tree> Names<'tree> {
             "assignment_expression" | "update_expression" => self.change(node, frames, source),
             "method_declaration" => self.method(node, frames, source),
             "constructor_declaration" => {
-                if let Some(TypeContext::Body(owner)) = frames.last().map(|frame| frame.context) {
+                if let Some(TypeContext::Body(owner)) = frames.last().map(|frame| frame.context)
+                    && !delegates(node)
+                {
                     self.constructors.push((owner, node));
                 }
             }
-            // Java the grammar cannot read, such as `(name) = "DES"`, may
+            // Code that does not parse, such as `(name, other) = "DES"`, may
             // change any variable it names, to a value not known.
             "identifier" if frames.last().is_some_and(|frame| frame.in_error) => {
                 self.assignments.push(Assignment {
@@ -1379,7 +1382,7 @@ impl<'tree> Resolved<'tree> {
     /// are written, then the constructor. A read in that code sees the
     /// value until an assignment before it replaces it. A read elsewhere
     /// sees it unless an initializer block replaces it, or every
-    /// constructor that does not start with `this(…)` does. A method that
+    /// constructor that does not call `this(…)` does. A method that
     /// setting up calls before the assignment could still see the value;
     /// that is not looked for.
     fn initializer_replaced(
@@ -1446,7 +1449,7 @@ impl<'tree> Resolved<'tree> {
             .names
             .constructors
             .iter()
-            .filter(|(of, constructor)| *of == owner && !delegates(*constructor))
+            .filter(|(of, _)| *of == owner)
             .peekable();
         made.peek().is_some()
             && made.all(|(_, constructor)| in_constructors.contains_key(&constructor.id()))
@@ -1473,7 +1476,7 @@ impl<'tree> Resolved<'tree> {
                     }),
                     "block" => Some(Setup::Initializer { is_static: false }),
                     "static_initializer" => Some(Setup::Initializer { is_static: true }),
-                    "constructor_declaration" if !delegates(node) => {
+                    "constructor_declaration" => {
                         let id = node.id();
                         self.names
                             .constructors
@@ -2008,18 +2011,20 @@ fn same_names<'tree>(code: Node<'tree>, name: &str, source: &[u8]) -> SameNames<
     found
 }
 
-/// Whether a constructor starts by calling another of its class, as
-/// `this(…)`, which then sets up the object.
+/// Whether a constructor calls another of its class, as `this(…)`, which
+/// then sets up the object. Other statements may come before the call.
+///
+/// It looks through all of the body, so it is asked once for each
+/// constructor, and not for each read.
 fn delegates(constructor: Node<'_>) -> bool {
     let Some(body) = constructor.child_by_field_name("body") else {
         return false;
     };
     let mut walker = body.walk();
     body.named_children(&mut walker)
-        .find(|child| !child.is_extra())
-        .filter(|first| first.kind() == "explicit_constructor_invocation")
-        .and_then(|call| call.child_by_field_name("constructor"))
-        .is_some_and(|called| called.kind() == "this")
+        .filter(|child| child.kind() == "explicit_constructor_invocation")
+        .filter_map(|call| call.child_by_field_name("constructor"))
+        .any(|called| called.kind() == "this")
 }
 
 /// The number of parameters a method's `formal_parameters` declare;
@@ -2066,9 +2071,13 @@ fn has_modifiers(node: Node<'_>, wanted: &[&str]) -> bool {
         return false;
     };
     let mut walker = modifiers.walk();
+    // Each keyword is the one child of a node that says what sort of
+    // modifier it is. Annotations sit beside them.
     let present: Vec<&str> = modifiers
         .children(&mut walker)
-        .map(|modifier| modifier.kind())
+        .filter(|modifier| matches!(modifier.kind(), "modifier" | "visibility"))
+        .filter_map(|modifier| modifier.child(0))
+        .map(|keyword| keyword.kind())
         .collect();
     wanted.iter().all(|modifier| present.contains(modifier))
 }

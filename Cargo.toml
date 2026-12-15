@@ -30,7 +30,9 @@ thiserror = "2.0.21"
 # shorline-java: the Java parser and its grammar; the POM parser; the rule,
 # name and library tables. serde also gives shorline its SARIF model.
 tree-sitter = "0.27.3"
-tree-sitter-java = "0.23.5"
+# Pinned: a release of the grammar may change the shape of its trees,
+# which the analyzer relies on.
+tree-sitter-java-orchard = "=0.5.25"
 roxmltree = "0.21.3"
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 serde = { version = "1.0.230", features = ["derive"] }

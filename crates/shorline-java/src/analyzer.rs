@@ -3,13 +3,14 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use shorline_core::{
     Algorithm, Confidence, Finding, FindingKind, LineNumber, Location, Parameters, Protocol, RuleId,
 };
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::{Language, Node, ParseOptions, ParseState, Parser, Tree};
 
 use crate::names::{NameTable, Named, hash_digest, protocol};
 use crate::rules::{
@@ -65,6 +66,17 @@ const MAX_VALUE_NODES: usize = 64;
 /// no size. It also bounds the elements counted in an array written out.
 const MAX_KEY_BYTES: usize = 1024;
 
+/// How long the parser may take over one file.
+///
+/// Real files of 2 MB take well under a second. But the time can grow with
+/// the square of a file's length, as with many `switch` statements that end
+/// in `case NAME -> { … }`, and one such file must not hold up a scan.
+///
+/// The limit is on elapsed time, since the number of steps the parser
+/// takes does not tell such a file from another. So a file close to the
+/// limit can pass on one machine and not on a slower one.
+const MAX_PARSE_TIME: Duration = Duration::from_secs(10);
+
 /// Why a Java file could not be scanned.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -75,6 +87,9 @@ pub enum ScanError {
     /// The parser gave up before it produced a syntax tree.
     #[error("the Java parser produced no syntax tree")]
     NoTree,
+    /// The file takes too long to parse. Others can still be scanned.
+    #[error("parsing it as Java takes more than {} seconds", MAX_PARSE_TIME.as_secs())]
+    TooSlow,
 }
 
 /// What a scan of one Java file found.
@@ -311,7 +326,7 @@ impl Analyzer {
                 engine_families,
             });
         }
-        let language = Language::new(tree_sitter_java::LANGUAGE);
+        let language = Language::new(tree_sitter_java_orchard::LANGUAGE);
         Parser::new()
             .set_language(&language)
             .map_err(|error| RuleError::Parser(Box::new(error)))?;
@@ -345,14 +360,14 @@ impl Analyzer {
     ///
     /// # Errors
     ///
-    /// Returns [`ScanError`] when the parser cannot be set up or produces
-    /// no syntax tree.
+    /// Returns [`ScanError`] when the parser cannot be set up, produces no
+    /// syntax tree, or takes more than 10 seconds.
     pub fn scan(&self, path: &Path, source: &[u8]) -> Result<Scan, ScanError> {
         let mut parser = Parser::new();
         parser
             .set_language(&self.language)
             .map_err(|error| ScanError::Parser(Box::new(error)))?;
-        let tree = parser.parse(source, None).ok_or(ScanError::NoTree)?;
+        let tree = parse(&mut parser, source, MAX_PARSE_TIME)?;
         let root = tree.root_node();
 
         let Outline {
@@ -1580,6 +1595,32 @@ fn same_key_family(generator: &Algorithm, made: &Algorithm) -> bool {
     generator == made || (elliptic(generator) && elliptic(made))
 }
 
+/// The syntax tree of `source`, unless the parser takes longer than `limit`.
+fn parse(parser: &mut Parser, source: &[u8], limit: Duration) -> Result<Tree, ScanError> {
+    let started = Instant::now();
+    let mut is_late = false;
+    // The parser asks this every few steps, and a step is short whatever
+    // the source.
+    let mut check = |_: &ParseState| {
+        is_late = started.elapsed() >= limit;
+        if is_late {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let tree = parser.parse_with_options(
+        &mut |from, _| source.get(from..).unwrap_or_default(),
+        None,
+        Some(ParseOptions::new().progress_callback(&mut check)),
+    );
+    tree.ok_or(if is_late {
+        ScanError::TooSlow
+    } else {
+        ScanError::NoTree
+    })
+}
+
 /// A type the file declares, and the stretch of the file its name is in scope for.
 #[derive(Debug)]
 struct Declared {
@@ -1801,7 +1842,8 @@ fn this_field_type<'tree>(access: Node<'tree>, source: &[u8]) -> Option<Node<'tr
 }
 
 /// The type imports of one file. Static imports bring in members, not
-/// types, and are left out.
+/// types, and are left out. So are module imports, which name a module
+/// and not a type or a package.
 #[derive(Debug, Default)]
 struct Imports {
     /// `import javax.crypto.Cipher;` as `javax.crypto.Cipher`.
@@ -1819,12 +1861,14 @@ impl Imports {
             .filter(|node| node.kind() == "import_declaration")
         {
             let mut is_static = false;
+            let mut is_module = false;
             let mut is_on_demand = false;
             let mut name = None;
             let mut parts = declaration.walk();
             for part in declaration.children(&mut parts) {
                 match part.kind() {
                     "static" => is_static = true,
+                    "module" => is_module = true,
                     "asterisk" => is_on_demand = true,
                     "identifier" | "scoped_identifier" => {
                         name = Some(qualified_name(part, source));
@@ -1833,8 +1877,9 @@ impl Imports {
                 }
             }
             match name {
-                Some(name) if !is_static && is_on_demand => imports.on_demand.push(name),
-                Some(name) if !is_static => imports.single.push(name),
+                _ if is_static || is_module => {}
+                Some(name) if is_on_demand => imports.on_demand.push(name),
+                Some(name) => imports.single.push(name),
                 _ => {}
             }
         }
@@ -2136,15 +2181,14 @@ impl Literals {
     /// `node`.
     ///
     /// A literal is still what the call takes inside parentheses, a cast,
-    /// `a ? b : c`, `"SHA" + size`, `name = "AES"` and the results of a
+    /// `"SHA" + size`, `name = "AES"` and the results of `a ? b : c` or a
     /// `switch`. Inside anything else, such as the arguments of another
-    /// call or a `case` label, it is not.
+    /// call, a condition or a `case` label, it is not.
     fn inside(self, node: Node<'_>, part: Node<'_>) -> Self {
         let passes = match (node.kind(), part.kind()) {
             (
                 "parenthesized_expression"
                 | "cast_expression"
-                | "ternary_expression"
                 | "assignment_expression"
                 | "expression_statement"
                 | "yield_statement",
@@ -2157,6 +2201,8 @@ impl Literals {
             | ("switch_rule", "expression_statement" | "block")
             | ("switch_block_statement_group", "block" | "yield_statement")
             | ("block", "yield_statement") => true,
+            // Only code that does not parse has a literal as a condition.
+            ("ternary_expression", _) => node.child_by_field_name("condition") != Some(part),
             ("binary_expression", _) => node
                 .child_by_field_name("operator")
                 .is_some_and(|operator| operator.kind() == "+"),
@@ -3680,6 +3726,12 @@ class Delegating {
     Delegating(String algorithm) { this.algorithm = algorithm; }
     void a() throws Exception { MessageDigest.getInstance(algorithm); }
 }
+class Checking {
+    private String algorithm = "MD5";
+    Checking(int size) { check(size); this("SHA-512/256"); }
+    Checking(String algorithm) { this.algorithm = algorithm; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
 class Settings {
     private static String algorithm = "MD5";
     static { algorithm = "SHA-224"; }
@@ -3711,6 +3763,7 @@ class Shared {
                 sure("SHA-256"),
                 unknown(),
                 sure("SHA-512"),
+                unknown(),
                 unknown(),
                 sure("SHA-224"),
                 default("MD5"),
@@ -3750,6 +3803,15 @@ class ReadAfter {
         MessageDigest.getInstance(algorithm);
     }
 }
+class ReadAfterDelegating {
+    private String algorithm = "MD5";
+    ReadAfterDelegating(int size) throws Exception {
+        check(size);
+        this(null);
+        MessageDigest.getInstance(algorithm);
+    }
+    ReadAfterDelegating(Object given) { algorithm = "SHA-384"; }
+}
 class Statics {
     private static String algorithm = "MD5";
     static { MessageDigest.getInstance(algorithm); }
@@ -3774,6 +3836,7 @@ class Later {
                 sure("SHA-384"),
                 default("MD5"),
                 sure("SHA-256"),
+                sure("SHA-384"),
                 sure("MD5"),
                 sure("SHA-224"),
                 sure("SHA-224"),
@@ -4243,14 +4306,92 @@ class A {
     }
 }
 "#;
-        assert_eq!(names_seen(source), ["RSA", "RSA"]);
+        assert_eq!(names_seen(source), ["RSA", "RSA-2048"]);
 
         let source = r#"import javax.crypto.Cipher;
 class A {
     void a() throws Exception { String alg = "AES"; (alg) = "DES"; Cipher.getInstance(alg); }
 }
 "#;
+        assert_eq!(names_seen(source), ["DES"]);
+    }
+
+    #[test]
+    fn a_variable_named_in_code_that_does_not_parse_has_no_known_value() {
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    void a() throws Exception { String alg = "AES"; (alg, other) = "DES"; Cipher.getInstance(alg); }
+}
+"#;
+        let scan = scan(source);
+        assert!(scan.syntax_errors);
         assert_eq!(names_seen(source), ["unknown"]);
+    }
+
+    #[test]
+    fn a_file_that_takes_too_long_to_parse_is_an_error() {
+        let source = format!(
+            "class A {{ void a() {{ {} }} }}",
+            "switch (b) { case C -> { d(); } } ".repeat(100)
+        );
+        let mut parser = Parser::new();
+        parser
+            .set_language(&Language::new(tree_sitter_java_orchard::LANGUAGE))
+            .unwrap();
+
+        let late = parse(&mut parser, source.as_bytes(), Duration::ZERO);
+        assert!(matches!(late, Err(ScanError::TooSlow)), "{late:?}");
+        assert_eq!(
+            late.unwrap_err().to_string(),
+            "parsing it as Java takes more than 10 seconds"
+        );
+
+        parser.reset();
+        let tree = parse(&mut parser, source.as_bytes(), MAX_PARSE_TIME).unwrap();
+        assert!(!tree.root_node().has_error());
+    }
+
+    #[test]
+    fn newer_syntax_and_annotations_on_types_parse() {
+        for source in [
+            r#"import module java.sql;
+import javax.crypto.Cipher;
+class A {
+    void a() throws Exception { Cipher.getInstance("DES"); }
+}
+"#,
+            // The module is not a class named `Cipher` that hides the JDK's.
+            r#"import module org.harborline.Cipher;
+import javax.crypto.*;
+class A {
+    void a() throws Exception { Cipher.getInstance("DES"); }
+}
+"#,
+            // Statements before `super()`.
+            r#"import javax.crypto.Cipher;
+class A extends B {
+    A(int size) throws Exception { Cipher.getInstance("DES"); super(size); }
+}
+"#,
+            r#"import javax.crypto.Cipher;
+class A {
+    void a(String @Nullable ... names) throws Exception { Cipher.getInstance("DES"); }
+}
+"#,
+            r#"import javax.crypto.Cipher;
+class A {
+    void a(Object o) throws Exception {
+        switch (o) {
+            case @SuppressWarnings("unused") String s -> Cipher.getInstance("DES");
+            case null, default -> {}
+        }
+    }
+}
+"#,
+        ] {
+            assert!(!scan(source).syntax_errors, "{source}");
+            assert_eq!(names_seen(source), ["DES"], "{source}");
+        }
     }
 
     #[test]
@@ -6137,6 +6278,8 @@ class A {
             ("# \"s3cret\".getBytes()", "… ….getBytes()"),
             ("given, \"s3cret\".getBytes( ", "given, ….getBytes( "),
             ("Hex.decode(\"s3cret\" \"s3cret\")", "Hex.decode(… …)"),
+            // Parses, but a text is no condition: left by a broken call.
+            ("(\"s3cret\") ? given : \"x\"", "(…) ? given : \"x\""),
         ] {
             let source = format!(
                 "import org.bouncycastle.crypto.kems.MLKEMExtractor;\n\

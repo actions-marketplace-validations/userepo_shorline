@@ -438,6 +438,11 @@ enum FileScan {
     BadBuildFile(String),
     /// The file could not be read.
     Unreadable(io::Error),
+    /// A `.java` file that takes too long to parse: why, in words.
+    TooSlow(String),
+    /// A `.java` file that `--exclude` matches. It is not read: it could
+    /// give no findings, and parsing it takes time.
+    Excluded,
 }
 
 /// The analyzers of one scan.
@@ -459,13 +464,14 @@ struct Analyzers {
 ///
 /// A file that cannot be read is skipped with a warning, as the walk does
 /// for a directory it cannot enter. So is a build file that cannot be read
-/// as one, and the part of a Java file that does not parse: the rest is
-/// still scanned. A Gradle file that is skipped is still known to be
-/// there, so the other Gradle files take no value past it.
+/// as one, a Java file that takes too long to parse, and the part of a
+/// Java file that does not parse: the rest is still scanned. A Gradle file
+/// that is skipped is still known to be there, so the other Gradle files
+/// take no value past it.
 ///
-/// What `exclude` matches is read all the same, since a build file may
-/// hold a version another one uses. It gives no findings and no warnings,
-/// and it is not counted.
+/// A build file that `exclude` matches is read all the same, since it may
+/// hold a version another one uses. A Java file it matches is not read.
+/// Neither gives findings or warnings, and neither is counted.
 fn scan_tree(root: &Path, files: &[PathBuf], exclude: &Exclude) -> anyhow::Result<TreeScan> {
     let analyzers = Analyzers {
         java: Analyzer::new().context("loading the Java rules")?,
@@ -476,7 +482,7 @@ fn scan_tree(root: &Path, files: &[PathBuf], exclude: &Exclude) -> anyhow::Resul
         .iter()
         .filter(|file| is_java(file) || is_pom(file) || is_gradle_file(file))
         .collect();
-    let outcomes = scan_each(root, &analyzers, &wanted);
+    let outcomes = scan_each(root, &analyzers, &wanted, exclude);
 
     let mut scanned = 0_usize;
     let mut skipped = 0_usize;
@@ -497,7 +503,8 @@ fn scan_tree(root: &Path, files: &[PathBuf], exclude: &Exclude) -> anyhow::Resul
         };
         match outcome {
             FileScan::Unreadable(error) => skip(error.to_string()),
-            FileScan::BadBuildFile(error) => skip(error),
+            FileScan::BadBuildFile(error) | FileScan::TooSlow(error) => skip(error),
+            FileScan::Excluded => {}
             FileScan::Java(scan) => {
                 if scan.syntax_errors && !excluded {
                     warn(&format!(
@@ -531,7 +538,7 @@ fn scan_tree(root: &Path, files: &[PathBuf], exclude: &Exclude) -> anyhow::Resul
 }
 
 /// Reads and scans each of `files`, with the outcomes in the order of
-/// `files`.
+/// `files`. A Java file that `exclude` matches is left unread.
 ///
 /// The files are shared among one thread per logical CPU. Where the system
 /// will not start those threads, as under a limit on processes, the calling
@@ -540,6 +547,7 @@ fn scan_each(
     root: &Path,
     analyzers: &Analyzers,
     files: &[&PathBuf],
+    exclude: &Exclude,
 ) -> Vec<Result<FileScan, ScanError>> {
     let scan = |file: &&PathBuf| {
         let path = root.join(file);
@@ -561,14 +569,26 @@ fn scan_each(
             };
             return Ok(outcome.unwrap_or_else(FileScan::BadBuildFile));
         }
+        if exclude.matches_file(file) {
+            return Ok(FileScan::Excluded);
+        }
         match fs::read(path) {
-            Ok(source) => analyzers.java.scan(file, &source).map(FileScan::Java),
+            Ok(source) => java_outcome(analyzers.java.scan(file, &source)),
             Err(error) => Ok(FileScan::Unreadable(error)),
         }
     };
     match rayon::ThreadPoolBuilder::new().build() {
         Ok(pool) => pool.install(|| files.par_iter().map(scan).collect()),
         Err(_) => files.iter().map(scan).collect(),
+    }
+}
+
+/// What the scan of one Java file gave. One file that takes too long to
+/// parse does not stop the others; any other error is Shorline's own.
+fn java_outcome(scan: Result<Scan, ScanError>) -> Result<FileScan, ScanError> {
+    match scan {
+        Err(error @ ScanError::TooSlow) => Ok(FileScan::TooSlow(error.to_string())),
+        scan => scan.map(FileScan::Java),
     }
 }
 
@@ -597,4 +617,46 @@ fn component_name(path: &Path) -> String {
                 .map(|name| name.to_string_lossy().into_owned())
         })
         .unwrap_or_else(|| "application".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_java_file_that_takes_too_long_is_skipped_and_stops_nothing() {
+        assert!(matches!(
+            java_outcome(Err(ScanError::TooSlow)),
+            Ok(FileScan::TooSlow(_))
+        ));
+        assert!(matches!(
+            java_outcome(Err(ScanError::NoTree)),
+            Err(ScanError::NoTree)
+        ));
+    }
+
+    #[test]
+    fn an_excluded_java_file_is_not_read_and_an_excluded_build_file_is() {
+        let analyzers = Analyzers {
+            java: Analyzer::new().unwrap(),
+            maven: MavenAnalyzer::new().unwrap(),
+            gradle: GradleAnalyzer::new().unwrap(),
+        };
+        // No file is there, so each one that is read fails to open.
+        let root = Path::new("no-such-directory");
+        let files = ["out/Keys.java", "Keys.java", "out/pom.xml"].map(PathBuf::from);
+        let files: Vec<&PathBuf> = files.iter().collect();
+        let exclude = Exclude::new(["out/"]).unwrap();
+
+        let outcomes = scan_each(root, &analyzers, &files, &exclude);
+
+        assert!(matches!(
+            outcomes.as_slice(),
+            [
+                Ok(FileScan::Excluded),
+                Ok(FileScan::Unreadable(_)),
+                Ok(FileScan::Unreadable(_))
+            ]
+        ));
+    }
 }
