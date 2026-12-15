@@ -19,15 +19,30 @@
 //! MACs, digests and curve lookups, built with `new` or with a static
 //! `newInstance()`, and the `JcaContentSignerBuilder` of its PKIX library.
 //!
-//! An argument is read when it is a string literal, a constant the file
-//! declares, or a local variable whose values are known where it is read.
-//! It can also hold several names: a local set in several branches, the
-//! two sides of a `?:`, or a call to a method of the file that returns one
-//! of several. Each name it can hold is a finding of its own. A generator
-//! held in a local given one value takes the key size or curve its
-//! `initialize` or `init` call sets. A curve is read as a name is, when it
-//! has only one value. A size is read from a number, or from a constant
-//! or a local that holds one number.
+//! An argument is read when it is a string literal, or a constant, local,
+//! parameter or field the file declares, with the values it can hold
+//! where it is read. It can also hold several names: a local set in
+//! several branches, the two sides of a `?:`, or a call to a method of the
+//! file that returns one of several. Each name it can hold is a finding
+//! of its own.
+//!
+//! Where it can also hold a value the file does not show, such as what a
+//! parameter comes in with, what a setter gives a field, or what another
+//! file's method returns, each name the file does show is a default: a
+//! finding of confidence [`Confidence::Default`]. A parameter or a local
+//! given a fallback, `if (name == null) name = "AES";`, gives its fallback
+//! that way, and so does one that keeps its own value otherwise, `name =
+//! given != null ? given : name`: a name read inside its own assignment
+//! holds what it held before. A field gives what it is declared with and every value the
+//! file assigns it, wherever that is; when code in another file can assign
+//! it, those are defaults too.
+//!
+//! A generator held in a local given one value takes the key size or curve
+//! its `initialize` or `init` call sets. A curve is read as a name is, when
+//! it has one value that is not a default. A size is read from a number, or
+//! from a name of the file that can hold only that number.
+//!
+//! [`Confidence::Default`]: shorline_core::Confidence::Default
 //!
 //! BouncyCastle code builds one object from others: an engine inside a
 //! mode, a digest inside a signer. What is built inline as such an
@@ -36,23 +51,45 @@
 //!
 //! # Limits
 //!
-//! - Any other argument gives a finding with no algorithm: a constant
-//!   declared in another file, a parameter, a concatenation, or what a
-//!   method returns, unless the method is of this file, cannot be
-//!   overridden, and returns names itself. A method is not read when
+//! - An argument with no name the file shows gives a finding with no
+//!   algorithm: a constant declared in another file, a parameter with no
+//!   fallback, a concatenation, or what a method returns, unless the
+//!   method is of this file, cannot be overridden, and returns names
+//!   itself. A method is not read when
 //!   another of its name takes the same number of parameters or a
 //!   variable number, or when it has no body. In a class that extends
 //!   another, a call with arguments is not followed: the class may
 //!   inherit a method that fits them better. One inherited from an
 //!   interface is not looked for, so such a call is read from the class's
 //!   own method.
-//! - A local's values are those given before the read that no later
-//!   assignment in the same block, or in a `case` group they fall into,
-//!   replaces. One given in another branch of
-//!   the `if` or `switch` that holds the read, or after it, leaves the
-//!   argument unknown. One given where it cannot reach the read in some
-//!   other way, such as before a `return`, is still counted.
-//! - A generator whose name can be one of several takes no key size.
+//! - A local's or a parameter's values are those given before the read
+//!   that no later assignment replaces: one in the same block as the
+//!   value, or in a `case` group it falls into, or one earlier in the
+//!   block that holds the read. One given in another branch of the `if`
+//!   or `switch` that holds the read, or after it, leaves the argument
+//!   unknown. One given where it cannot reach the read in some other way,
+//!   such as before a `return`, is still counted.
+//! - A field's values are not ordered: one assigned just before the read
+//!   does not replace the others, since another method may run between.
+//!   What it is declared with is left out when setting up always replaces
+//!   it with a value that does not read it: for a field of each object,
+//!   an initializer block after it or every constructor; for a `static`
+//!   field, a `static` block after it. Code that sets up the object or
+//!   class still sees it until such an assignment runs; a method that
+//!   code calls first could still see it too, and that is not looked for.
+//!   A lambda in that code is taken to run once setting up is done; one
+//!   run at once, as by `forEach`, still sees the declared value.
+//!   A field written `this.name` is looked up in the class around it, and
+//!   `Type.NAME` is the `static` field of that type. One assigned through
+//!   another object, `other.name = …`, makes every field of that name able
+//!   to hold a value not shown.
+//! - A `private` or `final` field is taken to hold only what the file
+//!   gives it, though reflection, as a JSON mapper uses, can set it too.
+//! - The names a `switch` compares a parameter with are not read: in
+//!   `switch (name) { case "EC": break; default: name = "RSA"; }`, RSA is
+//!   a default and EC is not reported.
+//! - A generator whose name can be one of several, or is a default, takes
+//!   no key size.
 //! - A call to a method of this file by its name alone, inside a class
 //!   nested in the method's class, is not followed: the nested class may
 //!   inherit a method of that name.

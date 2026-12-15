@@ -145,8 +145,14 @@ pub enum Confidence {
     Low,
     /// A cryptographic call was seen, but its algorithm could not be resolved.
     Medium,
-    /// The algorithm is named by a literal, by a constant or a local
-    /// variable the same file sets once, or by the class the code uses,
+    /// The file shows the algorithm's name at the call, but the call can
+    /// also get a name the file does not show: from a caller, a setter, or
+    /// a value read at run time. Examples are a fallback, a value a field
+    /// is given, and one side of a `?:` whose other side comes from
+    /// elsewhere.
+    Default,
+    /// The algorithm is named by a literal, by a name of the same file
+    /// whose values are all known there, or by the class the code uses,
     /// such as `ECGenParameterSpec`.
     High,
 }
@@ -156,6 +162,7 @@ impl fmt::Display for Confidence {
         f.write_str(match self {
             Self::Low => "low",
             Self::Medium => "medium",
+            Self::Default => "default",
             Self::High => "high",
         })
     }
@@ -359,6 +366,7 @@ mod tests {
     #[test]
     fn confidence_orders_from_least_to_most_sure() {
         assert!(Confidence::Low < Confidence::Medium);
-        assert!(Confidence::Medium < Confidence::High);
+        assert!(Confidence::Medium < Confidence::Default);
+        assert!(Confidence::Default < Confidence::High);
     }
 }

@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use shorline_core::{
-    Algorithm, Concern, Finding, FindingKind, LineNumber, Parameters, Policy, Verdict,
+    Algorithm, Concern, Confidence, Finding, FindingKind, LineNumber, Parameters, Policy, Verdict,
 };
 
 use crate::report::shown_algorithm;
@@ -68,7 +68,7 @@ pub(crate) fn sarif(
             rule_index,
             level: level(verdict),
             message: Text {
-                text: message(&name, algorithm, &finding.parameters, &concern, policy),
+                text: message(&name, algorithm, finding, &concern, policy),
             },
             locations: [Location {
                 physical_location: PhysicalLocation {
@@ -156,13 +156,29 @@ fn uri(prefix: &str, path: &str) -> String {
     uri
 }
 
-/// What a result says: the algorithm as the scan names it, and what is
-/// wrong with it.
+/// What a result says: the algorithm as the scan names it, what is wrong
+/// with it, and whether it is a default.
 ///
 /// The cause is named where the name alone does not say it: a scheme
 /// built on a weak hash or cipher, and a cipher keyed from a password,
 /// whose name gives a hash too.
 fn message(
+    name: &str,
+    algorithm: &Algorithm,
+    finding: &Finding,
+    concern: &Concern,
+    policy: &Policy,
+) -> String {
+    let problem = problem(name, algorithm, &finding.parameters, concern, policy);
+    if finding.confidence == Confidence::Default {
+        format!("{problem} It is a default: code elsewhere can pick another algorithm.")
+    } else {
+        problem
+    }
+}
+
+/// The algorithm as the scan names it, and what is wrong with it.
+fn problem(
     name: &str,
     algorithm: &Algorithm,
     parameters: &Parameters,
@@ -670,7 +686,7 @@ struct ResultProperties {
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
-    use shorline_core::{Confidence, Digest, KeyDerivation, Library, Location, RuleId};
+    use shorline_core::{Digest, KeyDerivation, Library, Location, RuleId};
 
     use super::*;
 
@@ -1144,6 +1160,32 @@ mod tests {
                 ("quantum-vulnerable/rsa", "RSA-2048 is quantum-vulnerable."),
                 ("quantum-vulnerable/dsa", "DSA is quantum-vulnerable."),
                 ("quantum-vulnerable/rsa", "RSA is quantum-vulnerable."),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_default_says_that_code_elsewhere_can_pick_another() {
+        let default = |algorithm: Algorithm, line: u32| {
+            let mut finding = call(algorithm, plain(), line);
+            finding.confidence = Confidence::Default;
+            finding
+        };
+        let run = run(&[
+            default(Algorithm::Dsa, 1),
+            default(Algorithm::Md5, 2),
+            call(Algorithm::Dsa, plain(), 3),
+        ]);
+        let note = "It is a default: code elsewhere can pick another algorithm.";
+        assert_eq!(
+            said(&run),
+            [
+                (
+                    "quantum-vulnerable/dsa",
+                    format!("DSA is quantum-vulnerable. {note}").as_str()
+                ),
+                ("weak-now/md5", format!("MD5 is weak now. {note}").as_str()),
+                ("quantum-vulnerable/dsa", "DSA is quantum-vulnerable."),
             ]
         );
     }

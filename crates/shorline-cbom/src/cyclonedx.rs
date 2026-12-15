@@ -137,7 +137,8 @@ pub enum WriteError {
 ///   quantum-vulnerable assets only.
 /// - `shorline:confidence`: the highest confidence among the findings. A
 ///   component is as certain as its best evidence: one call that names the
-///   algorithm shows it is in use, whatever weaker sightings join it.
+///   algorithm shows it is in use, whatever weaker sightings join it. So
+///   `default` means every call that names it may run another algorithm.
 /// - `shorline:rule`: one per rule that reported the asset.
 ///
 /// Dependency findings that name the same library at the same version

@@ -76,8 +76,15 @@ pub(crate) enum VariableKind {
     Constant,
     /// A local variable.
     Local,
-    /// Anything whose value is not known here: a parameter, a field that
-    /// can change, an enum constant, a pattern variable.
+    /// A parameter of a method or a constructor with a body. It comes in
+    /// with a value not known here, and then changes as a local does.
+    Parameter,
+    /// Any other field of a type with a name. Its values are what it is
+    /// declared with and what the file assigns it, wherever that is.
+    Field,
+    /// Anything else whose value is not known here: a parameter of a
+    /// lambda or a record, a field of an anonymous class, an enum
+    /// constant, a pattern variable.
     Other,
 }
 
@@ -98,40 +105,108 @@ pub(crate) struct Variable<'tree> {
     pub(crate) declaration: Option<Node<'tree>>,
     /// For a field, whether its type is `String`.
     pub(crate) is_string: bool,
+    /// For a parameter, the body of its method or constructor, where its
+    /// value comes in.
+    entry: Option<Node<'tree>>,
+    /// For a field, whether code in other files can assign it: it is
+    /// neither `private` nor `final`.
+    is_shared: bool,
+    /// For a field, whether it is `static`.
+    is_static: bool,
 }
 
-/// A change to a variable named by a plain identifier.
+/// A change to a variable named by a plain identifier, or to a field
+/// named through `this`.
 #[derive(Debug)]
 struct Assignment<'tree> {
+    /// The name assigned to: the identifier, or the field after the dot.
     target: Node<'tree>,
+    /// How the name is written.
+    written: Written<'tree>,
     /// The value assigned with `=`; `None` for `+=` and the like, and for `++`.
     value: Option<Node<'tree>>,
+    /// Whether the value may read what it assigns: there is none to read,
+    /// it is too long to look through, or it holds `this.name` or a name
+    /// that means what it assigns.
+    reads_itself: bool,
     end: usize,
     /// Where it replaces the values given before it, when it does.
     overwrite: Option<Overwrite<'tree>>,
 }
 
+/// The assignments that change each variable, given what each assignment
+/// changes, in order.
+fn changes_of(assigned: &[Option<VariableIndex>]) -> HashMap<VariableIndex, Vec<AssignmentIndex>> {
+    let mut changes: HashMap<VariableIndex, Vec<AssignmentIndex>> = HashMap::new();
+    for (assignment, variable) in assigned.iter().enumerate() {
+        if let Some(variable) = variable {
+            changes
+                .entry(*variable)
+                .or_default()
+                .push(AssignmentIndex(assignment));
+        }
+    }
+    changes
+}
+
+/// A path of plain names in an assignment, with the assignment and the
+/// path's first name.
+type PathUse<'tree> = (AssignmentIndex, Node<'tree>, Node<'tree>);
+
+/// How an assignment names what it changes.
+#[derive(Debug, Clone, Copy)]
+enum Written<'tree> {
+    /// A plain name, which means what scope says.
+    Plain,
+    /// `this.name`, which means a field of the innermost class around it,
+    /// whatever a local of that name says.
+    This,
+    /// A path of type names, `Type.NAME`, which means a `static` field of
+    /// that type when the first name means a type of this file there.
+    Path(Node<'tree>),
+}
+
 /// An assignment written as a statement of its own, directly in a block or
-/// a `case` group, and not inside a `try`.
+/// a `case` group.
 ///
-/// Once it runs, a value given earlier in that block is gone, unless the
-/// code between the two can jump past it: a `break`, `continue` or `yield`
-/// that leaves that code. In a `case` group, so is a value given in an
-/// earlier group that falls into this one. Inside a `try`, an exception
-/// thrown between the two can reach a `catch` and the code after it, so
-/// there it replaces nothing.
+/// A read later in that block comes only through it, so it sees no value
+/// given before it, wherever that was given.
+///
+/// For a read elsewhere, a value given earlier in that block is gone once
+/// it runs, unless the code between the two can jump past it: a `break`,
+/// `continue` or `yield` that leaves that code. In a `case` group, so is a
+/// value given in an earlier group that falls into this one. Inside the
+/// body of a `try`, an exception thrown between the two can reach a
+/// `catch` and the code after the `try`, which then sees the earlier
+/// value; so there it replaces values only for a read in that same body,
+/// which such an exception skips.
 #[derive(Debug, Clone, Copy)]
 struct Overwrite<'tree> {
     statement: Node<'tree>,
     block: Node<'tree>,
     /// The groups of the `switch`, when `block` is one of them.
     groups: Option<Node<'tree>>,
+    /// The body of the innermost `try` around it, in the same method.
+    try_body: Option<Node<'tree>>,
 }
 
 impl Overwrite<'_> {
-    /// Whether a value given over `earlier` is gone once this runs.
-    fn replaces(&self, earlier: &Range<usize>) -> bool {
+    /// Whether a value given over `earlier` is gone, for a read at `place`,
+    /// once this runs.
+    fn replaces(&self, earlier: &Range<usize>, place: usize) -> bool {
         let start = self.statement.start_byte();
+        if earlier.end > start {
+            return false;
+        }
+        if place >= self.statement.end_byte() && self.block.byte_range().contains(&place) {
+            return true;
+        }
+        if self
+            .try_body
+            .is_some_and(|body| !body.byte_range().contains(&place))
+        {
+            return false;
+        }
         let falls_to = |around: Node<'_>| {
             around.start_byte() <= earlier.start
                 && earlier.end <= start
@@ -139,12 +214,43 @@ impl Overwrite<'_> {
         };
         falls_to(self.block) || self.groups.is_some_and(falls_to)
     }
+
+    /// Whether it runs whenever its block does, whatever reads the
+    /// variable after it: no `try` is around it, and nothing between the
+    /// start of the block and it can jump past it or return.
+    fn always_runs(&self) -> bool {
+        let (start, before) = (self.block.start_byte(), self.statement.start_byte());
+        self.try_body.is_none()
+            && !jumps_out(self.block, start, before)
+            && !returns_before(self.block, before)
+    }
 }
 
-/// A value a local is given, and the code that gives it.
+/// Code that sets up an object or a class.
+#[derive(Debug, Clone, Copy)]
+enum Setup<'tree> {
+    /// A field's initializer or an initializer block, `static` or not.
+    Initializer { is_static: bool },
+    /// A constructor that does not start with `this(…)`.
+    Constructor(Node<'tree>),
+}
+
+/// The values a variable can hold where it is read.
+#[derive(Debug, Default)]
+pub(crate) struct Reading<'tree> {
+    /// What the code gives it, in the order of the file.
+    pub(crate) values: Vec<Node<'tree>>,
+    /// Whether it can also hold a value given where this file does not
+    /// show: what a parameter comes in with, or what code in another file
+    /// assigns a field.
+    pub(crate) is_open: bool,
+}
+
+/// A value a local or a parameter is given, and the code that gives it.
 #[derive(Debug)]
 struct Given<'tree> {
-    value: Node<'tree>,
+    /// `None` for what a parameter comes in with.
+    value: Option<Node<'tree>>,
     range: Range<usize>,
     overwrite: Option<Overwrite<'tree>>,
 }
@@ -242,8 +348,21 @@ pub(crate) struct Names<'tree> {
     /// What each field declaration says of its fields, by its node id.
     field_facts: HashMap<usize, FieldFacts>,
     methods: Vec<Method<'tree>>,
-    /// Every type body, an anonymous class's too.
-    bodies: Vec<Range<usize>>,
+    /// Every type body, an anonymous class's too, with the type it is the
+    /// body of when that has a name.
+    bodies: Vec<(Range<usize>, Option<TypeIndex>)>,
+    /// The constructors of each type with a name.
+    constructors: Vec<(TypeIndex, Node<'tree>)>,
+    /// Each plain name in an assignment's value that is the name it
+    /// assigns, with that assignment.
+    self_reads: Vec<(AssignmentIndex, Node<'tree>)>,
+    /// Each path of plain names in an assignment's value that ends in the
+    /// name it assigns, with that assignment.
+    path_reads: Vec<(AssignmentIndex, Node<'tree>)>,
+    /// The names of fields assigned through something other than `this`,
+    /// such as `other.name = …`: which field that is is not worked out,
+    /// so every field of such a name may hold a value not known here.
+    assigned_elsewhere: HashSet<String>,
     /// Methods by name and number of parameters; `None` where the file
     /// declares two, or one in a body with no name, such as an anonymous
     /// class's.
@@ -257,10 +376,24 @@ pub(crate) struct Names<'tree> {
 /// What one field declaration says of every field it names.
 #[derive(Debug, Clone, Copy)]
 struct FieldFacts {
-    /// Whether the fields keep the value they are declared with.
-    is_fixed: bool,
+    /// Where the fields can be assigned.
+    assigned: Assigned,
     /// Whether their type is `String`.
     is_string: bool,
+    /// Whether they are `static`.
+    is_static: bool,
+}
+
+/// Where the fields of one declaration can be assigned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Assigned {
+    /// Nowhere: they keep the value they are declared with, being
+    /// `static final` or of an interface.
+    Never,
+    /// In this file only: they are `private` or `final`.
+    InFile,
+    /// In other files too.
+    Anywhere,
 }
 
 impl FieldFacts {
@@ -268,8 +401,16 @@ impl FieldFacts {
         // The grammar gives every field of an interface or an annotation
         // type, which is static and final whatever it says, a declaration
         // kind of its own.
-        let is_fixed = declaration.kind() == "constant_declaration"
-            || has_modifiers(declaration, &["static", "final"]);
+        let assigned = if declaration.kind() == "constant_declaration"
+            || has_modifiers(declaration, &["static", "final"])
+        {
+            Assigned::Never
+        } else if has_modifiers(declaration, &["private"]) || has_modifiers(declaration, &["final"])
+        {
+            Assigned::InFile
+        } else {
+            Assigned::Anywhere
+        };
         let is_string = declaration.child_by_field_name("type").is_some_and(|kind| {
             matches!(
                 qualified_name(kind, source).as_str(),
@@ -277,8 +418,9 @@ impl FieldFacts {
             )
         });
         Self {
-            is_fixed,
+            assigned,
             is_string,
+            is_static: has_modifiers(declaration, &["static"]),
         }
     }
 }
@@ -376,18 +518,29 @@ impl<'tree> Names<'tree> {
     /// Records what `node` declares or changes. `frames` are its ancestors.
     pub(crate) fn visit(&mut self, node: Node<'tree>, frames: &[Frame<'tree>], source: &[u8]) {
         if is_type_body(node.kind()) {
-            self.bodies.push(node.byte_range());
+            let owner = match frames.last().map(|frame| frame.context) {
+                Some(TypeContext::Declaration(owner)) => Some(owner),
+                _ => None,
+            };
+            self.bodies.push((node.byte_range(), owner));
         }
         match node.kind() {
             "variable_declarator" => self.declarator(node, frames, source),
-            "assignment_expression" | "update_expression" => self.change(node, frames),
+            "assignment_expression" | "update_expression" => self.change(node, frames, source),
             "method_declaration" => self.method(node, frames, source),
+            "constructor_declaration" => {
+                if let Some(TypeContext::Body(owner)) = frames.last().map(|frame| frame.context) {
+                    self.constructors.push((owner, node));
+                }
+            }
             // Java the grammar cannot read, such as `(name) = "DES"`, may
             // change any variable it names, to a value not known.
             "identifier" if frames.last().is_some_and(|frame| frame.in_error) => {
                 self.assignments.push(Assignment {
                     target: node,
+                    written: Written::Plain,
                     value: None,
+                    reads_itself: true,
                     end: node.end_byte(),
                     overwrite: None,
                 });
@@ -418,8 +571,23 @@ impl<'tree> Names<'tree> {
         match node.kind() {
             "formal_parameter" => {
                 // Parameters of a method, a constructor, a lambda or a record.
-                if let (Some(name), Some(scope)) = (node.child_by_field_name("name"), range_of(2)) {
-                    self.other(name, scope, source);
+                let Some(holder) = up(2) else {
+                    return;
+                };
+                let Some(name) = node.child_by_field_name("name") else {
+                    return;
+                };
+                let entry = matches!(
+                    holder.node.kind(),
+                    "method_declaration" | "constructor_declaration"
+                )
+                .then(|| holder.node.child_by_field_name("body"))
+                .flatten();
+                let index = self.variables.len();
+                self.other(name, holder.node.byte_range(), source);
+                if let (Some(entry), Some(variable)) = (entry, self.variables.get_mut(index)) {
+                    variable.kind = VariableKind::Parameter;
+                    variable.entry = Some(entry);
                 }
             }
             // A catch parameter is in scope in its clause; an enum constant
@@ -474,28 +642,45 @@ impl<'tree> Names<'tree> {
         }
     }
 
-    /// Records a change to a variable named by a plain identifier.
-    /// `frames` are the ancestors of `node`.
-    fn change(&mut self, node: Node<'tree>, frames: &[Frame<'tree>]) {
+    /// Records a change to a variable named by a plain identifier, or to
+    /// a field. `frames` are the ancestors of `node`.
+    fn change(&mut self, node: Node<'tree>, frames: &[Frame<'tree>], source: &[u8]) {
         match node.kind() {
             "assignment_expression" => {
-                let left = node.child_by_field_name("left").map(unparenthesized);
-                if let Some(target) = left.filter(|left| left.kind() == "identifier") {
-                    let is_plain = node
-                        .child_by_field_name("operator")
-                        .is_some_and(|operator| operator.kind() == "=");
-                    let value = node.child_by_field_name("right").filter(|_| is_plain);
-                    let index = AssignmentIndex(self.assignments.len());
-                    if let Some(value) = value {
-                        self.assigned_by.insert(value.id(), index);
-                    }
-                    self.assignments.push(Assignment {
-                        target,
-                        value,
-                        end: node.end_byte(),
-                        overwrite: value.and_then(|_| overwrite(frames)),
-                    });
+                let Some((target, written)) = node
+                    .child_by_field_name("left")
+                    .and_then(|left| self.target(left, source))
+                else {
+                    return;
+                };
+                let is_plain = node
+                    .child_by_field_name("operator")
+                    .is_some_and(|operator| operator.kind() == "=");
+                let value = node.child_by_field_name("right").filter(|_| is_plain);
+                let index = AssignmentIndex(self.assignments.len());
+                if let Some(value) = value {
+                    self.assigned_by.insert(value.id(), index);
                 }
+                let name = text(target, source);
+                let reads_itself = match value {
+                    Some(value) => {
+                        let found = same_names(value, &name, source);
+                        self.self_reads
+                            .extend(found.plain.into_iter().map(|used| (index, used)));
+                        self.path_reads
+                            .extend(found.paths.into_iter().map(|path| (index, path)));
+                        found.surely
+                    }
+                    None => true,
+                };
+                self.assignments.push(Assignment {
+                    target,
+                    written,
+                    value,
+                    reads_itself,
+                    end: node.end_byte(),
+                    overwrite: value.and_then(|_| overwrite(frames)),
+                });
             }
             "update_expression" => {
                 // `bits++`, `++bits` and `(bits)++` all change `bits`.
@@ -503,18 +688,53 @@ impl<'tree> Names<'tree> {
                 let target = node
                     .named_children(&mut walker)
                     .find(|child| !child.is_extra())
-                    .map(unparenthesized)
-                    .filter(|target| target.kind() == "identifier");
-                if let Some(target) = target {
+                    .and_then(|target| self.target(target, source));
+                if let Some((target, written)) = target {
                     self.assignments.push(Assignment {
                         target,
+                        written,
                         value: None,
+                        reads_itself: true,
                         end: node.end_byte(),
                         overwrite: None,
                     });
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The name a change is made to, and whether it is written through
+    /// `this`: a plain identifier, or the field of `this.name`. A field of
+    /// another object, `other.name`, is noted by its name and gives `None`,
+    /// as does anything else.
+    fn target(
+        &mut self,
+        changed: Node<'tree>,
+        source: &[u8],
+    ) -> Option<(Node<'tree>, Written<'tree>)> {
+        let changed = unparenthesized(changed);
+        match changed.kind() {
+            "identifier" => Some((changed, Written::Plain)),
+            "field_access" => {
+                let field = changed
+                    .child_by_field_name("field")
+                    .filter(|field| field.kind() == "identifier")?;
+                let on_this = changed
+                    .child_by_field_name("object")
+                    .is_some_and(|object| object.kind() == "this");
+                if on_this {
+                    Some((field, Written::This))
+                } else if leftmost(changed).is_some() && path_parts(changed, source).is_some() {
+                    // A path of names may be `Type.NAME`, or a variable's
+                    // field; which one is told once names are resolved.
+                    Some((field, Written::Path(changed)))
+                } else {
+                    self.assigned_elsewhere.insert(text(field, source));
+                    None
+                }
+            }
+            _ => None,
         }
     }
 
@@ -544,6 +764,9 @@ impl<'tree> Names<'tree> {
             owner: None,
             declaration: None,
             is_string: false,
+            entry: None,
+            is_shared: false,
+            is_static: false,
         };
         match parent.node.kind() {
             "local_variable_declaration" => {
@@ -580,7 +803,7 @@ impl<'tree> Names<'tree> {
                     .field_facts
                     .entry(parent.node.id())
                     .or_insert_with(|| FieldFacts::read(parent.node, source));
-                if facts.is_fixed {
+                if facts.assigned == Assigned::Never {
                     variable.kind = VariableKind::Constant;
                 }
                 variable.declaration = Some(parent.node);
@@ -588,6 +811,11 @@ impl<'tree> Names<'tree> {
                 if let TypeContext::Body(owner) =
                     at(2).map_or(TypeContext::None, |frame| frame.context)
                 {
+                    if facts.assigned != Assigned::Never {
+                        variable.kind = VariableKind::Field;
+                        variable.is_shared = facts.assigned == Assigned::Anywhere;
+                        variable.is_static = facts.is_static;
+                    }
                     variable.owner = Some(owner);
                     self.fields
                         .entry((owner, variable.name.clone()))
@@ -672,11 +900,16 @@ impl<'tree> Names<'tree> {
             owner: None,
             declaration: None,
             is_string: false,
+            entry: None,
+            is_shared: false,
+            is_static: false,
         });
     }
 
     /// Works out which variable, and which type, each of `uses` refers
-    /// to, and which assignments change each local.
+    /// to, and which assignments change each variable, written as a plain
+    /// name, `this.name` or `Type.NAME`; and marks each assignment whose
+    /// value reads what it changes.
     ///
     /// One sweep through the file in order, keeping for each name the
     /// declarations whose scope is open; the innermost one is what the
@@ -684,9 +917,75 @@ impl<'tree> Names<'tree> {
     /// The work grows with the number of declarations and uses, not their
     /// product.
     pub(crate) fn resolve(self, uses: &[Node<'tree>], source: &[u8]) -> Resolved<'tree> {
-        let assignment_uses = self.assignments.iter().map(|assignment| assignment.target);
-        let all_uses: Vec<Node<'tree>> = uses.iter().copied().chain(assignment_uses).collect();
+        // `this.name` is looked up in the class around it, not by scope.
+        let assignment_uses: Vec<Node<'tree>> = self
+            .assignments
+            .iter()
+            .filter(|assignment| matches!(assignment.written, Written::Plain))
+            .map(|assignment| assignment.target)
+            .collect();
+        let (path_firsts, path_reads) = self.path_firsts();
+        let all_uses: Vec<Node<'tree>> = uses
+            .iter()
+            .copied()
+            .chain(assignment_uses.iter().copied())
+            .chain(self.self_reads.iter().map(|(_, used)| *used))
+            .chain(
+                path_firsts
+                    .iter()
+                    .chain(&path_reads)
+                    .map(|(_, _, first)| *first),
+            )
+            .collect();
+        let paths_from = all_uses
+            .len()
+            .saturating_sub(path_firsts.len().saturating_add(path_reads.len()));
 
+        // Uses before `paths_from` other than `uses` name variables only.
+        let names_type = |index: usize| index < uses.len() || index >= paths_from;
+        let (meant, type_meanings) = self.by_scope(&all_uses, names_type, source);
+        let meant: Vec<Option<VariableIndex>> = meant
+            .into_iter()
+            .map(|variable| variable.map(VariableIndex))
+            .collect();
+        let (use_meanings, rest) = meant.split_at(uses.len());
+        let (by_scope, rest) = rest.split_at(assignment_uses.len().min(rest.len()));
+        let (self_read_meanings, rest) = rest.split_at(self.self_reads.len().min(rest.len()));
+        let (path_meanings, path_read_meanings) = rest.split_at(path_firsts.len().min(rest.len()));
+        let (assignment_meanings, assigned_elsewhere) = self.assigned(by_scope, source);
+        let changes = changes_of(&assignment_meanings);
+        let meanings = uses
+            .iter()
+            .zip(use_meanings)
+            .filter_map(|(used, variable)| variable.map(|variable| (used.id(), variable)))
+            .collect();
+        let mut names = self;
+        names.assigned_elsewhere.extend(assigned_elsewhere);
+        let mut resolved = Resolved {
+            names,
+            meanings,
+            type_meanings,
+            assigned: assignment_meanings,
+            changes,
+        };
+        resolved.assign_paths(&path_firsts, path_meanings, source);
+        // Once every assignment to a path is told what it changes.
+        resolved
+            .names
+            .mark_self_reads(self_read_meanings, &resolved.assigned);
+        resolved.mark_path_reads(&path_reads, path_read_meanings, source);
+        resolved
+    }
+
+    /// What each of `uses` means by scope, as a variable, in order; and the
+    /// type each names, by the use's node id, for the uses whose places in
+    /// `uses` `names_type` takes.
+    fn by_scope(
+        &self,
+        uses: &[Node<'tree>],
+        names_type: impl Fn(usize) -> bool,
+        source: &[u8],
+    ) -> (Vec<Option<usize>>, HashMap<usize, TypeIndex>) {
         let mut events: Vec<Event> = Vec::new();
         let variables = self.variables.iter().map(|variable| &variable.scope);
         let types = self.types.iter().map(|ty| &ty.scope);
@@ -704,7 +1003,7 @@ impl<'tree> Names<'tree> {
                 events.push(Event::close(scope.end, space, index));
             }
         }
-        for (index, used) in all_uses.iter().enumerate() {
+        for (index, used) in uses.iter().enumerate() {
             events.push(Event::used(used.start_byte(), index));
         }
         // The sort is stable, so events of one kind at one place keep the
@@ -713,7 +1012,7 @@ impl<'tree> Names<'tree> {
 
         let mut variables = Open::new(self.variables.len());
         let mut types = Open::new(self.types.len());
-        let mut meant: Vec<Option<usize>> = vec![None; all_uses.len()];
+        let mut meant: Vec<Option<usize>> = vec![None; uses.len()];
         let mut type_meanings = HashMap::new();
         for event in events {
             match event.what {
@@ -734,10 +1033,10 @@ impl<'tree> Names<'tree> {
                     }
                 }
                 What::Use(index) => {
-                    if let (Some(used), Some(slot)) = (all_uses.get(index), meant.get_mut(index)) {
+                    if let (Some(used), Some(slot)) = (uses.get(index), meant.get_mut(index)) {
                         let name = text(*used, source);
                         *slot = variables.innermost(&name);
-                        if index < uses.len()
+                        if names_type(index)
                             && let Some(ty) = types.innermost(&name)
                         {
                             type_meanings.insert(used.id(), TypeIndex(ty));
@@ -746,33 +1045,106 @@ impl<'tree> Names<'tree> {
                 }
             }
         }
+        (meant, type_meanings)
+    }
 
-        let meant: Vec<Option<VariableIndex>> = meant
-            .into_iter()
-            .map(|variable| variable.map(VariableIndex))
-            .collect();
-        let (use_meanings, assignment_meanings) = meant.split_at(uses.len());
-        let mut changes: HashMap<VariableIndex, Vec<AssignmentIndex>> = HashMap::new();
-        for (assignment, variable) in assignment_meanings.iter().enumerate() {
-            if let Some(variable) = variable {
-                changes
-                    .entry(*variable)
-                    .or_default()
-                    .push(AssignmentIndex(assignment));
+    /// Each assignment to a path, with the path and its first name, which
+    /// may mean a type; then each path read in an assignment's value that
+    /// may be what it assigns, with that assignment.
+    fn path_firsts(&self) -> (Vec<PathUse<'tree>>, Vec<PathUse<'tree>>) {
+        let assigned = self
+            .assignments
+            .iter()
+            .enumerate()
+            .filter_map(|(index, assignment)| match assignment.written {
+                Written::Path(path) => Some((AssignmentIndex(index), path)),
+                Written::Plain | Written::This => None,
+            });
+        let with_first = |(index, path): (AssignmentIndex, Node<'tree>)| {
+            leftmost(path).map(|first| (index, path, first))
+        };
+        (
+            assigned.filter_map(with_first).collect(),
+            self.path_reads
+                .iter()
+                .copied()
+                .filter_map(with_first)
+                .collect(),
+        )
+    }
+
+    /// Marks each assignment with a plain name in its value that means
+    /// what it assigns, given what those names mean, in the order of
+    /// `self_reads`, and what each assignment changes.
+    fn mark_self_reads(
+        &mut self,
+        meanings: &[Option<VariableIndex>],
+        assigned: &[Option<VariableIndex>],
+    ) {
+        for ((index, _), meaning) in self.self_reads.iter().zip(meanings) {
+            let changes = assigned.get(index.0).copied().flatten();
+            if let Some(assignment) = self.assignments.get_mut(index.0)
+                && meaning.is_some()
+                && *meaning == changes
+            {
+                assignment.reads_itself = true;
             }
         }
-        let meanings = uses
+    }
+
+    /// The variable each assignment changes, given what the assignments
+    /// not written through `this` mean by scope, in order; and the names
+    /// of the fields written `this.name` that the class around them does
+    /// not declare.
+    fn assigned(
+        &self,
+        by_scope: &[Option<VariableIndex>],
+        source: &[u8],
+    ) -> (Vec<Option<VariableIndex>>, HashSet<String>) {
+        let mut by_scope = by_scope.iter();
+        let mut not_declared = HashSet::new();
+        let meanings = self
+            .assignments
             .iter()
-            .zip(use_meanings)
-            .filter_map(|(used, variable)| variable.map(|variable| (used.id(), variable)))
+            .map(|assignment| {
+                match assignment.written {
+                    Written::Plain => return by_scope.next().copied().flatten(),
+                    // Told once the paths' first names are resolved.
+                    Written::Path(_) => return None,
+                    Written::This => {}
+                }
+                let name = text(assignment.target, source);
+                let field = self
+                    .innermost_body(assignment.target.start_byte())
+                    .and_then(|(_, owner)| *owner)
+                    .and_then(|owner| self.fields.get(&(owner, name.clone())))
+                    .copied();
+                // A field this file does not declare there, such as one
+                // inherited, may share its name with one it does.
+                if field.is_none() {
+                    not_declared.insert(name);
+                }
+                field
+            })
             .collect();
-        Resolved {
-            names: self,
-            meanings,
-            type_meanings,
-            assigned: assignment_meanings.to_vec(),
-            changes,
-        }
+        (meanings, not_declared)
+    }
+
+    /// The type whose body `node` is in, directly or nested deeper, when
+    /// that type has a name.
+    fn member_of(&self, node: Node<'_>) -> Option<TypeIndex> {
+        self.innermost_body(node.start_byte())
+            .and_then(|(_, owner)| *owner)
+    }
+
+    /// The innermost type body around `place`, with the type it is the
+    /// body of when that has a name. Bodies nest, so it is the one around
+    /// it that starts last.
+    fn innermost_body(&self, place: usize) -> Option<&(Range<usize>, Option<TypeIndex>)> {
+        self.bodies
+            .iter()
+            .filter(|(body, _)| body.contains(&place))
+            .max_by_key(|(body, _)| body.start)
     }
 
     /// The name of a declaration, unless it has none.
@@ -927,35 +1299,50 @@ impl<'tree> Resolved<'tree> {
     }
 
     /// The value `variable` holds where `used` reads it, when
-    /// [`Self::values`] finds exactly one.
+    /// [`Self::values`] finds exactly one and nothing else can be there.
     pub(crate) fn value(&self, variable: VariableIndex, used: Node<'_>) -> Option<Node<'tree>> {
-        match self.values(variable, used)?.as_slice() {
-            [only] => Some(*only),
+        let reading = self.values(variable, used)?;
+        match reading.values.as_slice() {
+            [only] if !reading.is_open => Some(*only),
             _ => None,
         }
     }
 
-    /// The values `variable` can hold where `used` reads it: a constant's
-    /// one value, or each value a local is given before that place that no
-    /// later assignment replaces (see [`Overwrite`]).
+    /// The values `variable` can hold where `used` reads it.
     ///
-    /// `None` when they are not all known: for a parameter or a field that
-    /// can change, a local changed by `+=` or `++`, one also given a value
-    /// at or after that place, which a loop can bring back to it, or one
-    /// given too many. Also `None` when a value is given in another branch
-    /// of an `if`, or another group of a `switch`, than the one that reads
-    /// it: it reaches the read only by a loop, if at all.
-    pub(crate) fn values(
-        &self,
-        variable: VariableIndex,
-        used: Node<'_>,
-    ) -> Option<Vec<Node<'tree>>> {
-        let place = used.start_byte();
+    /// - A constant: its one value.
+    /// - A local or a parameter: each value it is given before that place
+    ///   that no later assignment replaces (see [`Overwrite`]). What a
+    ///   parameter comes in with is not known, so its reading is open,
+    ///   unless an assignment replaces that too.
+    /// - A field: what it is declared with and every value the file
+    ///   assigns it, wherever that is, since another method can run first.
+    ///   Its reading is open when code in other files can assign it too,
+    ///   or the file assigns a field of its name through another object.
+    ///
+    /// `None` when that is not enough to say: for a variable of another
+    /// kind, one changed by `+=` or `++`, or one given too many values. A
+    /// local or a parameter also gives `None` when it is given a value at
+    /// or after that place, which a loop can bring back to it, or in
+    /// another branch of an `if`, or another group of a `switch`, than the
+    /// one that reads it, which reaches the read only by a loop, if at all.
+    pub(crate) fn values(&self, variable: VariableIndex, used: Node<'_>) -> Option<Reading<'tree>> {
         let declared = self.declared(variable)?;
-        match declared.kind {
-            VariableKind::Constant => declared.initializer.map(|value| vec![value]),
-            VariableKind::Other => None,
-            VariableKind::Local => {
+        let reading = match declared.kind {
+            VariableKind::Constant => Reading {
+                values: vec![declared.initializer?],
+                is_open: false,
+            },
+            // A loop variable, a `catch` parameter, a lambda's parameter
+            // and the like hold what this file does not show.
+            VariableKind::Other => Reading {
+                values: Vec::new(),
+                is_open: true,
+            },
+            VariableKind::Local | VariableKind::Parameter => {
+                self.flowing(variable, declared, used)?
+            }
+            VariableKind::Field => {
                 let changes = self.changes.get(&variable).map_or(&[][..], Vec::as_slice);
                 let places = changes
                     .len()
@@ -963,45 +1350,214 @@ impl<'tree> Resolved<'tree> {
                 if places > MAX_DEFINITIONS {
                     return None;
                 }
-                let mut given = Vec::with_capacity(places);
-                if let Some(value) = declared.initializer {
-                    given.push(Given {
-                        value,
-                        range: value.byte_range(),
-                        overwrite: None,
-                    });
+                let mut values = Vec::with_capacity(places);
+                if !self.initializer_replaced(declared, changes, used) {
+                    values.extend(declared.initializer);
                 }
                 for index in changes {
-                    let assignment = self.names.assignments.get(index.0)?;
-                    if assignment.end > place {
-                        return None;
-                    }
-                    given.push(Given {
-                        value: assignment.value?,
-                        range: assignment.target.start_byte()..assignment.end,
-                        overwrite: assignment.overwrite,
-                    });
+                    values.push(self.names.assignments.get(index.0)?.value?);
                 }
-                let values: Vec<Node<'tree>> = given
-                    .iter()
-                    .filter(|earlier| {
-                        !given.iter().any(|later| {
-                            later
-                                .overwrite
-                                .is_some_and(|overwrite| overwrite.replaces(&earlier.range))
-                        })
-                    })
-                    .map(|given| given.value)
-                    .collect();
-                let around = Ancestors::of(used)?;
-                for value in &values {
-                    if !around.reached_from(*value)? {
-                        return None;
-                    }
+                Reading {
+                    values,
+                    is_open: declared.is_shared
+                        || self.names.assigned_elsewhere.contains(&declared.name),
                 }
-                (!values.is_empty()).then_some(values)
+            }
+        };
+        (!reading.values.is_empty() || reading.is_open).then_some(reading)
+    }
+
+    /// Whether the read `used` cannot see the value the field `declared`
+    /// is declared with, since setting up its object, or its class for a
+    /// `static` field, always replaces it first.
+    ///
+    /// An assignment of `changes` replaces it when it always runs, does not
+    /// read the field's own value, and sits in an initializer block after
+    /// the declaration, `static` for a `static` field, or in a constructor
+    /// for a field of each object. Code that sets up the object or class
+    /// runs in order: field initializers and initializer blocks as they
+    /// are written, then the constructor. A read in that code sees the
+    /// value until an assignment before it replaces it. A read elsewhere
+    /// sees it unless an initializer block replaces it, or every
+    /// constructor that does not start with `this(…)` does. A method that
+    /// setting up calls before the assignment could still see the value;
+    /// that is not looked for.
+    fn initializer_replaced(
+        &self,
+        declared: &Variable<'tree>,
+        changes: &[AssignmentIndex],
+        used: Node<'_>,
+    ) -> bool {
+        let (Some(owner), Some(declaration)) = (declared.owner, declared.declaration) else {
+            return false;
+        };
+        // Where each replacing assignment ends: the first in each
+        // constructor, and the first in an initializer block.
+        let mut in_constructors: HashMap<usize, usize> = HashMap::new();
+        let mut in_block: Option<usize> = None;
+        for index in changes {
+            let Some(assignment) = self.names.assignments.get(index.0) else {
+                continue;
+            };
+            let Some(overwrite) = assignment
+                .overwrite
+                .filter(|overwrite| !assignment.reads_itself && overwrite.always_runs())
+            else {
+                continue;
+            };
+            let block = overwrite.block;
+            let Some(holder) = block
+                .parent()
+                .filter(|_| self.names.member_of(block) == Some(owner))
+            else {
+                continue;
+            };
+            let end = overwrite.statement.end_byte();
+            match (block.kind(), holder.kind()) {
+                ("constructor_body", "constructor_declaration") if !declared.is_static => {
+                    let first = in_constructors.entry(holder.id()).or_insert(end);
+                    *first = (*first).min(end);
+                }
+                ("block", "static_initializer" | "class_body" | "enum_body_declarations")
+                    if (holder.kind() == "static_initializer") == declared.is_static
+                        && block.start_byte() > declaration.end_byte() =>
+                {
+                    in_block = Some(in_block.map_or(end, |first| first.min(end)));
+                }
+                _ => {}
             }
         }
+        let place = used.start_byte();
+        let before = |end: Option<usize>| end.is_some_and(|end| end <= place);
+        match self.setup_member(used, owner) {
+            Some(Setup::Initializer { is_static }) if is_static == declared.is_static => {
+                return before(in_block);
+            }
+            Some(Setup::Constructor(constructor)) if !declared.is_static => {
+                return in_block.is_some()
+                    || before(in_constructors.get(&constructor.id()).copied());
+            }
+            _ => {}
+        }
+        if in_block.is_some() || declared.is_static {
+            return in_block.is_some();
+        }
+        let mut made = self
+            .names
+            .constructors
+            .iter()
+            .filter(|(of, constructor)| *of == owner && !delegates(*constructor))
+            .peekable();
+        made.peek().is_some()
+            && made.all(|(_, constructor)| in_constructors.contains_key(&constructor.id()))
+    }
+
+    /// The code that sets up an object or class of `owner` that `used` is
+    /// in, when it is in such code directly, outside any class nested
+    /// there and any lambda, which runs when it is called, most often once
+    /// setting up is done.
+    fn setup_member(&self, used: Node<'_>, owner: TypeIndex) -> Option<Setup<'tree>> {
+        let mut node = used;
+        loop {
+            let parent = node.parent()?;
+            if parent.kind() == "lambda_expression" {
+                return None;
+            }
+            if is_type_body(parent.kind()) || parent.kind() == "enum_body_declarations" {
+                if self.names.member_of(node) != Some(owner) {
+                    return None;
+                }
+                return match node.kind() {
+                    "field_declaration" => Some(Setup::Initializer {
+                        is_static: has_modifiers(node, &["static"]),
+                    }),
+                    "block" => Some(Setup::Initializer { is_static: false }),
+                    "static_initializer" => Some(Setup::Initializer { is_static: true }),
+                    "constructor_declaration" if !delegates(node) => {
+                        let id = node.id();
+                        self.names
+                            .constructors
+                            .iter()
+                            .find(|(_, constructor)| constructor.id() == id)
+                            .map(|(_, constructor)| Setup::Constructor(*constructor))
+                    }
+                    _ => None,
+                };
+            }
+            node = parent;
+        }
+    }
+
+    /// The values of a local or a parameter where `used` reads it: see
+    /// [`Self::values`].
+    fn flowing(
+        &self,
+        variable: VariableIndex,
+        declared: &Variable<'tree>,
+        used: Node<'_>,
+    ) -> Option<Reading<'tree>> {
+        let place = used.start_byte();
+        let changes = self.changes.get(&variable).map_or(&[][..], Vec::as_slice);
+        let places = changes
+            .len()
+            .saturating_add(usize::from(declared.initializer.is_some()))
+            .saturating_add(usize::from(declared.entry.is_some()));
+        if places > MAX_DEFINITIONS {
+            return None;
+        }
+        let mut given = Vec::with_capacity(places);
+        // A parameter's own value is given where its method's body starts.
+        if let Some(entry) = declared.entry {
+            given.push(Given {
+                value: None,
+                range: entry.start_byte()..entry.start_byte(),
+                overwrite: None,
+            });
+        }
+        if let Some(value) = declared.initializer {
+            given.push(Given {
+                value: Some(value),
+                range: value.byte_range(),
+                overwrite: None,
+            });
+        }
+        for index in changes {
+            let assignment = self.names.assignments.get(index.0)?;
+            // A read in the value of its own assignment runs before the
+            // assignment stores it.
+            if (assignment.target.start_byte()..assignment.end).contains(&place) {
+                continue;
+            }
+            if assignment.end > place {
+                return None;
+            }
+            given.push(Given {
+                value: Some(assignment.value?),
+                range: assignment.target.start_byte()..assignment.end,
+                overwrite: assignment.overwrite,
+            });
+        }
+        let kept = given.iter().filter(|earlier| {
+            !given.iter().any(|later| {
+                later
+                    .overwrite
+                    .is_some_and(|overwrite| overwrite.replaces(&earlier.range, place))
+            })
+        });
+        let mut reading = Reading::default();
+        for kept in kept {
+            match kept.value {
+                Some(value) => reading.values.push(value),
+                None => reading.is_open = true,
+            }
+        }
+        let around = Ancestors::of(used)?;
+        for value in &reading.values {
+            if !around.reached_from(*value)? {
+                return None;
+            }
+        }
+        Some(reading)
     }
 
     /// The method of this file that the call `call` runs, when that is
@@ -1029,7 +1585,11 @@ impl<'tree> Resolved<'tree> {
         if method.has_superclass && count > 0 {
             return None;
         }
-        let in_own_body = || self.innermost_body(call.start_byte()) == Some(&method.members);
+        let in_own_body = || {
+            self.names
+                .innermost_body(call.start_byte())
+                .is_some_and(|(body, _)| *body == method.members)
+        };
         let reaches = match call.child_by_field_name("object") {
             None => in_own_body(),
             Some(object) if object.kind() == "this" => in_own_body(),
@@ -1044,14 +1604,19 @@ impl<'tree> Resolved<'tree> {
         (method.is_fixed && method.body.is_some() && reaches).then_some(method)
     }
 
-    /// The innermost type body around `place`. Bodies nest, so it is the
-    /// one around it that starts last.
-    fn innermost_body(&self, place: usize) -> Option<&Range<usize>> {
+    /// The field `access`, written `this.name`, refers to: one of that name
+    /// in the innermost class around it, when that class has a name.
+    pub(crate) fn this_field(&self, access: Node<'_>, source: &[u8]) -> Option<VariableIndex> {
+        let object = access.child_by_field_name("object")?;
+        let field = access.child_by_field_name("field")?;
+        if object.kind() != "this" || field.kind() != "identifier" {
+            return None;
+        }
+        let (_, owner) = self.names.innermost_body(access.start_byte())?;
         self.names
-            .bodies
-            .iter()
-            .filter(|body| body.contains(&place))
-            .max_by_key(|body| body.start)
+            .fields
+            .get(&((*owner)?, text(field, source)))
+            .copied()
     }
 
     /// The local `value` is the one value of, when it is given to one.
@@ -1073,14 +1638,76 @@ impl<'tree> Resolved<'tree> {
         (declared.kind == VariableKind::Local && assigned == 1).then_some(variable)
     }
 
-    /// The constant `Type.FIELD` names, with `first` the use of the first
-    /// type name and `types` all the type names written before the field,
-    /// outermost first: `["Outer", "Inner"]`.
+    /// Marks each assignment whose value reads, as `Type.NAME`, the
+    /// `static` field it assigns, given what each path's first name means
+    /// as a variable, in the order of `paths`.
+    fn mark_path_reads(
+        &mut self,
+        paths: &[PathUse<'tree>],
+        meanings: &[Option<VariableIndex>],
+        source: &[u8],
+    ) {
+        for ((index, path, first), meaning) in paths.iter().zip(meanings) {
+            let Some((types, field)) = path_parts(*path, source).filter(|_| meaning.is_none())
+            else {
+                continue;
+            };
+            let read = self.static_at_path(*first, &types, &field);
+            let assigned = self.assigned.get(index.0).copied().flatten();
+            if read.is_some()
+                && read == assigned
+                && let Some(assignment) = self.names.assignments.get_mut(index.0)
+            {
+                assignment.reads_itself = true;
+            }
+        }
+    }
+
+    /// Records each assignment to a path, given what its first name means
+    /// as a variable, in the order of `paths`: as a change to the `static`
+    /// field `Type.NAME` names, or, when it names none, such as a field of
+    /// another object, as making every field of its name able to hold a
+    /// value not shown.
+    fn assign_paths(
+        &mut self,
+        paths: &[PathUse<'tree>],
+        meanings: &[Option<VariableIndex>],
+        source: &[u8],
+    ) {
+        for ((index, path, first), meaning) in paths.iter().zip(meanings) {
+            let Some((types, field)) = path_parts(*path, source) else {
+                continue;
+            };
+            // A variable of the first name is what it means, not a type.
+            let variable = meaning
+                .is_none()
+                .then(|| self.static_at_path(*first, &types, &field))
+                .flatten();
+            match variable {
+                Some(variable) => {
+                    if let Some(slot) = self.assigned.get_mut(index.0) {
+                        *slot = Some(variable);
+                    }
+                    let changes = self.changes.entry(variable).or_default();
+                    changes.push(*index);
+                    changes.sort_by_key(|change| change.0);
+                }
+                None => {
+                    self.names.assigned_elsewhere.insert(field);
+                }
+            }
+        }
+    }
+
+    /// The `static` field `Type.FIELD` names, a constant or not, with
+    /// `first` the use of the first type name and `types` all the type
+    /// names written before the field, outermost first: `["Outer",
+    /// "Inner"]`.
     ///
     /// The first name must mean a type of this file where it is written,
     /// as a simple type name does in Java; each later one is a member of
     /// the type before it.
-    pub(crate) fn constant_at_path(
+    pub(crate) fn static_at_path(
         &self,
         first: Node<'_>,
         types: &[String],
@@ -1095,7 +1722,12 @@ impl<'tree> Resolved<'tree> {
         }
         let variable = *self.names.fields.get(&(owner, field.to_owned()))?;
         let declared = self.declared(variable)?;
-        (declared.kind == VariableKind::Constant).then_some(variable)
+        let is_static = match declared.kind {
+            VariableKind::Constant => true,
+            VariableKind::Field => declared.is_static,
+            _ => false,
+        };
+        is_static.then_some(variable)
     }
 
     /// How reports name a field: `Crypto.TRANSFORMATION`, or
@@ -1211,9 +1843,19 @@ fn overwrite<'tree>(frames: &[Frame<'tree>]) -> Option<Overwrite<'tree>> {
         .peek()
         .filter(|_| block.kind() == "switch_block_statement_group")
         .map(|frame| frame.node);
+    let mut try_body = None;
+    let mut below = block;
     for frame in up {
         match frame.node.kind() {
-            "try_statement" | "try_with_resources_statement" => return None,
+            // Only a `try` whose body holds the assignment catches what is
+            // thrown before it; one whose `catch` or `finally` holds it
+            // does not.
+            "try_statement" | "try_with_resources_statement"
+                if frame.node.child_by_field_name("body") == Some(below) =>
+            {
+                try_body = Some(below);
+                break;
+            }
             // A `try` around these does not catch what their code throws
             // where it runs.
             "method_declaration"
@@ -1223,11 +1865,13 @@ fn overwrite<'tree>(frames: &[Frame<'tree>]) -> Option<Overwrite<'tree>> {
             | "class_body" => break,
             _ => {}
         }
+        below = frame.node;
     }
     Some(Overwrite {
         statement,
         block,
         groups,
+        try_body,
     })
 }
 
@@ -1276,11 +1920,106 @@ fn jumps_out(block: Node<'_>, from: usize, to: usize) -> bool {
     false
 }
 
+/// Whether the code of `block` before `to` can return, outside the lambdas
+/// and classes in it. Code too long to look through is taken to return.
+fn returns_before(block: Node<'_>, to: usize) -> bool {
+    let mut pending = vec![block];
+    let mut looked = 0_usize;
+    while let Some(node) = pending.pop() {
+        looked = looked.saturating_add(1);
+        if looked > MAX_JUMP_SEARCH {
+            return true;
+        }
+        match node.kind() {
+            "return_statement" => return true,
+            "lambda_expression" | "class_body" => continue,
+            _ => {}
+        }
+        let mut walker = node.walk();
+        pending.extend(
+            node.named_children(&mut walker)
+                .filter(|child| child.start_byte() < to),
+        );
+    }
+    false
+}
+
 /// Whether a `break` or `continue` names a label.
 fn is_labeled(jump: Node<'_>) -> bool {
     let mut walker = jump.walk();
     jump.named_children(&mut walker)
         .any(|child| child.kind() == "identifier")
+}
+
+/// What in `code` may read what an assignment of `code` to `name`
+/// assigns.
+#[derive(Debug, Default)]
+struct SameNames<'tree> {
+    /// Whether it surely does: it holds `this.name`, or is too long to look
+    /// through.
+    surely: bool,
+    /// The plain identifiers `name`, which do when they mean it.
+    plain: Vec<Node<'tree>>,
+    /// The paths of plain names that end in `name`, which do when they are
+    /// `Type.name` for the same `static` field. Another object's `name` is
+    /// a field of an object set up already.
+    paths: Vec<Node<'tree>>,
+}
+
+/// What in `code` may read what an assignment of `code` to `name` assigns.
+fn same_names<'tree>(code: Node<'tree>, name: &str, source: &[u8]) -> SameNames<'tree> {
+    let mut found = SameNames::default();
+    let mut pending = vec![code];
+    let mut looked = 0_usize;
+    while let Some(node) = pending.pop() {
+        looked = looked.saturating_add(1);
+        if looked > MAX_JUMP_SEARCH {
+            found.surely = true;
+            return found;
+        }
+        let is_name = |part: Option<Node<'_>>| part.is_some_and(|part| text(part, source) == name);
+        match node.kind() {
+            "field_access" => {
+                let object = node.child_by_field_name("object");
+                if is_name(node.child_by_field_name("field")) {
+                    if object.is_some_and(|object| object.kind() == "this") {
+                        found.surely = true;
+                        return found;
+                    }
+                    if leftmost(node).is_some() {
+                        found.paths.push(node);
+                    }
+                }
+                // What follows the dot is a member, not a name in scope.
+                pending.extend(object);
+                continue;
+            }
+            "method_invocation" => {
+                pending.extend(node.child_by_field_name("object"));
+                pending.extend(node.child_by_field_name("arguments"));
+                continue;
+            }
+            "identifier" if text(node, source) == name => found.plain.push(node),
+            _ => {}
+        }
+        let mut walker = node.walk();
+        pending.extend(node.named_children(&mut walker));
+    }
+    found
+}
+
+/// Whether a constructor starts by calling another of its class, as
+/// `this(…)`, which then sets up the object.
+fn delegates(constructor: Node<'_>) -> bool {
+    let Some(body) = constructor.child_by_field_name("body") else {
+        return false;
+    };
+    let mut walker = body.walk();
+    body.named_children(&mut walker)
+        .find(|child| !child.is_extra())
+        .filter(|first| first.kind() == "explicit_constructor_invocation")
+        .and_then(|call| call.child_by_field_name("constructor"))
+        .is_some_and(|called| called.kind() == "this")
 }
 
 /// The number of parameters a method's `formal_parameters` declare;
@@ -1335,6 +2074,49 @@ fn has_modifiers(node: Node<'_>, wanted: &[&str]) -> bool {
 }
 
 /// The source text of `node`; bytes that are not UTF-8 become U+FFFD.
+/// The first name of a path of plain names, `Outer` in `Outer.Inner.NAME`,
+/// when the path is no longer than a constant's can be.
+pub(crate) fn leftmost(path: Node<'_>) -> Option<Node<'_>> {
+    let mut current = path;
+    for _ in 0..=MAX_PATH_TYPES {
+        match current.kind() {
+            "identifier" => return Some(current),
+            "field_access" => current = current.child_by_field_name("object")?,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The type names and the field of a path such as `Outer.Inner.NAME`.
+pub(crate) fn path_parts(path: Node<'_>, source: &[u8]) -> Option<(Vec<String>, String)> {
+    let field = path.child_by_field_name("field")?;
+    if field.kind() != "identifier" {
+        return None;
+    }
+    let mut types = Vec::new();
+    let mut current = path.child_by_field_name("object")?;
+    loop {
+        if types.len() >= MAX_PATH_TYPES {
+            return None;
+        }
+        match current.kind() {
+            "identifier" => {
+                types.push(text(current, source));
+                break;
+            }
+            "field_access" => {
+                let part = current.child_by_field_name("field")?;
+                types.push(text(part, source));
+                current = current.child_by_field_name("object")?;
+            }
+            _ => return None,
+        }
+    }
+    types.reverse();
+    Some((types, text(field, source)))
+}
+
 fn text(node: Node<'_>, source: &[u8]) -> String {
     String::from_utf8_lossy(source.get(node.byte_range()).unwrap_or_default()).into_owned()
 }

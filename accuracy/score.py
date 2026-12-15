@@ -276,12 +276,17 @@ def alerts(sarif, cbom):
     return calls
 
 
+# A default names the algorithm too: the one the code passes unless it is
+# given another, which is a call to check like any other.
+NAMED = (["high"], ["default"])
+
+
 def fine_calls(cbom):
-    """The calls rated `fine` that name their algorithm."""
+    """The calls rated `fine` that name their algorithm, plainly or as a default."""
     calls = []
     for path, line, component, occurrence, call in occurrences(cbom):
         props = properties(component)
-        if not call or props["shorline:confidence"] != ["high"] or props["shorline:verdict"] != ["fine"]:
+        if not call or props["shorline:confidence"] not in NAMED or props["shorline:verdict"] != ["fine"]:
             continue
         rules = [rule for rule in props["shorline:rule"] if rule != NAME_CONSTANT_RULE]
         calls.append({

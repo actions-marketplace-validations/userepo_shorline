@@ -80,6 +80,7 @@ SEAL = "src/main/java/org/harborline/Seal.java"
 LEDGER = "src/main/java/org/harborline/Ledger.java"
 VAULT = "src/main/java/org/harborline/Vault.java"
 SEAL_TEST = "src/test/java/org/harborline/SealTest.java"
+PLAIN = "src/main/java/org/harborline/Plain.java"
 
 CBOM = {
     "metadata": {"tools": {"components": [{"type": "application", "name": "shorline", "version": "9.9.9"}]}},
@@ -317,6 +318,20 @@ class DrawTest(Fixture):
         (self.scans / "harbor.cdx.json").write_text(json.dumps(cbom), encoding="utf-8")
         code, _, err = self.draw()
         self.assertEqual(code, 0, err)
+
+    def test_a_fine_call_named_as_a_default_is_drawn_and_one_not_named_is_not(self):
+        cbom = json.loads(json.dumps(CBOM))
+        cbom["components"].append(component("AES-CBC-NoPadding", "fine", ["java/jca/cipher"], [
+            (PLAIN, 2, "Cipher.getInstance", "Cipher.getInstance(algorithm);"),
+        ], confidence="default"))
+        cbom["components"].append(component("unknown", "unknown", ["java/jca/cipher"], [
+            (PLAIN, 2, "Cipher.getInstance", "Cipher.getInstance(other);"),
+        ], confidence="medium"))
+        (self.scans / "harbor.cdx.json").write_text(json.dumps(cbom), encoding="utf-8")
+        code, _, err = self.draw()
+        self.assertEqual(code, 0, err)
+        fine = [row["algorithm"] for row in self.rows("precision.tsv") if row["group"] == "fine"]
+        self.assertEqual(sorted(fine), ["AES-CBC-NoPadding", "SHA-256"])
 
     def test_a_constant_that_reads_as_a_call_stops_the_draw(self):
         cbom = json.loads(json.dumps(CBOM))

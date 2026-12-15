@@ -14,7 +14,8 @@ use tree_sitter::{Language, Node, Parser};
 use crate::names::{NameTable, Named, hash_digest};
 use crate::rules::{self, AlgorithmSource, ClassName, FACTORY_METHOD, Rule, RuleError, Target};
 use crate::scope::{
-    Frame, MAX_PATH_TYPES, Names, Resolved, VariableIndex, VariableKind, qualified_name,
+    Frame, Method, Names, Resolved, VariableIndex, VariableKind, leftmost, path_parts,
+    qualified_name,
 };
 
 /// The longest matched source text a finding carries, in characters.
@@ -177,6 +178,9 @@ enum Calls {
 struct Values {
     texts: Vec<String>,
     constants: Vec<VariableIndex>,
+    /// Whether it can also hold a name given where this file does not
+    /// show, so that each of `texts` is a default.
+    is_open: bool,
 }
 
 /// A match, by its place among the file's matches, which is also the
@@ -387,10 +391,17 @@ impl Analyzer {
             .enumerate()
             .map(|(index, found)| (found.candidate.node.id(), MatchIndex(index)))
             .collect();
+        // A generator whose name is a default may run another algorithm.
         let several: HashSet<MatchIndex> = others
             .iter()
+            .zip(&findings)
             .enumerate()
-            .filter(|(_, rest)| !rest.is_empty())
+            .filter(|(_, (rest, first))| {
+                !rest.is_empty()
+                    || first
+                        .as_ref()
+                        .is_some_and(|(_, first)| first.confidence == Confidence::Default)
+            })
             .map(|(index, _)| MatchIndex(index))
             .collect();
         file.assemble(&matches, &by_match, &mut findings, &mut used_constants);
@@ -676,6 +687,12 @@ impl<'tree> File<'_, 'tree> {
                     // call whose algorithm is not known.
                     Some(values) => {
                         used_constants.extend(values.constants);
+                        // A name other code can replace is the default.
+                        let confidence = if values.is_open {
+                            Confidence::Default
+                        } else {
+                            Confidence::High
+                        };
                         // Two spellings of one name, such as `SHA-1` and
                         // `SHA1`, are one algorithm and one finding.
                         let mut named: Vec<Named> = Vec::with_capacity(values.texts.len());
@@ -685,7 +702,7 @@ impl<'tree> File<'_, 'tree> {
                                 named.push(one);
                             }
                         }
-                        (named, Confidence::High)
+                        (named, confidence)
                     }
                     None => (Vec::new(), Confidence::Medium),
                 }
@@ -973,9 +990,9 @@ impl<'tree> File<'_, 'tree> {
     /// A generator is followed through a local given that one value, in
     /// the same file. Its initializer calls must all set the same thing:
     /// where two disagree, or one passes something that cannot be read,
-    /// nothing is added. A generator whose name can be one of `several`
-    /// takes nothing: a size that fits one of its algorithms may not fit
-    /// another.
+    /// nothing is added. A generator in `several`, whose name can be one
+    /// of several or is a default, takes nothing: a size that fits one of
+    /// its algorithms may not fit another.
     fn initialize(
         &self,
         matches: &[Match<'tree>],
@@ -1185,7 +1202,7 @@ impl<'tree> File<'_, 'tree> {
     }
 
     /// The text the argument at `index` fixes, when [`Self::values`]
-    /// reads exactly one.
+    /// reads exactly one and it is not a default.
     fn text_argument(
         &self,
         arguments: Node<'_>,
@@ -1195,8 +1212,9 @@ impl<'tree> File<'_, 'tree> {
         let Values {
             mut texts,
             constants,
+            is_open,
         } = self.values(argument(arguments, index)?)?;
-        if texts.len() != 1 {
+        if texts.len() != 1 || is_open {
             return None;
         }
         used_constants.extend(constants);
@@ -1206,18 +1224,25 @@ impl<'tree> File<'_, 'tree> {
     /// Every name `given` can hold, when each is written in this file.
     ///
     /// A name is a string literal, or what a name of this file holds: a
-    /// constant, or a local, with each value it can have where it is read
-    /// (see `Resolved::values`). Either branch of a `?:` can be taken. A
-    /// call to a method of this file gives what each of its `return`s
-    /// gives, when the call is sure to run that method; what another
-    /// method returns there is not followed. `null` gives no name, and
-    /// neither does a method that only throws.
+    /// constant, a local, a parameter or a field, with each value it can
+    /// have where it is read (see `Resolved::values`). Either branch of a
+    /// `?:` can be taken. A call to a method of this file gives what each
+    /// of its `return`s gives, when the call is sure to run that method;
+    /// what another method returns there is not followed. `null` gives no
+    /// name, and neither does a method that only throws.
     ///
-    /// `None` when any value is something else, or there are more than
-    /// [`MAX_VALUES`] names.
+    /// A value that cannot be read, such as what a method of another file
+    /// returns, does not hide the names that can: it makes them open, as
+    /// what a parameter comes in with does. Each open name is a default,
+    /// which the code can pass unless something not shown here gives
+    /// another.
+    ///
+    /// `None` when no name can be read, or there are more than
+    /// [`MAX_VALUES`].
     fn values(&self, given: Node<'_>) -> Option<Values> {
         let mut values = Values::default();
         let mut pending = vec![(given, 0_usize, Calls::Follow)];
+        let mut read = HashSet::new();
         let mut looked = 0_usize;
         while let Some((node, hops, calls)) = pending.pop() {
             looked = looked.saturating_add(1);
@@ -1226,7 +1251,7 @@ impl<'tree> File<'_, 'tree> {
             }
             let node = unwrapped(node);
             // Pushed last to first, so values come in the order of the file.
-            let next: Vec<Node<'_>> = match node.kind() {
+            let next: Option<Vec<Node<'_>>> = match node.kind() {
                 "string_literal" => {
                     let text = literal_text(node, self.source)?;
                     if !values.texts.contains(&text) {
@@ -1247,18 +1272,37 @@ impl<'tree> File<'_, 'tree> {
                     );
                     continue;
                 }
-                "identifier" | "field_access" => {
-                    let variable = self.variable_named(node)?;
-                    let declared = self.resolved.declared(variable)?;
-                    if declared.kind == VariableKind::Constant {
-                        values.constants.push(variable);
+                "identifier" | "field_access" => match self.variable_named(node) {
+                    // Declared elsewhere: a value not shown here.
+                    None => None,
+                    // Read here before, as a field that keeps its own value
+                    // reads itself again: nothing new.
+                    Some(_) if !read.insert((node.id(), calls == Calls::Follow)) => continue,
+                    Some(variable) => {
+                        if self
+                            .resolved
+                            .declared(variable)
+                            .is_some_and(|declared| declared.kind == VariableKind::Constant)
+                        {
+                            values.constants.push(variable);
+                        }
+                        // A name of this file whose values cannot be read
+                        // where it is, as when it is assigned again after
+                        // the read, may hold another name of this file.
+                        let reading = self.resolved.values(variable, node)?;
+                        values.is_open |= reading.is_open;
+                        Some(reading.values)
                     }
-                    self.resolved.values(variable, node)?
-                }
-                "method_invocation" if calls == Calls::Follow => {
-                    self.resolved.own_method(node, self.source)?.returns()
-                }
-                _ => return None,
+                },
+                "method_invocation" if calls == Calls::Follow => self
+                    .resolved
+                    .own_method(node, self.source)
+                    .map(Method::returns),
+                _ => None,
+            };
+            let Some(next) = next else {
+                values.is_open = true;
+                continue;
             };
             if hops >= MAX_VALUE_HOPS {
                 return None;
@@ -1274,8 +1318,8 @@ impl<'tree> File<'_, 'tree> {
         (!values.texts.is_empty()).then_some(values)
     }
 
-    /// The number `given` fixes: an integer literal, or one held in a
-    /// same-file constant or in a local with one value where it is read.
+    /// The number `given` fixes: an integer literal, or one held in a name
+    /// of this file that can hold only that number where it is read.
     ///
     /// Unlike a name, it is not followed further: a local that holds a
     /// constant, or a call to a method, gives no number.
@@ -1352,6 +1396,13 @@ impl<'tree> File<'_, 'tree> {
     fn variable_named(&self, given: Node<'_>) -> Option<VariableIndex> {
         match given.kind() {
             "identifier" => self.resolved.variable(given),
+            "field_access"
+                if given
+                    .child_by_field_name("object")
+                    .is_some_and(|object| object.kind() == "this") =>
+            {
+                self.resolved.this_field(given, self.source)
+            }
             "field_access" => {
                 let (types, field) = path_parts(given, self.source)?;
                 // The first part must name a type: a variable of that name
@@ -1360,7 +1411,7 @@ impl<'tree> File<'_, 'tree> {
                 if self.resolved.variable(first).is_some() {
                     return None;
                 }
-                self.resolved.constant_at_path(first, &types, &field)
+                self.resolved.static_at_path(first, &types, &field)
             }
             _ => None,
         }
@@ -1766,49 +1817,6 @@ fn name_used(given: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-/// The first name of a path of plain names, `Outer` in `Outer.Inner.NAME`,
-/// when the path is no longer than a constant's can be.
-fn leftmost(path: Node<'_>) -> Option<Node<'_>> {
-    let mut current = path;
-    for _ in 0..=MAX_PATH_TYPES {
-        match current.kind() {
-            "identifier" => return Some(current),
-            "field_access" => current = current.child_by_field_name("object")?,
-            _ => return None,
-        }
-    }
-    None
-}
-
-/// The type names and the field of a path such as `Outer.Inner.NAME`.
-fn path_parts(path: Node<'_>, source: &[u8]) -> Option<(Vec<String>, String)> {
-    let field = path.child_by_field_name("field")?;
-    if field.kind() != "identifier" {
-        return None;
-    }
-    let mut types = Vec::new();
-    let mut current = path.child_by_field_name("object")?;
-    loop {
-        if types.len() >= MAX_PATH_TYPES {
-            return None;
-        }
-        match current.kind() {
-            "identifier" => {
-                types.push(text(current, source).into_owned());
-                break;
-            }
-            "field_access" => {
-                let part = current.child_by_field_name("field")?;
-                types.push(text(part, source).into_owned());
-                current = current.child_by_field_name("object")?;
-            }
-            _ => return None,
-        }
-    }
-    types.reverse();
-    Some((types, text(field, source).into_owned()))
-}
-
 /// The text of a plain string literal, when it can be a name.
 ///
 /// `None` for a text block, a literal with an escape in it, an empty
@@ -1886,7 +1894,7 @@ mod tests {
     use shorline_core::{Function, Primitive};
 
     use super::*;
-    use crate::scope::MAX_DEFINITIONS;
+    use crate::scope::{MAX_DEFINITIONS, MAX_PATH_TYPES};
 
     fn scan(source: &str) -> Scan {
         Analyzer::new()
@@ -2655,19 +2663,14 @@ class A {
         let source = r#"import javax.crypto.Cipher;
 class Other { static final String NAME = "AES"; }
 class A {
-    static String changeable = "AES";
-    final String perInstance = "AES";
     static final String COMPUTED = "AES".trim();
     static final String JOINED = "AES" + "/GCM/NoPadding";
     void grown() throws Exception { String name = "AES"; name += "/GCM/NoPadding"; Cipher.getInstance(name); }
     void late() throws Exception { String name; Cipher.getInstance(name); name = "AES"; }
     void compounded() throws Exception { String name; name += "AES"; Cipher.getInstance(name); }
     void fields() throws Exception {
-        Cipher.getInstance(changeable);
-        Cipher.getInstance(perInstance);
         Cipher.getInstance(COMPUTED);
         Cipher.getInstance(JOINED);
-        Cipher.getInstance(this.perInstance);
         Cipher.getInstance(Elsewhere.NAME);
     }
     void shadowedType() throws Exception { String Other = ""; Cipher.getInstance(Other.NAME); }
@@ -2677,7 +2680,7 @@ class A {
             .into_iter()
             .filter(|(_, _, kind)| *kind == FindingKind::SourceCall)
             .collect();
-        assert_eq!(unknown.len(), 10, "{unknown:?}");
+        assert_eq!(unknown.len(), 7, "{unknown:?}");
         for (name, confidence, _) in unknown {
             assert_eq!(name, "unknown");
             assert_eq!(confidence, Confidence::Medium);
@@ -2974,18 +2977,13 @@ class A {
     fn a_name_that_may_hold_another_value_stays_unknown() {
         let source = r#"import javax.crypto.Cipher;
 class A {
-    void parameter(boolean b, String given) throws Exception {
-        String name = "AES";
-        if (b) { name = given; }
-        Cipher.getInstance(name);
-    }
     void afterTheCall(boolean b) throws Exception {
         String name = "AES";
         for (int i = 0; i < 2; i++) { Cipher.getInstance(name); name = "DES"; }
     }
     void otherBranch(boolean b) throws Exception {
-        String name;
-        if (b) { name = "DES"; } else { name = "AES"; Cipher.getInstance(name); }
+        String name = "AES";
+        if (b) { name = "DES"; } else { Cipher.getInstance(name); }
     }
     void otherCase(int k) throws Exception {
         String name = "AES";
@@ -2994,25 +2992,11 @@ class A {
             default: Cipher.getInstance(name);
         }
     }
-    void caught() throws Exception {
-        String name = "DES";
-        try { name = pick(); name = "AES"; } catch (RuntimeException e) { }
-        Cipher.getInstance(name);
-    }
-    void jumped(boolean b) throws Exception {
-        String name = "AES";
-        for (int i = 0; i < 2; i++) {
-            name = pick();
-            if (b) break;
-            name = "AES";
-        }
-        Cipher.getInstance(name);
-    }
     void many(int k) throws Exception {
         Cipher.getInstance(k == 0 ? "A0" : k == 1 ? "A1" : k == 2 ? "A2" : k == 3 ? "A3"
             : k == 4 ? "A4" : k == 5 ? "A5" : k == 6 ? "A6" : k == 7 ? "A7" : "A8");
     }
-    void calls(boolean b) throws Exception {
+    void calls() throws Exception {
         Cipher.getInstance(replaceable());
         Cipher.getInstance(twoLevels());
         Cipher.getInstance(overloaded(1));
@@ -3020,7 +3004,7 @@ class A {
         Cipher.getInstance(nothing());
         Cipher.getInstance(varargs("x"));
         Cipher.getInstance(chosen("x"));
-        Cipher.getInstance(b ? "AES" : fromLibrary());
+        Cipher.getInstance(fromLibrary());
     }
     String replaceable() { return "AES"; }
     private static String twoLevels() { return fixed(); }
@@ -3032,14 +3016,13 @@ class A {
     private static String chosen(int strength) { return "DES"; }
     private static String chosen(String... hints) { return "AES"; }
     private native String fromLibrary();
-    private static String pick() { return System.getProperty("cipher"); }
 }
 "#;
         let unknown: Vec<(String, Confidence, FindingKind)> = found(source)
             .into_iter()
             .filter(|(_, _, kind)| *kind == FindingKind::SourceCall)
             .collect();
-        assert_eq!(unknown.len(), 15, "{unknown:?}");
+        assert_eq!(unknown.len(), 12, "{unknown:?}");
         for (name, confidence, _) in unknown {
             assert_eq!(name, "unknown");
             assert_eq!(confidence, Confidence::Medium);
@@ -3109,6 +3092,583 @@ class A {
         ));
         assert_eq!(names_seen(&direct), ["AES", "DES"]);
         assert_eq!(names_seen(&through), ["unknown"]);
+    }
+
+    /// The name and confidence of each finding.
+    fn read(source: &str) -> Vec<(String, Confidence)> {
+        found(source)
+            .into_iter()
+            .map(|(name, confidence, _)| (name, confidence))
+            .collect()
+    }
+
+    fn default(name: &str) -> (String, Confidence) {
+        (name.to_owned(), Confidence::Default)
+    }
+
+    fn sure(name: &str) -> (String, Confidence) {
+        (name.to_owned(), Confidence::High)
+    }
+
+    fn unknown() -> (String, Confidence) {
+        ("unknown".to_owned(), Confidence::Medium)
+    }
+
+    #[test]
+    fn a_parameter_given_a_fallback_gives_it_as_a_default() {
+        let source = r#"import java.security.KeyPairGenerator;
+import javax.crypto.Cipher;
+class Store {
+    private static final String FALLBACK = "AES/CBC/NoPadding";
+    void init(String algorithm) throws Exception {
+        if (algorithm == null) algorithm = FALLBACK;
+        Cipher.getInstance(algorithm);
+    }
+    void chosen(String algorithm) throws Exception {
+        Cipher.getInstance(algorithm != null ? algorithm : "AES/GCM/NoPadding");
+    }
+    void replaced(String algorithm) throws Exception {
+        algorithm = "DES";
+        Cipher.getInstance(algorithm);
+    }
+    void plain(String algorithm) throws Exception {
+        Cipher.getInstance(algorithm);
+    }
+    void copied(String algorithm, boolean b) throws Exception {
+        String name = "RC4";
+        if (b) { name = algorithm; }
+        Cipher.getInstance(name);
+    }
+    void generator(String algorithm) throws Exception {
+        switch (algorithm) {
+            case "EC": break;
+            default: algorithm = "RSA"; break;
+        }
+        KeyPairGenerator g = KeyPairGenerator.getInstance(algorithm);
+        g.initialize(2048);
+    }
+}
+"#;
+        assert_eq!(
+            read(source),
+            [
+                default("AES-CBC-NoPadding"),
+                default("AES-GCM"),
+                sure("DES"),
+                unknown(),
+                default("RC4"),
+                default("RSA"),
+            ]
+        );
+        // A generator given another algorithm may not take the size.
+        let sizes: Vec<Option<u32>> = scan(source)
+            .findings
+            .iter()
+            .map(|finding| finding.parameters.key_size)
+            .collect();
+        assert_eq!(sizes.last(), Some(&None));
+    }
+
+    #[test]
+    fn a_field_holds_what_it_starts_with_and_what_the_file_assigns_it() {
+        let source = r#"import java.security.MessageDigest;
+import javax.crypto.Cipher;
+class Builder {
+    private String keyAlgorithm;
+    private String transformation;
+    private String digest = "SHA-256";
+    private final String fixed = "AES";
+    private String shadowed;
+    static String shared = "SHA-512";
+    String visible = "SHA-384";
+    private String grown = "MD5";
+    private String copied = "SHA-1";
+    Builder keyAlgorithm(String keyAlgorithm) { this.keyAlgorithm = keyAlgorithm; return this; }
+    void legacy() { keyAlgorithm = "PBEWithMD5AndDES"; }
+    void build() throws Exception {
+        if (keyAlgorithm == null) { keyAlgorithm = "PBEWithHmacSHA1AndAES_128"; }
+        if (transformation == null) { transformation = keyAlgorithm; }
+        Cipher.getInstance(transformation);
+        MessageDigest.getInstance(digest);
+        Cipher.getInstance(fixed);
+        Cipher.getInstance(this.fixed);
+        MessageDigest.getInstance(shadowed);
+        MessageDigest.getInstance(shared);
+        MessageDigest.getInstance(visible);
+        MessageDigest.getInstance(grown);
+        MessageDigest.getInstance(copied);
+        new Runnable() {
+            public void run() { try { Cipher.getInstance(this.fixed); } catch (Exception e) { } }
+        };
+    }
+    void set() { String shadowed = "MD5"; this.shadowed = "SHA-224"; }
+    void grow() { grown += "x"; }
+    void copy(Builder other) { other.copied = "MD2"; }
+}
+"#;
+        // A field can be set before the call by another method, so every
+        // value the file assigns it counts, in whatever order. One that
+        // code in another file can assign, or that the file assigns
+        // through another object, also holds what that code gives it.
+        assert_eq!(
+            read(source),
+            [
+                default("PBEWithMD5AndDES"),
+                default("PBEWithHmacSHA1AndAES_128"),
+                sure("SHA-256"),
+                sure("AES"),
+                sure("AES"),
+                sure("SHA-224"),
+                default("SHA-512"),
+                default("SHA-384"),
+                unknown(),
+                default("SHA-1"),
+                unknown(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_field_value_that_setting_up_always_replaces_is_left_out() {
+        let source = r#"import java.security.MessageDigest;
+class Hasher {
+    private String algorithm = "MD5";
+    Hasher() { algorithm = "SHA-256"; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Configured {
+    private String algorithm = "MD5";
+    Configured(String algorithm) { this.algorithm = algorithm; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Initialized {
+    private String algorithm = "MD5";
+    { algorithm = "SHA-512"; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Delegating {
+    private String algorithm = "MD5";
+    Delegating() { this("SHA-384"); }
+    Delegating(String algorithm) { this.algorithm = algorithm; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Settings {
+    private static String algorithm = "MD5";
+    static { algorithm = "SHA-224"; }
+    static void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Partly {
+    private String algorithm = "MD5";
+    Partly() { }
+    Partly(String algorithm) { this.algorithm = algorithm; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Early {
+    private String algorithm = "MD2";
+    Early(boolean b) { if (b) { return; } algorithm = "SHA-256"; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Shared {
+    private static String algorithm = "SHA-1";
+    Shared() { algorithm = "SHA-256"; }
+    static void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+"#;
+        // A constructor that may return first, a `static` field set by a
+        // constructor, and a class made without the assignment all leave
+        // the first value seen.
+        assert_eq!(
+            read(source),
+            [
+                sure("SHA-256"),
+                unknown(),
+                sure("SHA-512"),
+                unknown(),
+                sure("SHA-224"),
+                default("MD5"),
+                sure("MD2"),
+                sure("SHA-256"),
+                sure("SHA-1"),
+                sure("SHA-256"),
+            ]
+        );
+    }
+
+    #[test]
+    fn setting_up_sees_a_field_value_until_an_assignment_before_it_replaces_it() {
+        let source = r#"import java.security.MessageDigest;
+class Copied {
+    private String algorithm = "MD2";
+    private String copy = algorithm;
+    Copied() { algorithm = "SHA-256"; }
+    void a() throws Exception { MessageDigest.getInstance(copy); }
+}
+class Blocked {
+    private String algorithm = "SHA-1";
+    { MessageDigest.getInstance(algorithm); }
+    Blocked() { algorithm = "SHA-384"; }
+}
+class ReadFirst {
+    private String algorithm = "MD5";
+    ReadFirst(String given) throws Exception {
+        MessageDigest.getInstance(algorithm);
+        algorithm = given;
+    }
+}
+class ReadAfter {
+    private String algorithm = "MD5";
+    ReadAfter() throws Exception {
+        algorithm = "SHA-256";
+        MessageDigest.getInstance(algorithm);
+    }
+}
+class Statics {
+    private static String algorithm = "MD5";
+    static { MessageDigest.getInstance(algorithm); }
+    static { algorithm = "SHA-224"; }
+    static { MessageDigest.getInstance(algorithm); }
+}
+class Later {
+    private String algorithm = "MD2";
+    private final Runnable digest = () -> MessageDigest.getInstance(algorithm);
+    Later() { algorithm = "SHA-512"; }
+}
+"#;
+        // A field's values are not ordered, so every name the file assigns
+        // it is among them wherever it is read. A lambda runs when it is
+        // called, once setting up is done.
+        assert_eq!(
+            read(source),
+            [
+                sure("MD2"),
+                sure("SHA-256"),
+                sure("SHA-1"),
+                sure("SHA-384"),
+                default("MD5"),
+                sure("SHA-256"),
+                sure("MD5"),
+                sure("SHA-224"),
+                sure("SHA-224"),
+                sure("SHA-512"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_field_value_that_setting_up_only_changes_or_keeps_stays() {
+        let source = r#"import java.security.MessageDigest;
+class Trimmed {
+    private String algorithm = "SHA-1";
+    Trimmed() { algorithm = algorithm.trim(); }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Kept {
+    private String algorithm = "MD5";
+    Kept(String given) { algorithm = given != null ? given : algorithm; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class KeptThroughThis {
+    private String algorithm = "MD2";
+    KeptThroughThis(String algorithm) { this.algorithm = algorithm != null ? algorithm : this.algorithm; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Swapped {
+    private String one = "SHA-256";
+    private String two = "SHA-512";
+    void swap() { String held = one; one = two; two = held; }
+    void a() throws Exception { MessageDigest.getInstance(one); }
+}
+"#;
+        // A field that keeps its own value reads itself once, and the
+        // second time gives nothing new.
+        assert_eq!(
+            read(source),
+            [
+                default("SHA-1"),
+                default("MD5"),
+                default("MD2"),
+                sure("SHA-256"),
+                sure("SHA-512"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_static_field_assigned_through_its_class_name_holds_that_value() {
+        let source = r#"import java.security.MessageDigest;
+class Config {
+    private static String algorithm = "SHA-256";
+    private static String other = "SHA-384";
+    static void legacy() { Config.algorithm = "MD5"; }
+    static { Config.other = "SHA-512"; }
+    void a(Config config) throws Exception {
+        MessageDigest.getInstance(algorithm);
+        MessageDigest.getInstance(Config.algorithm);
+        MessageDigest.getInstance(other);
+    }
+}
+class Holder {
+    private String held = "SHA-224";
+    void copy(Holder from, Holder to) { to.held = from.held; }
+    void a() throws Exception { MessageDigest.getInstance(held); }
+}
+"#;
+        // A `static` block that assigns through the class name replaces
+        // what the field is declared with; another object's field gives a
+        // value not shown.
+        assert_eq!(
+            read(source),
+            [
+                sure("SHA-256"),
+                sure("MD5"),
+                sure("SHA-256"),
+                sure("MD5"),
+                sure("SHA-512"),
+                default("SHA-224"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_variable_with_no_value_here_makes_the_names_beside_it_defaults() {
+        let source = r#"import java.security.MessageDigest;
+import java.util.List;
+import java.util.function.Consumer;
+class A {
+    void looped(List<String> names, boolean b) throws Exception {
+        for (String name : names) { MessageDigest.getInstance(b ? "MD2" : name); }
+    }
+    Consumer<String> given(boolean b) {
+        return name -> { try { MessageDigest.getInstance(b ? "MD5" : name); } catch (Exception e) { } };
+    }
+}
+"#;
+        // A loop variable and a lambda's parameter hold what the file
+        // does not show.
+        assert_eq!(read(source), [default("MD2"), default("MD5")]);
+    }
+
+    #[test]
+    fn a_field_copied_from_another_object_is_replaced_and_one_read_through_its_type_is_kept() {
+        let source = r#"import java.security.MessageDigest;
+class Options { String algorithm; }
+class FromOptions {
+    private String algorithm = "MD5";
+    FromOptions(Options options) { this.algorithm = options.algorithm; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Copy {
+    private String algorithm = "MD2";
+    Copy(Copy other) { this.algorithm = other.algorithm; }
+    Copy() { this.algorithm = "SHA-256"; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Config {
+    private static String algorithm = "SHA-1";
+    private static String other = "SHA-224";
+    static { Config.algorithm = algorithm.trim(); }
+    static { other = Config.other.trim(); }
+    static void a() throws Exception {
+        MessageDigest.getInstance(algorithm);
+        MessageDigest.getInstance(other);
+    }
+}
+"#;
+        // Another object is set up already, so once every constructor
+        // replaces the value it was declared with, that object does not
+        // hold it either.
+        assert_eq!(
+            read(source),
+            [
+                unknown(),
+                default("SHA-256"),
+                default("SHA-1"),
+                default("SHA-224")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_local_read_in_its_own_assignment_holds_what_it_held_before() {
+        let source = r#"import java.security.MessageDigest;
+import javax.crypto.Cipher;
+class A {
+    void kept(boolean b) throws Exception {
+        String name = "MD5";
+        name = b ? "SHA-256" : name;
+        MessageDigest.getInstance(name);
+    }
+    void fallback(String given, boolean b) throws Exception {
+        String name = "MD2";
+        if (b) { name = given != null ? given : name; MessageDigest.getInstance(name); }
+    }
+    void loop(boolean b) throws Exception {
+        String name = "AES";
+        for (int i = 0; i < 2; i++) {
+            Cipher.getInstance(b ? "RC4" : name);
+            name = "DES";
+        }
+    }
+}
+"#;
+        // A local assigned again after the read may hold that name too, so
+        // the argument is not known, though one side of it is.
+        assert_eq!(
+            read(source),
+            [sure("SHA-256"), sure("MD5"), default("MD2"), unknown()]
+        );
+    }
+
+    #[test]
+    fn an_assignment_replaces_every_earlier_value_for_a_read_after_it_in_its_block() {
+        let source = r#"import java.security.MessageDigest;
+class A {
+    void inside(boolean b) throws Exception {
+        String name = "MD2";
+        if (b) { name = "SHA-224"; MessageDigest.getInstance(name); }
+    }
+    void tried() {
+        String name = "SHA-1";
+        try { name = "SHA-256"; MessageDigest.getInstance(name); } catch (Exception e) { }
+    }
+    void afterTheTry() {
+        String name = "SHA-1";
+        try { name = "SHA-256"; } catch (RuntimeException e) { }
+        try { MessageDigest.getInstance(name); } catch (Exception e) { }
+    }
+    void nested() {
+        String name = "MD5";
+        try {
+            try { name = "SHA-512"; } catch (RuntimeException e) { }
+            MessageDigest.getInstance(name);
+        } catch (Exception e) { }
+    }
+    void parameter(String name) {
+        try { name = "SHA-384"; MessageDigest.getInstance(name); } catch (Exception e) { }
+    }
+}
+"#;
+        // After a `try` that holds the assignment, a `catch` may have run
+        // in its place, so the earlier value is still there.
+        assert_eq!(
+            read(source),
+            [
+                sure("SHA-224"),
+                sure("SHA-256"),
+                sure("SHA-1"),
+                sure("SHA-256"),
+                sure("MD5"),
+                sure("SHA-512"),
+                sure("SHA-384"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_static_field_read_through_its_class_name_is_read_as_by_its_name() {
+        let source = r#"import java.security.MessageDigest;
+class Config {
+    static String ALGORITHM = "SHA-1";
+    private static String hidden = "SHA-256";
+    String perObject = "SHA-384";
+    void a(Config other) throws Exception {
+        MessageDigest.getInstance(ALGORITHM);
+        MessageDigest.getInstance(Config.ALGORITHM);
+        MessageDigest.getInstance(Config.hidden);
+        MessageDigest.getInstance(other.perObject);
+    }
+}
+"#;
+        assert_eq!(
+            read(source),
+            [
+                default("SHA-1"),
+                default("SHA-1"),
+                sure("SHA-256"),
+                unknown(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_beside_a_value_not_known_here_is_a_default() {
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    void property() throws Exception {
+        String name = System.getProperty("cipher");
+        if (name == null) { name = "AES"; }
+        Cipher.getInstance(name);
+        Cipher.getInstance(System.getProperty("other"));
+    }
+    void conditional(boolean b) throws Exception {
+        Cipher.getInstance(b ? "DES" : System.getProperty("other"));
+    }
+    void caught() throws Exception {
+        String name = "DES";
+        try { name = pick(); name = "AES"; } catch (RuntimeException e) { }
+        Cipher.getInstance(name);
+    }
+    void jumped(boolean b) throws Exception {
+        String name = "AES";
+        for (int i = 0; i < 2; i++) {
+            name = pick();
+            if (b) break;
+            name = "RC4";
+        }
+        Cipher.getInstance(name);
+    }
+    private static String pick() { return System.getProperty("cipher"); }
+}
+"#;
+        // Inside the `try`, and with a `break` between, a later
+        // assignment does not replace the earlier value.
+        assert_eq!(
+            read(source),
+            [
+                default("AES"),
+                unknown(),
+                default("DES"),
+                default("DES"),
+                default("AES"),
+                default("AES"),
+                default("RC4"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_size_in_a_field_or_a_parameter_is_read_when_it_is_the_only_one() {
+        let source = r#"import java.security.KeyPairGenerator;
+class A {
+    private int fixed = 1024;
+    private int counted = 2048;
+    void grow() { this.counted++; }
+    void fields() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(fixed);
+        KeyPairGenerator h = KeyPairGenerator.getInstance("DSA");
+        h.initialize(counted);
+    }
+    void parameter(int bits) throws Exception {
+        if (bits == 0) bits = 3072;
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(bits);
+    }
+}
+"#;
+        let sizes: Vec<(String, Option<u32>)> = scan(source)
+            .findings
+            .iter()
+            .map(|finding| (finding.variant_name(), finding.parameters.key_size))
+            .collect();
+        assert_eq!(
+            sizes,
+            [
+                ("RSA-1024".to_owned(), Some(1024)),
+                ("DSA".to_owned(), None),
+                ("RSA".to_owned(), None),
+            ]
+        );
     }
 
     #[test]
@@ -3193,7 +3753,8 @@ class A {
     }
 }
 "#;
-        assert_eq!(names_seen(source), ["unknown", "AES"]);
+        // The local of the first group is what the second assigns.
+        assert_eq!(names_seen(source), ["RC4", "AES"]);
     }
 
     #[test]

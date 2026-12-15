@@ -261,12 +261,17 @@ fn an_asset_records_its_highest_confidence_and_each_rule_once() {
         at(Confidence::High, "java/jca/mac", "B.java", 2),
         at(Confidence::Medium, "java/jca/cipher", "C.java", 3),
         at(Confidence::Low, "java/jca/cipher", "D.java", 4),
+        at(Confidence::Default, "java/jca/cipher", "E.java", 5),
     ];
 
     let component = component(&findings);
 
     assert_eq!(property(&component, "shorline:confidence"), ["high"]);
-    for (weaker, expected) in [(Confidence::Medium, "medium"), (Confidence::Low, "low")] {
+    for (weaker, expected) in [
+        (Confidence::Default, "default"),
+        (Confidence::Medium, "medium"),
+        (Confidence::Low, "low"),
+    ] {
         let others = [
             at(Confidence::Low, "java/jca/cipher", "A.java", 1),
             at(weaker, "java/jca/cipher", "B.java", 2),
@@ -284,7 +289,7 @@ fn an_asset_records_its_highest_confidence_and_each_rule_once() {
             .as_array()
             .unwrap()
             .len(),
-        4
+        5
     );
 }
 
