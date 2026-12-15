@@ -272,6 +272,10 @@ fn the_document_for_the_java_fixtures_passes_the_official_schema() {
         "ECIES",
         "DHIES",
         "unknown",
+        "AES key, 128 bits",
+        "HMAC-SHA256 key",
+        "3DES key, 192 bits",
+        "unknown key",
     ] {
         assert!(
             components.iter().any(|component| component["name"] == name),

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 
 use serde::Deserialize;
-use shorline_core::{Algorithm, Function, Mode, Padding, Primitive, RuleId};
+use shorline_core::{Algorithm, FindingKind, Function, Mode, Padding, Primitive, RuleId};
 
 use crate::names::{table_mode, table_padding};
 
@@ -75,6 +75,10 @@ pub(crate) enum NameSyntax {
     Transformation,
     /// `<digest>with<algorithm>`, such as `SHA256withRSA`.
     Signature,
+    /// The name of the algorithm a key is for, such as `AES`. Code may
+    /// give a transformation there, such as `AES/GCM/NoPadding`, whose
+    /// first part then names the key's algorithm.
+    Key,
 }
 
 /// What code a rule matches.
@@ -87,6 +91,15 @@ pub(crate) enum Target {
     },
     /// A constructor of the class: `new ECGenParameterSpec(…)`.
     New,
+}
+
+/// Which of the code's arguments a rule reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Position {
+    /// The argument at this index, counted from 0.
+    At(usize),
+    /// The last argument, however many the code passes.
+    Last,
 }
 
 /// A class a rule matches.
@@ -105,8 +118,8 @@ pub(crate) struct ClassName {
 pub(crate) enum AlgorithmSource {
     /// An argument names it.
     Argument {
-        /// Which argument, counted from 0.
-        index: usize,
+        /// Which argument.
+        index: Position,
         /// How the name is written.
         names: NameSyntax,
     },
@@ -128,6 +141,8 @@ pub(crate) enum AlgorithmSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Rule {
     pub(crate) id: RuleId,
+    /// What a match is reported as: a call, or a key built from bytes.
+    pub(crate) kind: FindingKind,
     pub(crate) target: Target,
     /// The classes the rule matches: one class under its different names,
     /// such as before and after it moved packages.
@@ -137,6 +152,11 @@ pub(crate) struct Rule {
     pub(crate) curve_argument: Option<usize>,
     /// Which argument gives the key size or digest length, counted from 0.
     pub(crate) key_size_argument: Option<usize>,
+    /// Which argument holds the bytes a key is built from, counted from 0.
+    pub(crate) key_bytes_argument: Option<usize>,
+    /// Which argument says how many of those bytes the key takes, counted
+    /// from 0, in the form of the constructor that has one.
+    pub(crate) key_length_argument: Option<usize>,
     /// The arguments that hold the engine, cipher or signer the object
     /// runs. A match built there folds into this rule's finding, and gives
     /// it its algorithm when the class fixes none.
@@ -203,14 +223,17 @@ struct RuleFile {
 #[serde(deny_unknown_fields)]
 struct RawRule {
     id: String,
+    kind: Option<String>,
     classes: Vec<String>,
     method: Option<String>,
     algorithm: Option<String>,
     unrated: Option<String>,
-    algorithm_argument: Option<usize>,
+    algorithm_argument: Option<RawPosition>,
     names: Option<NameSyntax>,
     curve_argument: Option<usize>,
     key_size_argument: Option<usize>,
+    key_bytes_argument: Option<usize>,
+    key_length_argument: Option<usize>,
     engine_argument: Option<Arguments>,
     digest_argument: Option<usize>,
     part_argument: Option<Arguments>,
@@ -222,6 +245,29 @@ struct RawRule {
     primitive: Option<String>,
     #[serde(default)]
     functions: Vec<String>,
+}
+
+/// An argument by index, or the word `last`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(untagged)]
+enum RawPosition {
+    At(usize),
+    Named(PositionName),
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum PositionName {
+    Last,
+}
+
+impl From<RawPosition> for Position {
+    fn from(raw: RawPosition) -> Self {
+        match raw {
+            RawPosition::At(index) => Self::At(index),
+            RawPosition::Named(PositionName::Last) => Self::Last,
+        }
+    }
 }
 
 /// One argument, or several, by index.
@@ -302,12 +348,7 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
         reason: reason.to_owned(),
     };
 
-    let id_is_plain = !raw.id.is_empty()
-        && raw
-            .id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '/' | '-'));
-    if !id_is_plain {
+    if !is_plain_id(&raw.id) {
         return Err(fault(
             "the id must be lowercase letters, digits, `/` and `-`",
         ));
@@ -320,31 +361,41 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
         argument_list("engine_argument", raw.engine_argument).map_err(|reason| fault(&reason))?;
     let part_arguments =
         argument_list("part_argument", raw.part_argument).map_err(|reason| fault(&reason))?;
+    let algorithm_argument = raw.algorithm_argument.map(Position::from);
     let algorithm = algorithm_source(
         raw.algorithm,
         raw.unrated,
-        raw.algorithm_argument,
+        algorithm_argument,
         raw.names,
         !engine_arguments.is_empty(),
     )
     .map_err(fault)?;
+    let folds =
+        !engine_arguments.is_empty() || !part_arguments.is_empty() || raw.digest_argument.is_some();
+    let kind = read_kind(
+        raw.kind.as_deref(),
+        raw.key_bytes_argument,
+        raw.key_length_argument,
+        folds || raw.initializer.is_some(),
+    )
+    .map_err(fault)?;
 
-    let roles: Vec<(&str, usize)> = [
-        ("algorithm_argument", raw.algorithm_argument),
+    // Where the last argument is depends on the code, so it is not checked
+    // against the others.
+    let algorithm_index = match algorithm_argument {
+        Some(Position::At(index)) => Some(index),
+        Some(Position::Last) | None => None,
+    };
+    let single = [
+        ("algorithm_argument", algorithm_index),
         ("curve_argument", raw.curve_argument),
         ("key_size_argument", raw.key_size_argument),
+        ("key_bytes_argument", raw.key_bytes_argument),
+        ("key_length_argument", raw.key_length_argument),
         ("digest_argument", raw.digest_argument),
-    ]
-    .into_iter()
-    .filter_map(|(field, index)| Some((field, index?)))
-    .chain(
-        engine_arguments
-            .iter()
-            .map(|&index| ("engine_argument", index)),
-    )
-    .chain(part_arguments.iter().map(|&index| ("part_argument", index)))
-    .collect();
-    one_role_per_argument(&roles).map_err(|reason| fault(&reason))?;
+    ];
+    one_role_per_argument(&single, &engine_arguments, &part_arguments)
+        .map_err(|reason| fault(&reason))?;
     if raw.default_engine.is_some() && algorithm != AlgorithmSource::Engine {
         return Err(fault(
             "`default_engine` goes with an algorithm taken from `engine_argument`",
@@ -370,26 +421,19 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
         return Err(fault(&format!("`{initializer}` is not a method name")));
     }
 
-    let primitive = raw
-        .primitive
-        .as_deref()
-        .map(str::parse::<Primitive>)
-        .transpose()
-        .map_err(|error| fault(&error.to_string()))?;
-    let functions = raw
-        .functions
-        .iter()
-        .map(|name| name.parse::<Function>())
-        .collect::<Result<BTreeSet<_>, _>>()
-        .map_err(|error| fault(&error.to_string()))?;
+    let (primitive, functions) =
+        read_uses(raw.primitive.as_deref(), &raw.functions).map_err(|reason| fault(&reason))?;
 
     Ok(Rule {
         id: RuleId::new(raw.id.as_str()),
+        kind,
         target,
         classes,
         algorithm,
         curve_argument: raw.curve_argument,
         key_size_argument: raw.key_size_argument,
+        key_bytes_argument: raw.key_bytes_argument,
+        key_length_argument: raw.key_length_argument,
         engine_arguments,
         digest_argument: raw.digest_argument,
         part_arguments,
@@ -401,6 +445,67 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
         primitive,
         functions,
     })
+}
+
+/// Whether `id` can be a rule's identifier: lowercase letters, digits,
+/// `/` and `-`.
+fn is_plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '/' | '-'))
+}
+
+/// What a rule says its code does and can do, from its `primitive` and
+/// `functions`.
+fn read_uses(
+    primitive: Option<&str>,
+    functions: &[String],
+) -> Result<(Option<Primitive>, BTreeSet<Function>), String> {
+    let primitive = primitive
+        .map(str::parse::<Primitive>)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let functions = functions
+        .iter()
+        .map(|name| name.parse::<Function>())
+        .collect::<Result<BTreeSet<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    Ok((primitive, functions))
+}
+
+/// What a rule's matches are reported as, from its `kind`: a call when
+/// the rule leaves it out.
+///
+/// `key_bytes` and `key_length` are the rule's arguments of those names,
+/// which only a rule for keys takes. `takes_more` says whether the rule
+/// has an engine, digest or part argument or an initializer, which a rule
+/// for keys does not take.
+fn read_kind(
+    kind: Option<&str>,
+    key_bytes: Option<usize>,
+    key_length: Option<usize>,
+    takes_more: bool,
+) -> Result<FindingKind, &'static str> {
+    let kind = match kind {
+        None => FindingKind::SourceCall,
+        Some("key-material") => FindingKind::KeyMaterial,
+        Some(_) => return Err("a rule's `kind` is `key-material`, or left out for a call"),
+    };
+    if kind != FindingKind::KeyMaterial && key_bytes.is_some() {
+        return Err("`key_bytes_argument` goes with `kind = \"key-material\"`");
+    }
+    if key_length.is_some() && key_bytes.is_none() {
+        return Err("`key_length_argument` goes with `key_bytes_argument`");
+    }
+    // A key is listed as it is built: nothing folds into it, and no later
+    // call on it sets anything.
+    if kind == FindingKind::KeyMaterial && takes_more {
+        return Err(
+            "a `key-material` rule takes no engine, digest or part argument and no `initializer`",
+        );
+    }
+    Ok(kind)
 }
 
 /// The scheme a rule runs over each family of its engine, from its
@@ -440,7 +545,7 @@ fn read_target(is_call: bool, method: Option<String>) -> Result<Target, String> 
 fn algorithm_source(
     algorithm: Option<String>,
     unrated: Option<String>,
-    argument: Option<usize>,
+    argument: Option<Position>,
     names: Option<NameSyntax>,
     has_engine: bool,
 ) -> Result<AlgorithmSource, &'static str> {
@@ -510,9 +615,20 @@ fn argument_list(field: &str, arguments: Option<Arguments>) -> Result<Vec<usize>
     }
 }
 
-/// Checks that no argument holds two things: each of `roles` is a field
-/// and an index it names.
-fn one_role_per_argument(roles: &[(&str, usize)]) -> Result<(), String> {
+/// Checks that no argument holds two things. Each of `single` is a field
+/// and the index it names, if any; `engines` and `parts` are the indexes
+/// `engine_argument` and `part_argument` list.
+fn one_role_per_argument(
+    single: &[(&str, Option<usize>)],
+    engines: &[usize],
+    parts: &[usize],
+) -> Result<(), String> {
+    let roles: Vec<(&str, usize)> = single
+        .iter()
+        .filter_map(|&(field, index)| Some((field, index?)))
+        .chain(engines.iter().map(|&index| ("engine_argument", index)))
+        .chain(parts.iter().map(|&index| ("part_argument", index)))
+        .collect();
     for (position, &(field, index)) in roles.iter().enumerate() {
         let earlier = roles
             .iter()
@@ -586,7 +702,7 @@ mod tests {
         assert_eq!(
             rule.algorithm,
             AlgorithmSource::Argument {
-                index: 0,
+                index: Position::At(0),
                 names: NameSyntax::Transformation
             }
         );
@@ -725,6 +841,74 @@ mod tests {
             reason(&same),
             "`curve_argument` and `algorithm_argument` name the same argument"
         );
+    }
+
+    const KEY: &str = r#"
+        [[new]]
+        id = "java/jca/secret-key-spec"
+        kind = "key-material"
+        classes = ["javax.crypto.spec.SecretKeySpec"]
+        algorithm_argument = "last"
+        names = "key"
+        key_bytes_argument = 0
+        key_length_argument = 2
+    "#;
+
+    #[test]
+    fn a_rule_for_keys_names_its_last_argument_and_where_the_bytes_are() {
+        let rules = parse(KEY).unwrap();
+        let [rule] = rules.as_slice() else {
+            panic!("expected one rule, got {rules:?}");
+        };
+        assert_eq!(rule.kind, FindingKind::KeyMaterial);
+        assert_eq!(
+            rule.algorithm,
+            AlgorithmSource::Argument {
+                index: Position::Last,
+                names: NameSyntax::Key
+            }
+        );
+        assert_eq!(rule.key_bytes_argument, Some(0));
+        assert_eq!(rule.key_length_argument, Some(2));
+        // Any other rule is for a call.
+        assert_eq!(parse(CIPHER).unwrap()[0].kind, FindingKind::SourceCall);
+    }
+
+    #[test]
+    fn a_rule_for_keys_takes_only_what_a_key_has() {
+        for (text, expected) in [
+            (
+                KEY.replace("key-material", "key"),
+                "a rule's `kind` is `key-material`, or left out for a call",
+            ),
+            (
+                KEY.replace("kind = \"key-material\"", ""),
+                "`key_bytes_argument` goes with `kind = \"key-material\"`",
+            ),
+            (
+                KEY.replace("key_bytes_argument = 0", ""),
+                "`key_length_argument` goes with `key_bytes_argument`",
+            ),
+            (
+                KEY.replace("names =", "initializer = \"init\"\nnames ="),
+                "a `key-material` rule takes no engine, digest or part argument and no \
+                 `initializer`",
+            ),
+            (
+                KEY.replace("names =", "part_argument = 1\nnames ="),
+                "a `key-material` rule takes no engine, digest or part argument and no \
+                 `initializer`",
+            ),
+            (
+                KEY.replace("key_length_argument = 2", "key_length_argument = 0"),
+                "`key_length_argument` and `key_bytes_argument` name the same argument",
+            ),
+        ] {
+            assert_eq!(reason(&text), expected, "{text}");
+        }
+        // A word other than `last` is no place.
+        let first = KEY.replace("\"last\"", "\"first\"");
+        assert!(matches!(parse(&first), Err(RuleError::Syntax { .. })));
     }
 
     const DIGEST: &str = r#"

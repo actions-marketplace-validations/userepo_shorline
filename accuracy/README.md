@@ -15,7 +15,7 @@ How often Shorline is right, measured by hand on public Java projects. This fold
 
 - **Calls that alert** are the calls with the verdict `weak-now` or `quantum-vulnerable`: the results in the SARIF file, and what `--fail-on quantum-vulnerable` counts.
 - **The aim** is at least 90% precision for calls that alert outside test code, pooled over the new projects. Recall has no aim; it is reported as measured.
-- **Not measured:** calls whose algorithm Shorline cannot read (`unknown`), name constants, and libraries found in build files. They get no precision number.
+- **Not measured:** calls whose algorithm Shorline cannot read (`unknown`), name constants, keys built from bytes, and libraries found in build files. They get no precision number.
 
 ## The projects
 
@@ -53,7 +53,7 @@ A pattern matches one directory per part, from the repository's root: `*` matche
 | `weak-now` | Every `weak-now` call outside test code that `alert` did not take | All |
 
 - A wrong `weak-now` call is a wrong high-severity alert, so every one is checked. Those that `alert` did not take get a table of their own and stay out of the numbers for `alert`.
-- Calls that alert come from the SARIF file. Calls rated `fine` come from the CBOM, from components whose confidence is `high` or `default`: a default names the algorithm the code passes unless it is given another. The CBOM also lists name constants; `score.py` tells a call from a constant by its snippet: in a call, the symbol's last name is followed by `(`, such as `getInstance` for `Cipher.getInstance`, or `SHA256Digest` for `new SHA256Digest`, written with or without its package. It stops when an occurrence has no symbol or snippet, or when the snippet contradicts its component, such as a call in a component that holds only constants.
+- Calls that alert come from the SARIF file. Calls rated `fine` come from the CBOM, from components whose confidence is `high` or `default`: a default names the algorithm the code passes unless it is given another. The CBOM also lists keys built from bytes, as components whose asset type is `related-crypto-material`; `score.py` leaves those out, since a key spec is counted apart by hand. And it lists name constants; `score.py` tells a call from a constant by its snippet: in a call, the symbol's last name is followed by `(`, such as `getInstance` for `Cipher.getInstance`, or `SHA256Digest` for `new SHA256Digest`, written with or without its package. It stops when an occurrence has no symbol or snippet, or when the snippet contradicts its component, such as a call in a component that holds only constants.
 - **The draw is by hash,** so anyone can repeat it in any language. Items are sorted by the SHA-256, in hex, of the seed, a purpose and the item's key, joined by `|`, and the first are taken. The seed is in `score.py`.
   - A call's key is its project, path, line, SARIF rule (`fine` for a call rated `fine`) and algorithm, joined by `|`, with `|2`, `|3` and so on added to repeats in the order of the SARIF file, or of the CBOM for calls rated `fine`. Its purpose is `precision`. Its id is the first 12 hex digits of the SHA-256 of its build and key, joined by `|`.
   - A file's key is its path, and its purpose is `files|PROJECT|GROUP`.

@@ -889,6 +889,8 @@ mod tests {
             call(Algorithm::Other("Blowfish".to_owned()), plain(), 3),
             finding(FindingKind::SourceCall, "src/Keys.java", 4),
             finding(FindingKind::NameConstant, "src/Names.java", 5).with_algorithm(Algorithm::Des),
+            // A key for a weak algorithm: the call that uses it alerts.
+            finding(FindingKind::KeyMaterial, "src/Keys.java", 6).with_algorithm(Algorithm::Des),
             library,
         ];
         let run = run(&findings);

@@ -109,8 +109,8 @@ impl fmt::Display for Location {
 }
 
 /// What an analyzer saw: a call that selects an algorithm in source, a
-/// constant that holds an algorithm's name, or a library that implements
-/// one in a build file.
+/// constant that holds an algorithm's name, a key built from bytes, or a
+/// library that implements an algorithm in a build file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum FindingKind {
@@ -120,6 +120,12 @@ pub enum FindingKind {
     /// A constant in source code whose value is an algorithm's name, with
     /// no call seen to use it.
     NameConstant,
+    /// A key built in source code from bytes and the name of the algorithm
+    /// it is for, such as `new SecretKeySpec(bytes, "AES")`.
+    ///
+    /// It is inventory: the call that uses the key is the use of the
+    /// algorithm.
+    KeyMaterial,
     /// A declared dependency known to implement cryptography.
     Dependency,
 }
@@ -129,6 +135,7 @@ impl fmt::Display for FindingKind {
         f.write_str(match self {
             Self::SourceCall => "source-call",
             Self::NameConstant => "name-constant",
+            Self::KeyMaterial => "key-material",
             Self::Dependency => "dependency",
         })
     }
@@ -143,7 +150,8 @@ pub enum Confidence {
     /// Only a name was seen, and no call that uses it: a constant that
     /// holds an algorithm's name, or a dependency that can do cryptography.
     Low,
-    /// A cryptographic call was seen, but its algorithm could not be resolved.
+    /// A cryptographic call, or a key built from bytes, was seen, but its
+    /// algorithm could not be resolved.
     Medium,
     /// The file shows the algorithm's name at the call, but the call can
     /// also get a name the file does not show: from a caller, a setter, or
@@ -198,10 +206,19 @@ pub struct Finding {
     /// How sure the analyzer is.
     pub confidence: Confidence,
     /// The matched source text, when the analyzer captured it.
+    ///
+    /// For a key built from bytes, the analyzer leaves the bytes out: they
+    /// can be the secret itself, and reports are passed on to others.
     pub snippet: Option<String>,
     /// The library a build file declares; set on [`FindingKind::Dependency`]
     /// findings, which name no algorithm.
     pub library: Option<Library>,
+    /// The size of the key in bits; set on a [`FindingKind::KeyMaterial`]
+    /// finding whose code shows how many bytes the key is built from.
+    ///
+    /// It is the size of those bytes, and says nothing new about the
+    /// algorithm: a verdict does not depend on it.
+    pub material_bits: Option<u32>,
 }
 
 impl Finding {
@@ -225,6 +242,7 @@ impl Finding {
             confidence,
             snippet: None,
             library: None,
+            material_bits: None,
         }
     }
 
@@ -274,6 +292,13 @@ impl Finding {
     #[must_use]
     pub fn with_library(mut self, library: Library) -> Self {
         self.library = Some(library);
+        self
+    }
+
+    /// The same finding, with the size in bits of the key it builds.
+    #[must_use]
+    pub fn with_material_bits(mut self, bits: u32) -> Self {
+        self.material_bits = Some(bits);
         self
     }
 

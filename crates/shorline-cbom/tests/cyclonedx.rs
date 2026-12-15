@@ -761,3 +761,159 @@ fn asset_name_is_the_name_of_the_component() {
     }
     assert_eq!(asset_name(&finding("r", "A.java", 1, None)), "unknown");
 }
+
+/// A key built from bytes for `algorithm`, of `bits` bits when given.
+fn key(line: u32, algorithm: Option<Algorithm>, bits: Option<u32>) -> Finding {
+    let mut key = finding("java/jca/secret-key-spec", "src/Keys.java", line, algorithm)
+        .with_symbol("new SecretKeySpec");
+    key.kind = FindingKind::KeyMaterial;
+    match bits {
+        Some(bits) => key.with_material_bits(bits),
+        None => key,
+    }
+}
+
+#[test]
+fn keys_are_secret_key_components_by_algorithm_and_size() {
+    let call = finding("java/jca/cipher", "src/Keys.java", 3, Some(Algorithm::Aes));
+    let findings = [
+        key(5, Some(Algorithm::Aes), Some(128)),
+        key(9, Some(Algorithm::Aes), Some(128)),
+        key(12, Some(Algorithm::Aes), Some(256)),
+        key(15, Some(Algorithm::Aes), None),
+        key(18, Some(Algorithm::Des), Some(64)),
+        key(21, None, None),
+        call,
+    ];
+
+    let components = components(&findings, &BomOptions::default());
+
+    let summary: Vec<(&str, &str, Value, usize)> = components
+        .iter()
+        .map(|component| {
+            (
+                component["bom-ref"].as_str().unwrap(),
+                component["name"].as_str().unwrap(),
+                component["cryptoProperties"].clone(),
+                component["evidence"]["occurrences"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+            )
+        })
+        .collect();
+    let secret_key = |size: Option<u32>| {
+        let mut properties = json!({ "type": "secret-key" });
+        if let Some(size) = size {
+            properties["size"] = json!(size);
+        }
+        json!({
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": properties,
+        })
+    };
+    assert_eq!(
+        summary,
+        [
+            // The call's algorithm is a component of its own, apart from the keys.
+            (
+                "crypto/algorithm/aes",
+                "AES",
+                json!({
+                    "assetType": "algorithm",
+                    "algorithmProperties": { "primitive": "block-cipher" },
+                }),
+                1
+            ),
+            ("crypto/key/aes", "AES key", secret_key(None), 1),
+            (
+                "crypto/key/aes-128-bits",
+                "AES key, 128 bits",
+                secret_key(Some(128)),
+                2
+            ),
+            (
+                "crypto/key/aes-256-bits",
+                "AES key, 256 bits",
+                secret_key(Some(256)),
+                1
+            ),
+            (
+                "crypto/key/des-64-bits",
+                "DES key, 64 bits",
+                secret_key(Some(64)),
+                1
+            ),
+            ("crypto/key/unknown", "unknown key", secret_key(None), 1),
+        ]
+    );
+    // A key has the verdict of the algorithm it is for.
+    let verdicts: Vec<String> = components
+        .iter()
+        .flat_map(|component| property(component, "shorline:verdict"))
+        .collect();
+    assert_eq!(
+        verdicts,
+        ["fine", "fine", "fine", "fine", "weak-now", "unknown"]
+    );
+    let aes_128 = &components[2];
+    assert_eq!(property(aes_128, "shorline:confidence"), ["high"]);
+    assert_eq!(
+        property(aes_128, "shorline:rule"),
+        ["java/jca/secret-key-spec"]
+    );
+    assert_eq!(
+        aes_128["evidence"]["occurrences"][0],
+        json!({ "location": "src/Keys.java", "line": 5, "symbol": "new SecretKeySpec" })
+    );
+}
+
+#[test]
+fn every_asset_hangs_off_the_application_keys_too() {
+    let findings = [key(5, Some(Algorithm::Aes), Some(128))];
+    let document: Value = serde_json::from_str(&render(&findings, &BomOptions::default())).unwrap();
+    assert_eq!(
+        document["dependencies"],
+        json!([{ "ref": "root-component", "dependsOn": ["crypto/key/aes-128-bits"] }])
+    );
+}
+
+#[test]
+fn the_reference_of_a_key_does_not_depend_on_the_other_keys() {
+    // A name that holds a number, and a size that reads the same.
+    let named = || {
+        let mut key = key(1, Some(Algorithm::Aes), None);
+        key.parameters = Parameters::default().with_key_size(128);
+        key
+    };
+    let sized = || key(2, Some(Algorithm::Aes), Some(128));
+    let refs = |findings: &[Finding]| -> Vec<String> {
+        components(findings, &BomOptions::default())
+            .iter()
+            .map(|component| component["bom-ref"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    assert_eq!(refs(&[named()]), ["crypto/key/aes-128"]);
+    assert_eq!(refs(&[sized()]), ["crypto/key/aes-128-bits"]);
+    assert_eq!(
+        refs(&[named(), sized()]),
+        ["crypto/key/aes-128", "crypto/key/aes-128-bits"]
+    );
+}
+
+#[test]
+fn asset_name_names_a_key_as_its_component_does() {
+    for key in [
+        key(1, Some(Algorithm::Aes), Some(128)),
+        key(1, Some(Algorithm::Hmac), None),
+        key(1, None, Some(256)),
+    ] {
+        let written = component(std::slice::from_ref(&key));
+        assert_eq!(written["name"], asset_name(&key).as_str());
+    }
+    assert_eq!(
+        asset_name(&key(1, None, Some(256))),
+        "unknown key, 256 bits"
+    );
+}

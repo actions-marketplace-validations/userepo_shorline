@@ -1289,6 +1289,62 @@ fn a_file_name_starts_no_line_of_the_log() {
     }
 }
 
+#[test]
+fn a_key_built_from_bytes_is_listed_and_fails_no_gate() {
+    let root = fresh_tree("cli-key-material");
+    let keys = |count: usize| {
+        let key = "new javax.crypto.spec.SecretKeySpec(new byte[8], \"DES\");";
+        format!(
+            "class Keys {{ void a() {{ {} }} }}\n",
+            vec![key; count].join("\n")
+        )
+    };
+    fs::write(root.join("Keys.java"), keys(1)).unwrap();
+    let baseline = baseline_of(&root, "cli-key-material");
+
+    // The key is for a weak algorithm, and the gate passes: only a call
+    // that uses the key would fail it.
+    let (code, stdout, stderr) = run(&root, &["--fail-on", "weak-now"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+Found no call to a quantum-vulnerable, weak or unknown algorithm.
+
+Also found: 1 key built from bytes.
+"
+    );
+    let (code, stdout, stderr) = run(&root, &["--sarif", "-"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(sarif_results(&stdout), []);
+
+    let bom: serde_json::Value = serde_json::from_slice(&fs::read(&baseline).unwrap()).unwrap();
+    let components = bom["components"].as_array().unwrap();
+    assert_eq!(components.len(), 1, "{components:?}");
+    assert_eq!(components[0]["name"], "DES key, 64 bits");
+    assert_eq!(
+        components[0]["cryptoProperties"],
+        serde_json::json!({
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": { "type": "secret-key", "size": 64 },
+        })
+    );
+
+    // More keys are not new uses, and fewer leave nothing behind.
+    let gate = [
+        "--fail-on",
+        "weak-now",
+        "--baseline",
+        baseline.to_str().unwrap(),
+    ];
+    for count in [3, 0] {
+        fs::write(root.join("Keys.java"), keys(count)).unwrap();
+        let (code, _, stderr) = run(&root, &gate);
+        assert_eq!(code, Some(0), "{count} keys: {stderr}");
+        assert!(!stderr.contains("no longer has"), "{count} keys: {stderr}");
+    }
+}
+
 /// The rule, the path and the line of each result in a SARIF document.
 fn sarif_results(document: &str) -> Vec<(String, String, u64)> {
     let log: serde_json::Value = serde_json::from_str(document).unwrap();

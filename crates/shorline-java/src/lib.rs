@@ -3,7 +3,8 @@
 //! An [`Analyzer`] parses a Java source file and reports each call or
 //! constructor that selects a cryptographic algorithm as a
 //! `shorline_core::Finding`. It also reports, at low confidence, each
-//! string constant that names an algorithm no matched call reads.
+//! string constant that names an algorithm no matched call reads, and, as
+//! key material, each key built from bytes with `new SecretKeySpec`.
 //!
 //! What it recognizes is data, not code: a table of rules, each naming a
 //! static method or a constructor and which of its arguments holds the
@@ -43,6 +44,20 @@
 //! from a name of the file that can hold only that number.
 //!
 //! [`Confidence::Default`]: shorline_core::Confidence::Default
+//!
+//! A key built with `new SecretKeySpec(bytes, "AES")` is a finding of the
+//! kind `KeyMaterial`, named by its last argument, which is read as any
+//! name is; of a transformation given there, such as `AES/GCM/NoPadding`,
+//! the first part names the key. It is inventory: the call that uses the
+//! key is the use of the algorithm, so a constant that only a key reads
+//! is still reported on its own. The finding has a size in bits where the
+//! file shows how many bytes the key takes: the length the constructor is
+//! passed, or else the length of the array, made in place as `new
+//! byte[16]` or with its elements written out, or held in a name of the
+//! file that can hold only that array. Its source text leaves the bytes
+//! out, unless they are a plain name, since code can hold the secret
+//! there: `new SecretKeySpec(…, "AES")`. An `IvParameterSpec` names no
+//! algorithm and is not reported.
 //!
 //! BouncyCastle code builds one object from others: an engine inside a
 //! mode, a digest inside a signer. What is built inline as such an
@@ -101,6 +116,13 @@
 //!   variable and set in the same method. Every initializer call on it
 //!   counts, wherever it runs: one inside an `if`, or one after the keys
 //!   are made, still sets the size.
+//! - A key has no size when its bytes come from elsewhere: a parameter,
+//!   what a method returns, or a name that can hold more than one array.
+//!   The same goes for an array whose length is written other than as a
+//!   decimal number or a name of one, such as `new byte[128 / 8]` or `new
+//!   byte[0x10]`, and for a key of more than 1,024 bytes: an array that
+//!   long is a buffer or other data. Of the classes that build a key,
+//!   only `SecretKeySpec` is reported.
 //! - A BouncyCastle class that takes its algorithm from the engine or
 //!   signer it is given, such as a mode, a padding, `CMac`, `GMac` or
 //!   `DSADigestSigner`, is not reported when that engine is built

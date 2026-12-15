@@ -6,6 +6,10 @@
 //! API than the baseline lists. Line numbers do not count, so code that
 //! moves within its file is not new.
 //!
+//! Only calls are uses. A key built from bytes is listed in a CBOM as a
+//! component of its own, which a baseline leaves out: the gate does not
+//! count keys, so none is new and none is gone.
+//!
 //! A use removed from the code stays in the baseline until it is written
 //! again, and lets a new one at its place pass. Those leftover uses are
 //! counted, so a report can say how many there are.
@@ -26,6 +30,10 @@ use shorline_core::{
 /// The rule of a name constant: a component with no other rule holds no
 /// call.
 const NAME_CONSTANT_RULE: &str = "java/name-constant";
+
+/// The asset type of a component for an algorithm, the one kind a
+/// baseline counts.
+const ALGORITHM_ASSET: &str = "algorithm";
 
 /// The largest baseline Shorline reads, in bytes. Keycloak's CBOM, from
 /// about 8,800 Java files, is 110 KB.
@@ -147,6 +155,15 @@ impl Baseline {
         let mut uses: BTreeMap<Place, Listed> = BTreeMap::new();
         for component in document.components {
             if component.kind != "cryptographic-asset" {
+                continue;
+            }
+            // A key built from bytes, or another asset that is no
+            // algorithm, holds no call.
+            let asset_type = component
+                .crypto_properties
+                .as_ref()
+                .and_then(|properties| properties.asset_type.as_deref());
+            if asset_type.is_some_and(|asset_type| asset_type != ALGORITHM_ASSET) {
                 continue;
             }
             let values = |name: &'static str| {
@@ -324,9 +341,17 @@ struct Component {
     #[serde(rename = "type")]
     kind: String,
     name: String,
+    #[serde(rename = "cryptoProperties")]
+    crypto_properties: Option<CryptoProperties>,
     evidence: Option<Evidence>,
     #[serde(default)]
     properties: Vec<Property>,
+}
+
+#[derive(Deserialize)]
+struct CryptoProperties {
+    #[serde(rename = "assetType")]
+    asset_type: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -791,5 +816,36 @@ mod tests {
         let open = with_skipped_value(&"[".repeat(100_000));
         let error = format!("{:#}", Baseline::parse(open.as_bytes()).unwrap_err());
         assert!(error.contains("it is not JSON"), "{error}");
+    }
+
+    /// A key built from bytes, as the analyzer reports it.
+    fn key(algorithm: Algorithm, path: &str, line: u32) -> Finding {
+        let mut key = call(algorithm, path, line, "new SecretKeySpec").with_material_bits(64);
+        key.kind = FindingKind::KeyMaterial;
+        key
+    }
+
+    #[test]
+    fn a_key_built_from_bytes_is_no_use_in_the_baseline_or_the_scan() {
+        let mut before = keys();
+        before.push(key(Algorithm::Des, "a/Keys.java", 20));
+        before.push(key(Algorithm::Des, "a/Other.java", 4));
+        let baseline = baseline_of(&before);
+        // The baseline holds the calls and not the keys.
+        assert_eq!(listed(&baseline), 3);
+
+        // More keys are not new uses, whatever their verdict.
+        let mut more = before.clone();
+        more.push(key(Algorithm::Des, "a/Keys.java", 30));
+        more.push(key(Algorithm::Des, "a/New.java", 1));
+        assert_eq!(
+            baseline
+                .new_uses(&more, &Policy::default(), Verdict::Fine)
+                .len(),
+            0
+        );
+        // And keys removed leave no room for a new use.
+        let none = Exclude::new(&[] as &[String]).unwrap();
+        assert_eq!(baseline.headroom(&keys(), Verdict::Fine, &none), 0);
     }
 }

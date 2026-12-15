@@ -66,8 +66,12 @@ fn every_rule_fixture_belongs_to_a_rule() {
 fn render(finding: &Finding) -> String {
     let functions: Vec<&str> = finding.functions.iter().map(|f| f.as_str()).collect();
     let verdict = Policy::default().verdict(finding.algorithm.as_ref(), &finding.parameters);
+    // Only a key built from bytes has a size of its own.
+    let key_bits = finding
+        .material_bits
+        .map_or_else(String::new, |bits| format!("  key-bits={bits}"));
     format!(
-        "  {:>3}  {}  {}  primitive={}  functions=[{}]  verdict={verdict}  confidence={}\n       {}: {}\n",
+        "  {:>3}  {}  {}  primitive={}  functions=[{}]  verdict={verdict}  confidence={}{key_bits}\n       {}: {}\n",
         finding.location.line.map_or(0, LineNumber::get),
         finding.rule_id,
         finding.variant_name(),

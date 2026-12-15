@@ -11,6 +11,8 @@ app/src/main/java/org/harborline/token/TokenService.java
        Signature.getInstance: Signature.getInstance("SHA256withRSA")
    37  java/jca/mac  HMAC-SHA256  primitive=mac  functions=[tag]  verdict=fine  confidence=high
        Mac.getInstance: Mac.getInstance(SEAL)
+   38  java/jca/secret-key-spec  HMAC-SHA256  primitive=mac  functions=[]  verdict=fine  confidence=high
+       new SecretKeySpec: new SecretKeySpec(key, SEAL)
    43  java/jca/message-digest  SHA-256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
        MessageDigest.getInstance: MessageDigest.getInstance("SHA-256")
    48  java/jca/cipher  RSA-OAEP  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
@@ -623,6 +625,18 @@ rules/java/jca/secret-key-factory/Match.java
    30  java/jca/secret-key-factory  unknown  primitive=unknown  functions=[]  verdict=unknown  confidence=medium
        SecretKeyFactory.getInstance: SecretKeyFactory.getInstance(algorithm, provider)
 rules/java/jca/secret-key-factory/NoMatch.java
+rules/java/jca/secret-key-spec/Match.java
+   14  java/jca/secret-key-spec  AES  primitive=block-cipher  functions=[]  verdict=fine  confidence=high  key-bits=128
+       new SecretKeySpec: new SecretKeySpec(bytes, "AES")
+   20  java/jca/secret-key-spec  AES  primitive=block-cipher  functions=[]  verdict=fine  confidence=high  key-bits=256
+       new SecretKeySpec: new SecretKeySpec(bytes, "AES")
+   25  java/jca/secret-key-spec  HMAC-SHA256  primitive=mac  functions=[]  verdict=fine  confidence=high
+       new SecretKeySpec: new SecretKeySpec(stored, macName)
+   29  java/jca/secret-key-spec  3DES  primitive=block-cipher  functions=[]  verdict=weak-now  confidence=high  key-bits=192
+       new SecretKeySpec: new SecretKeySpec(record, 4, 24, "DESede")
+   33  java/jca/secret-key-spec  unknown  primitive=unknown  functions=[]  verdict=unknown  confidence=medium
+       new SecretKeySpec: new javax.crypto.spec.SecretKeySpec(stored, algorithm)
+rules/java/jca/secret-key-spec/NoMatch.java
 rules/java/jca/signature/Match.java
     9  java/jca/signature  SHA256withECDSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
        Signature.getInstance: Signature.getInstance("SHA256withECDSA")

@@ -241,6 +241,19 @@ impl NameTable {
             NameSyntax::Signature => self
                 .signature(written, Hashes::Any)
                 .unwrap_or_else(|| Named::other(written)),
+            NameSyntax::Key => {
+                let named = self.plain(written, Hashes::Any);
+                // A plain name can hold a slash, as `SHA-512/256` does,
+                // so the whole name is tried first.
+                let first = written
+                    .split_once('/')
+                    .map(|(first, _)| first.trim())
+                    .filter(|first| !first.is_empty());
+                match (&named.algorithm, first) {
+                    (Algorithm::Other(_), Some(first)) => self.plain(first, Hashes::Any),
+                    _ => named,
+                }
+            }
         }
     }
 
@@ -922,6 +935,23 @@ mod tests {
             reported("blowfish/cbc/pkcs5padding"),
             reported("Blowfish/CBC/PKCS5Padding")
         );
+    }
+
+    #[test]
+    fn a_key_given_a_transformation_is_named_by_its_first_part() {
+        let reported = |written| reported(NameSyntax::Key, written);
+        assert_eq!(reported("AES"), "AES");
+        assert_eq!(reported("HmacSHA256"), "HMAC-SHA256");
+        assert_eq!(reported("AES/GCM/NoPadding"), "AES");
+        assert_eq!(reported(" DESede / CBC / PKCS5Padding"), "3DES");
+        // A name the table lacks is cut the same way.
+        assert_eq!(reported("Blowfish/CBC/PKCS5Padding"), "BLOWFISH");
+        assert_eq!(reported("Blowfish"), "BLOWFISH");
+        // With nothing before the slash there is no first part to take.
+        assert_eq!(reported("/CBC"), "/CBC");
+        // A plain name that holds a slash is read whole.
+        assert_eq!(reported("HmacSHA512/256"), "HMAC-SHA512/256");
+        assert_eq!(reported("SHA-512/256"), "SHA-512/256");
     }
 
     #[test]

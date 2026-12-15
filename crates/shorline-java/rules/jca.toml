@@ -5,12 +5,18 @@
 # `newInstance` method, which takes the same arguments.
 #
 #   id                  the rule's identifier, unique across all rules
+#   kind                "key-material" for code that builds a key from
+#                       bytes: it is listed as a key and never alerts;
+#                       left out for a call
 #   classes             the fully qualified classes it matches
 #   method              the method's name; [[call]] only
-#   algorithm_argument  which argument names the algorithm, counted from 0
+#   algorithm_argument  which argument names the algorithm, counted from 0,
+#                       or "last" for the last one the code passes
 #   names               how that name is written: "plain" (RSA),
-#                       "transformation" (AES/GCM/NoPadding) or
-#                       "signature" (SHA256withRSA)
+#                       "transformation" (AES/GCM/NoPadding),
+#                       "signature" (SHA256withRSA) or "key" (AES, the
+#                       algorithm a key is for; of a transformation
+#                       given there, its first part)
 #   algorithm           the algorithm, when the class itself fixes it; a
 #                       name from names.toml, in place of the two above
 #   unrated             in place of `algorithm`, for a class that fixes an
@@ -19,6 +25,10 @@
 #   curve_argument      which argument names the curve, counted from 0
 #   key_size_argument   which argument gives the key size or digest length;
 #                       it wins over a size the algorithm's name fixes
+#   key_bytes_argument  which argument holds the bytes of the key; with
+#                       `kind = "key-material"` only
+#   key_length_argument which argument says how many of those bytes the key
+#                       takes, in the form of the constructor that has it
 #   engine_argument     the argument, or a list of them, that holds the
 #                       engine, cipher or signer the object runs; with no
 #                       `algorithm`, the engine names it, and code given
@@ -144,3 +154,16 @@ id = "java/jca/ec-gen-parameter-spec"
 classes = ["java.security.spec.ECGenParameterSpec"]
 algorithm = "EC"
 curve_argument = 0
+
+# A key built from bytes and the name of its algorithm. The name is the
+# last argument in both forms: (bytes, name) and (bytes, offset, length,
+# name). The call that uses the key is what alerts.
+
+[[new]]
+id = "java/jca/secret-key-spec"
+kind = "key-material"
+classes = ["javax.crypto.spec.SecretKeySpec"]
+algorithm_argument = "last"
+names = "key"
+key_bytes_argument = 0
+key_length_argument = 2

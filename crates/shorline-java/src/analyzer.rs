@@ -12,7 +12,9 @@ use shorline_core::{
 use tree_sitter::{Language, Node, Parser};
 
 use crate::names::{NameTable, Named, hash_digest};
-use crate::rules::{self, AlgorithmSource, ClassName, FACTORY_METHOD, Rule, RuleError, Target};
+use crate::rules::{
+    self, AlgorithmSource, ClassName, FACTORY_METHOD, Position, Rule, RuleError, Target,
+};
 use crate::scope::{
     Frame, Method, Names, Resolved, VariableIndex, VariableKind, leftmost, path_parts,
     qualified_name,
@@ -50,6 +52,11 @@ const MAX_VALUE_HOPS: usize = 8;
 /// values of names, returns of a method. It bounds the work for one
 /// argument, however the code nests.
 const MAX_VALUE_NODES: usize = 64;
+
+/// The most bytes a key built from bytes is taken to have. A key is far
+/// shorter; a longer array is a buffer or other data, and gives the key
+/// no size. It also bounds the elements counted in an array written out.
+const MAX_KEY_BYTES: usize = 1024;
 
 /// Why a Java file could not be scanned.
 #[derive(Debug, thiserror::Error)]
@@ -444,32 +451,41 @@ impl Analyzer {
     ) -> Vec<Node<'tree>> {
         let mut uses = Vec::new();
         for found in matches {
-            let rule = self.rules.get(found.rule);
-            let indexes = rule.into_iter().flat_map(|rule| {
-                let algorithm = match rule.algorithm {
-                    AlgorithmSource::Argument { index, .. } => Some(index),
-                    AlgorithmSource::Fixed(_)
-                    | AlgorithmSource::Unrated(_)
-                    | AlgorithmSource::Engine => None,
-                };
-                algorithm
-                    .into_iter()
-                    .chain(rule.curve_argument)
-                    .chain(rule.key_size_argument)
-                    .chain(rule.digest_argument)
-            });
-            for index in indexes {
-                uses.extend(
-                    argument(found.candidate.arguments, index)
-                        .into_iter()
-                        .flat_map(value_names),
-                );
-            }
+            let Some(rule) = self.rules.get(found.rule) else {
+                continue;
+            };
+            let arguments = found.candidate.arguments;
+            let algorithm = match rule.algorithm {
+                AlgorithmSource::Argument { index, .. } => placed(arguments, index),
+                AlgorithmSource::Fixed(_)
+                | AlgorithmSource::Unrated(_)
+                | AlgorithmSource::Engine => None,
+            };
+            let read = [
+                rule.curve_argument,
+                rule.key_size_argument,
+                rule.digest_argument,
+                rule.key_bytes_argument,
+                rule.key_length_argument,
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|index| argument(arguments, index));
+            uses.extend(algorithm.into_iter().chain(read).flat_map(value_names));
+            // The bytes of a key can be an array made in place, whose
+            // length a name gives.
+            uses.extend(
+                rule.key_bytes_argument
+                    .and_then(|index| argument(arguments, index))
+                    .and_then(length_name),
+            );
         }
         for initialization in initializations {
             uses.push(initialization.object);
             uses.extend(argument(initialization.arguments, 0).and_then(name_used));
         }
+        // A name can hold an array whose length another name gives.
+        uses.extend(sources.iter().copied().filter_map(length_name));
         uses.extend(sources.into_iter().flat_map(value_names));
         uses
     }
@@ -679,14 +695,18 @@ impl<'tree> File<'_, 'tree> {
 
         let (named, confidence): (Vec<Named>, Confidence) = match &rule.algorithm {
             AlgorithmSource::Argument { index, names } => {
-                let values = argument(found.candidate.arguments, *index)
-                    .and_then(|given| self.values(given));
+                let values =
+                    placed(found.candidate.arguments, *index).and_then(|given| self.values(given));
                 match values {
                     // Each name the code can pass is one that can run;
                     // anything else, a parameter or an expression, is a
                     // call whose algorithm is not known.
                     Some(values) => {
-                        used_constants.extend(values.constants);
+                        // A key is not the use of the algorithm, so a
+                        // constant only a key reads is still listed.
+                        if rule.kind != FindingKind::KeyMaterial {
+                            used_constants.extend(values.constants);
+                        }
                         // A name other code can replace is the default.
                         let confidence = if values.is_open {
                             Confidence::Default
@@ -725,15 +745,17 @@ impl<'tree> File<'_, 'tree> {
             (Target::New, Some(_)) => format!("{}.{FACTORY_METHOD}", class.simple),
             _ => rule.symbol(class),
         };
-        let mut finding = Finding::new(
-            rule.id.clone(),
-            FindingKind::SourceCall,
-            self.location(node),
-            confidence,
-        )
-        .with_functions(rule.functions.iter().copied())
-        .with_symbol(symbol)
-        .with_snippet(snippet(node, self.source));
+        let mut finding = Finding::new(rule.id.clone(), rule.kind, self.location(node), confidence)
+            .with_functions(rule.functions.iter().copied())
+            .with_symbol(symbol)
+            .with_snippet(match rule.key_bytes_argument {
+                Some(index) => key_snippet(node, found.candidate.arguments, index, self.source),
+                None => call_snippet(node, found.candidate.arguments, self.source),
+            });
+        // The size of a key is that of its bytes, whatever its name.
+        if let Some(bits) = self.key_bits(rule, found.candidate.arguments) {
+            finding = finding.with_material_bits(bits);
+        }
         if named.is_empty() {
             if let Some(primitive) = rule.primitive {
                 finding = finding.with_primitive(primitive);
@@ -1141,7 +1163,8 @@ impl<'tree> File<'_, 'tree> {
     }
 
     /// Each constant whose value is an algorithm's name and that no
-    /// matched call read, as a finding.
+    /// matched call read, as a finding. One that only a key reads is such
+    /// a constant: the call that uses the algorithm may be elsewhere.
     ///
     /// A name that also means other things, such as `EC` for a key type,
     /// is left out, as is a constant of a type with no name.
@@ -1155,10 +1178,10 @@ impl<'tree> File<'_, 'tree> {
             {
                 continue;
             }
-            let Some(written) = variable
-                .initializer
-                .and_then(|value| literal_text(value, self.source))
-            else {
+            let Some(value) = variable.initializer else {
+                continue;
+            };
+            let Some(written) = literal_text(value, self.source) else {
                 continue;
             };
             let named = analyzer.names.resolve_any(&written);
@@ -1179,7 +1202,12 @@ impl<'tree> File<'_, 'tree> {
                 Confidence::Low,
             )
             .with_symbol(symbol)
-            .with_snippet(snippet(declaration, self.source))
+            .with_snippet(constant_snippet(
+                declaration,
+                variable.declared,
+                value,
+                self.source,
+            ))
             .with_algorithm(named.algorithm)
             .with_parameters(named.parameters);
             if let Some(primitive) = named.primitive {
@@ -1333,6 +1361,65 @@ impl<'tree> File<'_, 'tree> {
         (value.kind() == "decimal_integer_literal")
             .then(|| integer(value, self.source))
             .flatten()
+    }
+
+    /// The size in bits of the key code matching `rule` builds, when the
+    /// file shows how many bytes it takes: the length the code passes, or
+    /// else the length of the array the bytes are in.
+    ///
+    /// A length passed that cannot be read gives no size: the key is then
+    /// some part of the array. Neither does a length of 0, or one over
+    /// [`MAX_KEY_BYTES`].
+    fn key_bits(&self, rule: &Rule, arguments: Node<'_>) -> Option<u32> {
+        let bytes = argument(arguments, rule.key_bytes_argument?)?;
+        let length = rule
+            .key_length_argument
+            .and_then(|index| argument(arguments, index));
+        let count = match length {
+            Some(length) => self.number(length)?,
+            None => self.array_length(bytes)?,
+        };
+        // Java refuses a key of no bytes, so a length of 0 is not a size.
+        let is_key = count > 0 && usize::try_from(count).is_ok_and(|count| count <= MAX_KEY_BYTES);
+        count.checked_mul(8).filter(|_| is_key)
+    }
+
+    /// How many elements the array `given` has: one made in place, as
+    /// `new byte[16]` or `new byte[] {1, 2}`, or one held in a name of
+    /// this file that can hold only that array where it is read.
+    ///
+    /// An array keeps the length it is made with, whatever is written
+    /// into it later. The length is a number [`Self::number`] reads, or
+    /// the count of the elements written out. As with a number, a name is
+    /// not followed further. A name that also holds `null` at some point
+    /// can still hold only the one array.
+    fn array_length(&self, given: Node<'_>) -> Option<u32> {
+        let given = unwrapped(given);
+        let made = if given.kind() == "array_creation_expression" {
+            given
+        } else {
+            let variable = self.variable_named(given)?;
+            let reading = self.resolved.values(variable, given)?;
+            let mut arrays = reading
+                .values
+                .into_iter()
+                .map(unwrapped)
+                .filter(|value| value.kind() != "null_literal");
+            let only = arrays.next()?;
+            if reading.is_open || arrays.next().is_some() {
+                return None;
+            }
+            only
+        };
+        match made.kind() {
+            "array_creation_expression" => match made.child_by_field_name("value") {
+                Some(written) => element_count(written),
+                None => self.number(length_expression(made)?),
+            },
+            // `byte[] key = {1, 2};`
+            "array_initializer" => element_count(made),
+            _ => None,
+        }
     }
 
     /// Whether `given` is a digest by its type: built as `new SHA1Digest()`,
@@ -1736,6 +1823,59 @@ fn argument(arguments: Node<'_>, index: usize) -> Option<Node<'_>> {
         .nth(index)
 }
 
+/// The argument at `position`.
+fn placed(arguments: Node<'_>, position: Position) -> Option<Node<'_>> {
+    match position {
+        Position::At(index) => argument(arguments, index),
+        Position::Last => {
+            let mut walker = arguments.walk();
+            arguments
+                .named_children(&mut walker)
+                .filter(|node| !node.is_extra())
+                .last()
+        }
+    }
+}
+
+/// The expression that gives the length of an array made as `new
+/// byte[n]`: `n`. `None` for an array of arrays, or one made from the
+/// elements written out.
+fn length_expression(made: Node<'_>) -> Option<Node<'_>> {
+    let mut walker = made.walk();
+    let mut dimensions = made.children_by_field_name("dimensions", &mut walker);
+    let only = dimensions.next().filter(|_| dimensions.next().is_none())?;
+    if only.kind() != "dimensions_expr" {
+        return None;
+    }
+    let mut walker = only.walk();
+    only.named_children(&mut walker).find(|child| {
+        !child.is_extra() && child.kind() != "annotation" && child.kind() != "marker_annotation"
+    })
+}
+
+/// The name that has to be looked up to read the length of the array
+/// `given` makes in place, as `SIZE` in `new byte[SIZE]`.
+fn length_name(given: Node<'_>) -> Option<Node<'_>> {
+    let made = unwrapped(given);
+    if made.kind() != "array_creation_expression" {
+        return None;
+    }
+    name_used(length_expression(made)?)
+}
+
+/// How many elements `written` lists, as 2 in `{1, 2}`; `None` past
+/// [`MAX_KEY_BYTES`].
+fn element_count(written: Node<'_>) -> Option<u32> {
+    let mut walker = written.walk();
+    // Comments are named children too, and are not elements.
+    let count = written
+        .named_children(&mut walker)
+        .filter(|child| !child.is_extra())
+        .take(MAX_KEY_BYTES.saturating_add(1))
+        .count();
+    u32::try_from(count).ok().filter(|_| count <= MAX_KEY_BYTES)
+}
+
 /// The expression inside any parentheses and casts around `node`:
 /// `new AESEngine()` in `((BlockCipher) new AESEngine())`.
 fn unwrapped(node: Node<'_>) -> Node<'_> {
@@ -1859,14 +1999,92 @@ fn text<'source>(node: Node<'_>, source: &'source [u8]) -> Cow<'source, str> {
     String::from_utf8_lossy(source.get(node.byte_range()).unwrap_or_default())
 }
 
-/// The start of the code as one line of bounded length.
-fn snippet(node: Node<'_>, source: &[u8]) -> String {
-    let range = node.byte_range();
-    let end = range
-        .end
-        .min(range.start.saturating_add(MAX_SNIPPET_SOURCE_BYTES));
-    let is_cut = end < range.end;
-    let text = String::from_utf8_lossy(source.get(range.start..end).unwrap_or_default());
+/// The snippet of the call or constructor `node`, up to the end of its
+/// arguments.
+///
+/// The body of an anonymous class after them is other code, and can hold
+/// a secret.
+fn call_snippet(node: Node<'_>, arguments: Node<'_>, source: &[u8]) -> String {
+    let range = node.start_byte()..arguments.end_byte();
+    one_line(source.get(range).unwrap_or_default())
+}
+
+/// The snippet of the constant `name`, declared with `value`: what
+/// `declaration` says of all its constants, then this one alone.
+///
+/// The others can hold a secret: in `static final String ALGORITHM =
+/// "AES", PASSWORD = "…";` only the first is a name.
+fn constant_snippet(
+    declaration: Node<'_>,
+    name: Node<'_>,
+    value: Node<'_>,
+    source: &[u8],
+) -> String {
+    let first = declaration
+        .child_by_field_name("declarator")
+        .map_or(name.start_byte(), |first| first.start_byte());
+    let mut code = source_part(declaration.start_byte()..first, source).to_vec();
+    code.extend_from_slice(source_part(name.start_byte()..value.end_byte(), source));
+    code.push(b';');
+    one_line(&code)
+}
+
+/// The source text at `range`, as far as a snippet can use it and one
+/// byte more, so that a longer part is still seen to be cut.
+fn source_part(range: Range<usize>, source: &[u8]) -> &[u8] {
+    let text = source.get(range).unwrap_or_default();
+    text.get(..MAX_SNIPPET_SOURCE_BYTES.saturating_add(1))
+        .unwrap_or(text)
+}
+
+/// The snippet of code that builds a key, `node`, with the bytes of the
+/// key left out: `new SecretKeySpec(…, "AES")`.
+///
+/// The argument at `bytes`, counted from 0, can be the secret itself,
+/// written as a string or an array, and reports are passed on to others.
+/// It stays only when it is a plain name, such as `key` or `this.key`.
+fn key_snippet(node: Node<'_>, arguments: Node<'_>, bytes: usize, source: &[u8]) -> String {
+    let mut walker = arguments.walk();
+    let given: Vec<Node<'_>> = arguments
+        .named_children(&mut walker)
+        .filter(|child| !child.is_extra())
+        .collect();
+
+    let mut code = source_part(node.start_byte()..arguments.start_byte(), source).to_vec();
+    // What is between the arguments can be a comment that holds the key
+    // too, so the arguments are put together again without it.
+    for (index, argument) in given.iter().enumerate() {
+        code.extend_from_slice(if index == 0 { b"(" } else { b", " });
+        if index == bytes && !is_name_or_path(*argument) {
+            code.extend_from_slice("…".as_bytes());
+        } else {
+            code.extend_from_slice(source_part(argument.byte_range(), source));
+        }
+        if code.len() > MAX_SNIPPET_SOURCE_BYTES {
+            break;
+        }
+    }
+    code.extend_from_slice(if given.is_empty() { b"()" } else { b")" });
+    one_line(&code)
+}
+
+/// Whether `node` is a name, or a path of names such as `this.key`.
+fn is_name_or_path(node: Node<'_>) -> bool {
+    let mut current = node;
+    while current.kind() == "field_access" {
+        match current.child_by_field_name("object") {
+            Some(object) => current = object,
+            None => return false,
+        }
+    }
+    matches!(current.kind(), "identifier" | "this" | "super")
+}
+
+/// The start of `code` as one line of bounded length.
+fn one_line(code: &[u8]) -> String {
+    let end = code.len().min(MAX_SNIPPET_SOURCE_BYTES);
+    let is_cut = end < code.len();
+    let text = String::from_utf8_lossy(code.get(..end).unwrap_or_default());
     // The cut may fall inside a character, which then reads as U+FFFD.
     let text = if is_cut {
         text.trim_end_matches(char::REPLACEMENT_CHARACTER)
@@ -2528,7 +2746,7 @@ mod tests {
         let ids: Vec<&str> = analyzer.rule_ids().map(RuleId::as_str).collect();
         // The calls of both tables, then the constructors of both.
         assert_eq!(
-            ids.get(..17),
+            ids.get(..18),
             Some(
                 &[
                     "java/jca/cipher",
@@ -2547,6 +2765,7 @@ mod tests {
                     "java/bc/ec-named-curve-table",
                     "java/bc/jce-ec-named-curve-table",
                     "java/jca/ec-gen-parameter-spec",
+                    "java/jca/secret-key-spec",
                     "java/bc/rsa-engine",
                 ][..]
             )
@@ -2555,7 +2774,7 @@ mod tests {
             ids.get(ids.len().saturating_sub(2)..),
             Some(&["java/bc/ripemd160-digest", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 108);
+        assert_eq!(ids.len(), 109);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.
@@ -5390,5 +5609,385 @@ class A {{ void a() throws Exception {{
 "
         );
         assert_eq!(seen(&source), [named("AES", 12), named("DES", 13)]);
+    }
+
+    /// Each key built from bytes: its name, how sure it is, and its size
+    /// in bits.
+    fn keys(source: &str) -> Vec<(String, Confidence, Option<u32>)> {
+        scan(source)
+            .findings
+            .iter()
+            .filter(|finding| finding.kind == FindingKind::KeyMaterial)
+            .map(|finding| {
+                (
+                    finding.variant_name(),
+                    finding.confidence,
+                    finding.material_bits,
+                )
+            })
+            .collect()
+    }
+
+    fn key(name: &str, bits: Option<u32>) -> (String, Confidence, Option<u32>) {
+        (name.to_owned(), Confidence::High, bits)
+    }
+
+    #[test]
+    fn a_key_built_from_bytes_is_key_material_named_by_its_last_argument() {
+        let source = r#"import javax.crypto.Cipher;
+import javax.crypto.spec.SecretKeySpec;
+class A {
+    static final String MAC = "HmacSHA256";
+    void a(byte[] bytes, String name, boolean b) throws Exception {
+        new SecretKeySpec(bytes, "AES");
+        new SecretKeySpec(bytes, 0, 16, "DESede");
+        new SecretKeySpec(bytes, MAC);
+        new SecretKeySpec(bytes, name);
+        new SecretKeySpec(bytes, b ? "AES" : "ChaCha20");
+        new SecretKeySpec(bytes, name == null ? "RC4" : name);
+        new SecretKeySpec(bytes, "AES/GCM/NoPadding");
+        Cipher.getInstance("AES");
+    }
+}
+"#;
+        assert_eq!(
+            found(source),
+            [
+                (
+                    "HMAC-SHA256".to_owned(),
+                    Confidence::Low,
+                    FindingKind::NameConstant
+                ),
+                ("AES".to_owned(), Confidence::High, FindingKind::KeyMaterial),
+                (
+                    "3DES".to_owned(),
+                    Confidence::High,
+                    FindingKind::KeyMaterial
+                ),
+                (
+                    "HMAC-SHA256".to_owned(),
+                    Confidence::High,
+                    FindingKind::KeyMaterial
+                ),
+                (
+                    "unknown".to_owned(),
+                    Confidence::Medium,
+                    FindingKind::KeyMaterial
+                ),
+                ("AES".to_owned(), Confidence::High, FindingKind::KeyMaterial),
+                (
+                    "ChaCha20".to_owned(),
+                    Confidence::High,
+                    FindingKind::KeyMaterial
+                ),
+                (
+                    "RC4".to_owned(),
+                    Confidence::Default,
+                    FindingKind::KeyMaterial
+                ),
+                // A transformation names the key by its first part.
+                ("AES".to_owned(), Confidence::High, FindingKind::KeyMaterial),
+                ("AES".to_owned(), Confidence::High, FindingKind::SourceCall),
+            ]
+        );
+        let scan = scan(source);
+        assert_eq!(
+            scan.findings[3].symbol.as_deref(),
+            Some("new SecretKeySpec")
+        );
+        assert_eq!(
+            scan.findings[3].rule_id.as_str(),
+            "java/jca/secret-key-spec"
+        );
+    }
+
+    #[test]
+    fn a_constant_only_a_key_reads_is_still_reported() {
+        let source = r#"import javax.crypto.Cipher;
+import javax.crypto.spec.SecretKeySpec;
+class A {
+    public static final String SHARED = "AES/GCM/NoPadding";
+    static final String BOTH = "DES";
+    void a(byte[] bytes) throws Exception {
+        new SecretKeySpec(bytes, SHARED);
+        new SecretKeySpec(bytes, BOTH);
+        Cipher.getInstance(BOTH);
+    }
+}
+"#;
+        // A call in another file may use `SHARED`, with its mode. `BOTH`
+        // is read by a call here, so it is not reported again.
+        assert_eq!(
+            found(source),
+            [
+                (
+                    "AES-GCM".to_owned(),
+                    Confidence::Low,
+                    FindingKind::NameConstant
+                ),
+                ("AES".to_owned(), Confidence::High, FindingKind::KeyMaterial),
+                ("DES".to_owned(), Confidence::High, FindingKind::KeyMaterial),
+                ("DES".to_owned(), Confidence::High, FindingKind::SourceCall),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_text_holds_the_constant_or_the_call_and_nothing_beside_it() {
+        let source = r#"import org.bouncycastle.crypto.engines.AESEngine;
+class A {
+    private static final String
+        DIGEST = "MD5", PASSWORD = "s3cret", OTHER = "SHA-224";
+    static final String PLAIN = "SHA-384" /* s3cret */ ;
+    Object a() { return new AESEngine() { String note = "s3cret"; }; }
+}
+"#;
+        let snippets: Vec<String> = scan(source)
+            .findings
+            .into_iter()
+            .filter_map(|finding| finding.snippet)
+            .collect();
+        assert_eq!(
+            snippets,
+            [
+                "private static final String DIGEST = \"MD5\";",
+                "private static final String OTHER = \"SHA-224\";",
+                "static final String PLAIN = \"SHA-384\";",
+                "new AESEngine()",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_text_of_a_key_leaves_its_bytes_out() {
+        let source = r#"import javax.crypto.spec.SecretKeySpec;
+class A {
+    byte[] held;
+    void a(byte[] given, A other) {
+        new SecretKeySpec("s3cret".getBytes(), "AES");
+        new SecretKeySpec(decode("s3cret"), 0, 16, "AES");
+        new SecretKeySpec(new byte[] {83, 51}, "AES");
+        new SecretKeySpec(/* s3cret */ given /* s3cret */, "AES");
+        new SecretKeySpec((byte[]) given, "AES");
+        new SecretKeySpec(decode("s3cret").bytes, "AES");
+        new SecretKeySpec(this.held, "AES");
+        new SecretKeySpec(other.held, "AES");
+        new javax.crypto.spec.SecretKeySpec(
+            given,
+            "AES") { String note = "s3cret"; };
+        new SecretKeySpec();
+    }
+}
+"#;
+        let snippets: Vec<String> = scan(source)
+            .findings
+            .into_iter()
+            .filter_map(|finding| finding.snippet)
+            .collect();
+        assert_eq!(
+            snippets,
+            [
+                "new SecretKeySpec(…, \"AES\")",
+                "new SecretKeySpec(…, 0, 16, \"AES\")",
+                "new SecretKeySpec(…, \"AES\")",
+                "new SecretKeySpec(given, \"AES\")",
+                "new SecretKeySpec(…, \"AES\")",
+                "new SecretKeySpec(…, \"AES\")",
+                "new SecretKeySpec(this.held, \"AES\")",
+                "new SecretKeySpec(other.held, \"AES\")",
+                "new javax.crypto.spec.SecretKeySpec(given, \"AES\")",
+                "new SecretKeySpec()",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_text_of_a_long_key_is_cut_and_holds_none_of_its_bytes() {
+        let source = format!(
+            "import javax.crypto.spec.SecretKeySpec;\n\
+             class A {{ void a() {{ new SecretKeySpec(\"{}\".getBytes(), b(\"{}\")); }} }}\n",
+            "s".repeat(MAX_SNIPPET_SOURCE_BYTES * 2),
+            "n".repeat(MAX_SNIPPET_SOURCE_BYTES * 2),
+        );
+        let snippet = scan(&source).findings[0].snippet.clone().unwrap();
+        assert!(
+            snippet.starts_with("new SecretKeySpec(…, b(\"nnn"),
+            "{snippet}"
+        );
+        assert!(snippet.ends_with("n…"), "{snippet}");
+        assert_eq!(snippet.chars().count(), MAX_SNIPPET_CHARS + 1);
+    }
+
+    #[test]
+    fn a_key_whose_name_is_null_at_first_takes_the_size_of_its_array() {
+        let source = r#"import javax.crypto.spec.SecretKeySpec;
+class A {
+    private byte[] held = null;
+    private byte[] never = null;
+    byte[] open = null;
+    void set() { held = new byte[32]; open = new byte[32]; }
+    void a() {
+        new SecretKeySpec(held, "AES");
+        byte[] local = null;
+        try { local = new byte[16]; } finally { }
+        new SecretKeySpec(local, "AES");
+        new SecretKeySpec(never, "AES");
+        new SecretKeySpec(open, "AES");
+    }
+}
+"#;
+        assert_eq!(
+            keys(source),
+            [
+                key("AES", Some(256)),
+                key("AES", Some(128)),
+                key("AES", None),
+                key("AES", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_takes_its_size_from_the_bytes_the_file_shows() {
+        let source = r#"import javax.crypto.spec.SecretKeySpec;
+class A {
+    static final int SIZE = 32;
+    static final byte[] FIXED = {1, 2, 3, 4, /* five */ 5, 6, 7, 8};
+    private final byte[] held = new byte[24];
+    void a(byte[] given, boolean b) {
+        new SecretKeySpec(new byte[16], "AES");
+        byte[] local = new byte[SIZE];
+        fill(local);
+        new SecretKeySpec(local, "AES");
+        new SecretKeySpec(FIXED, "DES");
+        new SecretKeySpec(new byte[] {1, 2, 3, 4}, "RC4");
+        new SecretKeySpec((byte[]) (held), "DESede");
+        new SecretKeySpec(this.held, "DESede");
+        new SecretKeySpec(given, 8, 16, "AES");
+        new SecretKeySpec(given, 0, SIZE, "HmacSHA256");
+        new SecretKeySpec(new byte[16], b ? "AES" : "SM4");
+        byte[] late;
+        late = new byte[2_0];
+        new SecretKeySpec(late, "HmacSHA1");
+    }
+    void fill(byte[] bytes) { }
+}
+"#;
+        assert_eq!(
+            keys(source),
+            [
+                key("AES", Some(128)),
+                key("AES", Some(256)),
+                key("DES", Some(64)),
+                key("RC4", Some(32)),
+                key("3DES", Some(192)),
+                key("3DES", Some(192)),
+                key("AES", Some(128)),
+                key("HMAC-SHA256", Some(256)),
+                // Each name the key can have is a key of that size.
+                key("AES", Some(128)),
+                key("SM4", Some(128)),
+                key("HMAC-SHA1", Some(160)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_whose_bytes_the_file_does_not_size_has_no_size() {
+        let source = r#"import javax.crypto.spec.SecretKeySpec;
+class A {
+    byte[] shared = new byte[16];
+    void a(byte[] given, int count, boolean b) {
+        new SecretKeySpec(given, "AES");
+        new SecretKeySpec(new byte[count], "AES");
+        new SecretKeySpec(new byte[256 / 8], "AES");
+        new SecretKeySpec(make(), "AES");
+        new SecretKeySpec(given, 0, count, "AES");
+        new SecretKeySpec(new byte[16], 0, count, "AES");
+        new SecretKeySpec(new byte[0], "AES");
+        new SecretKeySpec(new byte[16L], "AES");
+        byte[] twice = new byte[16];
+        if (b) { twice = new byte[32]; }
+        new SecretKeySpec(twice, "AES");
+        byte[] copied = given;
+        new SecretKeySpec(copied, "AES");
+        byte[] grown = new byte[16];
+        grown = java.util.Arrays.copyOf(grown, 32);
+        new SecretKeySpec(grown, "AES");
+        new SecretKeySpec(shared, "AES");
+        new SecretKeySpec(b ? new byte[16] : new byte[16], "AES");
+    }
+    byte[] make() { return new byte[16]; }
+}
+"#;
+        // The last but one is a field that code in another file can assign.
+        let expected: Vec<_> = std::iter::repeat_n(key("AES", None), 13).collect();
+        assert_eq!(keys(source), expected);
+    }
+
+    #[test]
+    fn an_array_longer_than_any_key_gives_no_size() {
+        let elements = |count: usize| vec!["1"; count].join(", ");
+        let source = |count: usize| {
+            format!(
+                "import javax.crypto.spec.SecretKeySpec;\n\
+                 class A {{\n\
+                 static final byte[] DATA = {{{}}};\n\
+                 void a() {{ new SecretKeySpec(DATA, \"AES\"); }}\n\
+                 }}\n",
+                elements(count)
+            )
+        };
+        assert_eq!(
+            keys(&source(MAX_KEY_BYTES)),
+            [key("AES", u32::try_from(MAX_KEY_BYTES * 8).ok())]
+        );
+        assert_eq!(keys(&source(MAX_KEY_BYTES + 1)), [key("AES", None)]);
+
+        // The same holds for an array made with a length, and for a
+        // length the constructor is passed.
+        let made = "import javax.crypto.spec.SecretKeySpec;
+class A {
+    void a(byte[] given) {
+        new SecretKeySpec(new byte[1024], \"AES\");
+        new SecretKeySpec(new byte[1025], \"AES\");
+        byte[] buffer = new byte[8192];
+        new SecretKeySpec(buffer, \"AES\");
+        new SecretKeySpec(given, 0, 1024, \"AES\");
+        new SecretKeySpec(given, 0, 1025, \"AES\");
+        new SecretKeySpec(buffer, 0, 16, \"AES\");
+    }
+}
+";
+        assert_eq!(
+            keys(made),
+            [
+                key("AES", Some(8192)),
+                key("AES", None),
+                key("AES", None),
+                key("AES", Some(8192)),
+                key("AES", None),
+                key("AES", Some(128)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_with_no_name_the_file_shows_keeps_its_size() {
+        let source = r#"import javax.crypto.spec.SecretKeySpec;
+class A {
+    void a(String name) {
+        new SecretKeySpec(new byte[32], name);
+        new SecretKeySpec(new byte[32], "Blowfish");
+    }
+}
+"#;
+        assert_eq!(
+            keys(source),
+            [
+                ("unknown".to_owned(), Confidence::Medium, Some(256)),
+                key("BLOWFISH", Some(256)),
+            ]
+        );
     }
 }

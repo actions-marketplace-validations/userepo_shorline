@@ -234,10 +234,17 @@ def is_call(occurrence):
 
 
 def occurrences(cbom):
-    """Each place in the CBOM: (path, line, component, occurrence, is_call)."""
+    """Each place in the CBOM where an algorithm is called or named:
+    (path, line, component, occurrence, is_call).
+
+    A key built from bytes is a component of its own, which is no call:
+    key specs are counted apart, by hand."""
     places = []
     for component in cbom.get("components", []):
         if component.get("type") != "cryptographic-asset":
+            continue
+        asset_type = component.get("cryptoProperties", {}).get("assetType")
+        if asset_type not in (None, "algorithm"):
             continue
         rules = set(properties(component)["shorline:rule"])
         for occurrence in component.get("evidence", {}).get("occurrences", []):

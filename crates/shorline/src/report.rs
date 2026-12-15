@@ -38,6 +38,9 @@ pub(crate) struct Report {
     fine: usize,
     /// How many constants hold an algorithm's name.
     constants: usize,
+    /// How many places build a key from bytes. A place whose key can
+    /// have one of several names counts once.
+    keys: usize,
     /// How many crypto libraries the build files declare, each version
     /// counted once.
     libraries: usize,
@@ -72,12 +75,28 @@ impl Report {
         let mut rows: BTreeMap<(Verdict, String), Row> = BTreeMap::new();
         let mut fine = BTreeSet::new();
         let mut constants = 0_usize;
+        // The keys on one line with one text, then how many of them have
+        // each name.
+        let mut keys: BTreeMap<_, BTreeMap<_, usize>> = BTreeMap::new();
         let mut libraries = BTreeSet::new();
         for finding in findings {
             match finding.kind {
                 FindingKind::SourceCall => {}
                 FindingKind::NameConstant => {
                     constants = constants.saturating_add(1);
+                    continue;
+                }
+                // A key is inventory, whatever its algorithm: the call
+                // that uses it is the use the rows count.
+                FindingKind::KeyMaterial => {
+                    let place = (
+                        finding.location.path_string(),
+                        finding.location.line.map(LineNumber::get),
+                        finding.snippet.as_deref(),
+                    );
+                    let name = (finding.algorithm.as_ref(), &finding.parameters);
+                    let count = keys.entry(place).or_default().entry(name).or_default();
+                    *count = count.saturating_add(1);
                     continue;
                 }
                 _ => {
@@ -128,6 +147,9 @@ impl Report {
             rows,
             fine: fine.len(),
             constants,
+            // One place gives each of its names once, so a name seen twice
+            // there is two keys whose text reads the same.
+            keys: keys.values().filter_map(|names| names.values().max()).sum(),
             libraries: libraries.len(),
         }
     }
@@ -256,6 +278,7 @@ impl Report {
                 "algorithms with no known problem",
             ),
             (self.constants, "name constant", "name constants"),
+            (self.keys, "key built from bytes", "keys built from bytes"),
             (self.libraries, "crypto library", "crypto libraries"),
         ]
         .into_iter()
@@ -460,6 +483,50 @@ quantum-vulnerable  DSA           1  b/Keys.java:1
 unknown             unknown       1  b/Box.java:6
 
 Also found: 1 algorithm with no known problem, 1 name constant, 2 crypto libraries.
+"
+        );
+    }
+
+    #[test]
+    fn keys_built_from_bytes_are_counted_apart_and_never_fail_the_gate() {
+        let key = |algorithm, line| {
+            finding(
+                FindingKind::KeyMaterial,
+                Some(algorithm),
+                "b/Keys.java",
+                line,
+            )
+        };
+        let findings = [
+            key(Algorithm::Des, 3),
+            key(Algorithm::Aes, 5),
+            // One place whose key can have either of two names.
+            key(Algorithm::Aes, 7),
+            key(Algorithm::ChaCha20, 7),
+            finding(FindingKind::KeyMaterial, None, "b/Keys.java", 9),
+            // Two keys on one line, which read the same without their bytes.
+            key(Algorithm::Aes, 11),
+            key(Algorithm::Aes, 11).with_material_bits(128),
+        ];
+        let report = report(&findings);
+
+        // A key for a weak algorithm is no row: the call that uses the
+        // key is.
+        assert_eq!(report.uses_at_least(Verdict::Fine), 0);
+        assert_eq!(
+            report.table(&passed(1)),
+            "\
+Found no call to a quantum-vulnerable, weak or unknown algorithm.
+
+Also found: 6 keys built from bytes.
+"
+        );
+        assert_eq!(
+            Report::new(&findings[..1], &Policy::default()).table(&passed(1)),
+            "\
+Found no call to a quantum-vulnerable, weak or unknown algorithm.
+
+Also found: 1 key built from bytes.
 "
         );
     }

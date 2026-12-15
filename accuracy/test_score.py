@@ -333,6 +333,22 @@ class DrawTest(Fixture):
         fine = [row["algorithm"] for row in self.rows("precision.tsv") if row["group"] == "fine"]
         self.assertEqual(sorted(fine), ["AES-CBC-NoPadding", "SHA-256"])
 
+    def test_a_key_built_from_bytes_is_no_call_to_draw(self):
+        cbom = json.loads(json.dumps(CBOM))
+        key = component("AES key, 128 bits", "fine", ["java/jca/secret-key-spec"], [
+            (PLAIN, 3, "new SecretKeySpec", "new SecretKeySpec(bytes, \"AES\")"),
+        ])
+        key["cryptoProperties"] = {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {"type": "secret-key", "size": 128},
+        }
+        cbom["components"].append(key)
+        (self.scans / "harbor.cdx.json").write_text(json.dumps(cbom), encoding="utf-8")
+        code, _, err = self.draw()
+        self.assertEqual(code, 0, err)
+        drawn = [row["algorithm"] for row in self.rows("precision.tsv")]
+        self.assertNotIn("AES key, 128 bits", drawn)
+
     def test_a_constant_that_reads_as_a_call_stops_the_draw(self):
         cbom = json.loads(json.dumps(CBOM))
         cbom["components"].append(component("MD5", "weak-now", ["java/name-constant"], [
