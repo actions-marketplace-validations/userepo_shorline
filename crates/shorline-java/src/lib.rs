@@ -67,6 +67,11 @@
 //! name, and code that does not parse. Comments are left out. A secret
 //! given straight to a matched call, or written as a number, still shows.
 //!
+//! `SSLContext.getInstance("TLSv1.2")` is a finding of the kind
+//! `Protocol`, whose name is read as any name is. It names no algorithm:
+//! those are agreed when a connection opens. The name `Default` is read as
+//! TLS, which is what the JDK's own context runs.
+//!
 //! BouncyCastle code builds one object from others: an engine inside a
 //! mode, a digest inside a signer. What is built inline as such an
 //! argument folds into one finding: `new GCMBlockCipher(new AESEngine())`

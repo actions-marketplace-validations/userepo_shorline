@@ -94,7 +94,7 @@ struct ScanArgs {
 enum FailOn {
     /// RSA, elliptic curves, DH and the like, and all that is weak now
     QuantumVulnerable,
-    /// MD5, SHA-1, DES, short keys and the like
+    /// MD5, SHA-1, DES, short keys, TLS 1.1 and the like
     WeakNow,
 }
 

@@ -276,6 +276,9 @@ fn the_document_for_the_java_fixtures_passes_the_official_schema() {
         "HMAC-SHA256 key",
         "3DES key, 192 bits",
         "unknown key",
+        "TLS 1.1",
+        "SSL",
+        "unknown protocol",
     ] {
         assert!(
             components.iter().any(|component| component["name"] == name),

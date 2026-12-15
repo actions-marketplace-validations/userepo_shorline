@@ -15,7 +15,7 @@ How often Shorline is right, measured by hand on public Java projects. This fold
 
 - **Calls that alert** are the calls with the verdict `weak-now` or `quantum-vulnerable`: the results in the SARIF file, and what `--fail-on quantum-vulnerable` counts.
 - **The aim** is at least 90% precision for calls that alert outside test code, pooled over the new projects. Recall has no aim; it is reported as measured.
-- **Not measured:** calls whose algorithm Shorline cannot read (`unknown`), name constants, keys built from bytes, and libraries found in build files. They get no precision number.
+- **Not measured:** calls whose algorithm Shorline cannot read (`unknown`), name constants, keys built from bytes, TLS contexts that ask for no retired version, and libraries found in build files. They get no precision number.
 
 ## The projects
 
@@ -63,12 +63,13 @@ A pattern matches one directory per part, from the repository's root: `*` matche
 
 | Label | When |
 | --- | --- |
-| `correct` | All three hold: the line calls or builds the API the finding names, with the real class (`java.security`, `javax.crypto` or `org.bouncycastle`, by import or by full name); the algorithm is the one the code selects; and the verdict is the one Shorline's policy gives that algorithm as the code uses it |
+| `correct` | All three hold: the line calls or builds the API the finding names, with the real class (`java.security`, `javax.crypto`, `javax.net.ssl` or `org.bouncycastle`, by import or by full name); the algorithm or protocol is the one the code selects; and the verdict is the one Shorline's policy gives it as the code uses it |
 | `wrong` | Anything else, with a reason: `class` (a class of the same name from another package), `algorithm`, `verdict`, `repeat` (an exact repeat of another finding) or `other` |
 | `uncertain` | The labeler cannot settle it. The second labeler settles it, giving a reason if it is wrong; if neither can, it counts as wrong, with the reason `unsettled` |
 
 - **One call may give several findings,** such as the agreement, KDF and cipher of one integrated-encryption engine. Each is judged alone; only an exact repeat is a double count.
 - **Details** (key size, curve, mode, padding, digest) are scored apart: `right`, `wrong` (any detail wrong) or `none` (none reported).
+- **A protocol is judged by the version the code asks for,** not by what a JDK then runs: current JDKs turn retired versions off for a client, and do not limit a server by the name.
 - **The policy is not on trial.** Precision covers finding the call and applying the policy as written. The labels give the algorithm of every call checked, for anyone who disputes the policy itself.
 
 **Two rules on verdicts,** since the same hash can be weak in one place and not in another:
@@ -97,7 +98,8 @@ Counted apart, by kind, and not in recall:
 | Kind | Why |
 | --- | --- |
 | `key-spec`: `SecretKeySpec` and other key and parameter specs | They label a key or carry parameters; the call that uses them selects the algorithm and is counted |
-| `random`, `keystore`, `certificate`, `tls` | Outside what Shorline looks for today |
+| `tls` | It selects a protocol and not an algorithm. A call that asks for a retired version alerts, so its alert is checked for precision like any other |
+| `random`, `keystore`, `certificate` | Outside what Shorline looks for today |
 | `config`: algorithms named only in configuration, XML or JSON | The same |
 | `other`: any other use of cryptography the labeler notes | Recorded so nothing seen is lost; the note says what it is |
 

@@ -8,7 +8,8 @@
 //!
 //! Only calls are uses. A key built from bytes is listed in a CBOM as a
 //! component of its own, which a baseline leaves out: the gate does not
-//! count keys, so none is new and none is gone.
+//! count keys, so none is new and none is gone. A call that selects a
+//! protocol, such as TLS 1.1, is a use as one of an algorithm is.
 //!
 //! A use removed from the code stays in the baseline until it is written
 //! again, and lets a new one at its place pass. Those leftover uses are
@@ -31,9 +32,9 @@ use shorline_core::{
 /// call.
 const NAME_CONSTANT_RULE: &str = "java/name-constant";
 
-/// The asset type of a component for an algorithm, the one kind a
+/// The asset types of the components that list calls, the only ones a
 /// baseline counts.
-const ALGORITHM_ASSET: &str = "algorithm";
+const CALLED_ASSETS: [&str; 2] = ["algorithm", "protocol"];
 
 /// The largest baseline Shorline reads, in bytes. Keycloak's CBOM, from
 /// about 8,800 Java files, is 110 KB.
@@ -157,13 +158,13 @@ impl Baseline {
             if component.kind != "cryptographic-asset" {
                 continue;
             }
-            // A key built from bytes, or another asset that is no
-            // algorithm, holds no call.
+            // A key built from bytes, or another asset that code does not
+            // call for, holds no call.
             let asset_type = component
                 .crypto_properties
                 .as_ref()
                 .and_then(|properties| properties.asset_type.as_deref());
-            if asset_type.is_some_and(|asset_type| asset_type != ALGORITHM_ASSET) {
+            if asset_type.is_some_and(|asset_type| !CALLED_ASSETS.contains(&asset_type)) {
                 continue;
             }
             let values = |name: &'static str| {
@@ -209,8 +210,10 @@ impl Baseline {
     ) -> Vec<NewUse> {
         let mut found: BTreeMap<Place, BTreeSet<Call<'_>>> = BTreeMap::new();
         for finding in findings {
-            if finding.kind != FindingKind::SourceCall
-                || policy.verdict(finding.algorithm.as_ref(), &finding.parameters) < threshold
+            if !matches!(
+                finding.kind,
+                FindingKind::SourceCall | FindingKind::Protocol
+            ) || policy.verdict_of(finding) < threshold
             {
                 continue;
             }
@@ -255,7 +258,7 @@ impl Baseline {
         for finding in findings {
             if !matches!(
                 finding.kind,
-                FindingKind::SourceCall | FindingKind::NameConstant
+                FindingKind::SourceCall | FindingKind::NameConstant | FindingKind::Protocol
             ) {
                 continue;
             }
@@ -375,7 +378,7 @@ struct OccurrenceIn {
 #[cfg(test)]
 mod tests {
     use shorline_cbom::{BomOptions, write_cyclonedx_json};
-    use shorline_core::{Confidence, Location, RuleId};
+    use shorline_core::{Confidence, Location, Protocol, RuleId};
 
     use super::*;
 
@@ -823,6 +826,48 @@ mod tests {
         let mut key = call(algorithm, path, line, "new SecretKeySpec").with_material_bits(64);
         key.kind = FindingKind::KeyMaterial;
         key
+    }
+
+    #[test]
+    fn a_retired_protocol_is_a_use_like_any_other() {
+        let context = |protocol: Protocol, line| {
+            let mut context = call(Algorithm::Md5, "a/Tls.java", line, "SSLContext.getInstance")
+                .with_protocol(protocol);
+            context.kind = FindingKind::Protocol;
+            context.algorithm = None;
+            context
+        };
+        let before = [
+            context(Protocol::Tls11, 3),
+            context(Protocol::Tls11, 4),
+            context(Protocol::Tls12, 5),
+        ];
+        let baseline = baseline_of(&before);
+        assert_eq!(listed(&baseline), 3);
+        let new = |findings: &[Finding]| {
+            baseline.new_uses(findings, &Policy::default(), Verdict::WeakNow)
+        };
+
+        assert_eq!(new(&before).len(), 0);
+        // Another version, and one more of a version the baseline lists.
+        let mut after = before.to_vec();
+        after.push(context(Protocol::Tls10, 6));
+        after.push(context(Protocol::Tls11, 7));
+        after.push(context(Protocol::Tls12, 8));
+        let places: Vec<(String, usize)> = new(&after)
+            .into_iter()
+            .map(|new_use| (new_use.place.algorithm.clone(), new_use.count()))
+            .collect();
+        assert_eq!(
+            places,
+            [("TLS 1.0".to_owned(), 1), ("TLS 1.1".to_owned(), 1)]
+        );
+        // A retired version the code no longer has is left over.
+        let none = Exclude::new(&[] as &[String]).unwrap();
+        let gone = |findings: &[Finding]| baseline.headroom(findings, Verdict::WeakNow, &none);
+        assert_eq!(gone(&before), 0);
+        assert_eq!(gone(&before[1..]), 1);
+        assert_eq!(gone(&before[..2]), 0);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use crate::algorithm::{Algorithm, Function, Parameters, Primitive};
 use crate::library::Library;
+use crate::protocol::Protocol;
 
 /// Identifies the rule that produced a finding, such as `java/jca/signature`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -108,9 +109,9 @@ impl fmt::Display for Location {
     }
 }
 
-/// What an analyzer saw: a call that selects an algorithm in source, a
-/// constant that holds an algorithm's name, a key built from bytes, or a
-/// library that implements an algorithm in a build file.
+/// What an analyzer saw: a call that selects an algorithm or a protocol in
+/// source, a constant that holds an algorithm's name, a key built from
+/// bytes, or a library that implements an algorithm in a build file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum FindingKind {
@@ -126,6 +127,9 @@ pub enum FindingKind {
     /// It is inventory: the call that uses the key is the use of the
     /// algorithm.
     KeyMaterial,
+    /// A call in source code that selects a protocol, such as
+    /// `SSLContext.getInstance("TLSv1.2")`.
+    Protocol,
     /// A declared dependency known to implement cryptography.
     Dependency,
 }
@@ -136,6 +140,7 @@ impl fmt::Display for FindingKind {
             Self::SourceCall => "source-call",
             Self::NameConstant => "name-constant",
             Self::KeyMaterial => "key-material",
+            Self::Protocol => "protocol",
             Self::Dependency => "dependency",
         })
     }
@@ -219,6 +224,9 @@ pub struct Finding {
     /// It is the size of those bytes, and says nothing new about the
     /// algorithm: a verdict does not depend on it.
     pub material_bits: Option<u32>,
+    /// The protocol a [`FindingKind::Protocol`] finding names; `None` when
+    /// it could not be resolved. Such a finding names no algorithm.
+    pub protocol: Option<Protocol>,
 }
 
 impl Finding {
@@ -243,6 +251,7 @@ impl Finding {
             snippet: None,
             library: None,
             material_bits: None,
+            protocol: None,
         }
     }
 
@@ -302,10 +311,26 @@ impl Finding {
         self
     }
 
+    /// The same finding, naming the protocol the call selects.
+    #[must_use]
+    pub fn with_protocol(mut self, protocol: Protocol) -> Self {
+        self.protocol = Some(protocol);
+        self
+    }
+
     /// The algorithm's [variant name](Algorithm::variant_name) at this
     /// finding's parameters; `unknown` when the algorithm is unresolved.
+    ///
+    /// A [`FindingKind::Protocol`] finding gives the protocol's name, or
+    /// `unknown protocol`.
     #[must_use]
     pub fn variant_name(&self) -> String {
+        if self.kind == FindingKind::Protocol {
+            return self
+                .protocol
+                .as_ref()
+                .map_or_else(|| "unknown protocol".to_owned(), Protocol::to_string);
+        }
         self.algorithm.as_ref().map_or_else(
             || "unknown".to_owned(),
             |algorithm| algorithm.variant_name(&self.parameters),

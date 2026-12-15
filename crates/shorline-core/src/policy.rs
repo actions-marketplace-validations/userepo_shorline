@@ -3,6 +3,8 @@
 use std::fmt;
 
 use crate::algorithm::{Algorithm, KeyDerivation, Parameters};
+use crate::finding::{Finding, FindingKind};
+use crate::protocol::Protocol;
 
 /// Whether a use of cryptography needs attention, and how soon.
 ///
@@ -12,7 +14,8 @@ use crate::algorithm::{Algorithm, KeyDerivation, Parameters};
 pub enum Verdict {
     /// Safe against known classical and quantum attacks.
     Fine,
-    /// The analyzer could not tell which algorithm is used.
+    /// The analyzer could not tell which algorithm is used, or the code
+    /// names a protocol, such as TLS 1.2, that does not say.
     Unknown,
     /// Breakable by a quantum computer running Shor's algorithm.
     QuantumVulnerable,
@@ -127,6 +130,49 @@ impl Policy {
         own
     }
 
+    /// Classifies the protocol a call selects; `None` when its name could
+    /// not be read.
+    ///
+    /// A retired version is [`Verdict::WeakNow`]: SSL 2.0 and 3.0, TLS 1.0
+    /// and 1.1, and DTLS 1.0. Any other protocol is [`Verdict::Unknown`],
+    /// since its name does not say which key exchange a connection runs. So
+    /// is SSL with no version, which the JDK takes for TLS.
+    #[must_use]
+    pub fn protocol_verdict(&self, protocol: Option<&Protocol>) -> Verdict {
+        protocol
+            .and_then(|protocol| self.protocol_concern(protocol))
+            .map_or(Verdict::Unknown, |concern| concern.verdict())
+    }
+
+    /// Why `protocol` needs attention; `None` when its version is not
+    /// retired.
+    #[must_use]
+    pub fn protocol_concern(&self, protocol: &Protocol) -> Option<Concern> {
+        is_retired(protocol).then(|| Concern::RetiredProtocol(protocol.clone()))
+    }
+
+    /// Classifies what `finding` names: its protocol when it is for one, or
+    /// else its algorithm.
+    #[must_use]
+    pub fn verdict_of(&self, finding: &Finding) -> Verdict {
+        if finding.kind == FindingKind::Protocol {
+            self.protocol_verdict(finding.protocol.as_ref())
+        } else {
+            self.verdict(finding.algorithm.as_ref(), &finding.parameters)
+        }
+    }
+
+    /// Why what `finding` names needs attention; `None` when nothing known
+    /// is wrong with it, or when it names nothing.
+    #[must_use]
+    pub fn concern_of(&self, finding: &Finding) -> Option<Concern> {
+        if finding.kind == FindingKind::Protocol {
+            self.protocol_concern(finding.protocol.as_ref()?)
+        } else {
+            self.concern(finding.algorithm.as_ref()?, &finding.parameters)
+        }
+    }
+
     /// What is wrong with `algorithm` itself, whatever it is built on.
     ///
     /// It is weak, its key is short, or a quantum computer breaks it.
@@ -171,6 +217,24 @@ impl Policy {
     }
 }
 
+/// Whether a standard forbids this version of a protocol: RFC 6176, RFC
+/// 7568 or RFC 8996.
+fn is_retired(protocol: &Protocol) -> bool {
+    match protocol {
+        Protocol::Ssl2 | Protocol::Ssl3 | Protocol::Tls10 | Protocol::Tls11 | Protocol::Dtls10 => {
+            true
+        }
+        Protocol::Ssl
+        | Protocol::Tls
+        | Protocol::Tls12
+        | Protocol::Tls13
+        | Protocol::Dtls
+        | Protocol::Dtls12
+        | Protocol::Dtls13
+        | Protocol::Other(_) => false,
+    }
+}
+
 /// Why a use of cryptography needs attention.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -183,6 +247,8 @@ pub enum Concern {
     ShortKey,
     /// A quantum computer breaks this algorithm, the one in use.
     QuantumVulnerable(Algorithm),
+    /// This version of a protocol is retired.
+    RetiredProtocol(Protocol),
 }
 
 impl Concern {
@@ -190,7 +256,7 @@ impl Concern {
     #[must_use]
     pub fn verdict(&self) -> Verdict {
         match self {
-            Self::Weak(_) | Self::ShortKey => Verdict::WeakNow,
+            Self::Weak(_) | Self::ShortKey | Self::RetiredProtocol(_) => Verdict::WeakNow,
             Self::QuantumVulnerable(_) => Verdict::QuantumVulnerable,
         }
     }
@@ -200,6 +266,7 @@ impl Concern {
 mod tests {
     use super::*;
     use crate::algorithm::{Digest, Kdf, Mode};
+    use crate::finding::{Confidence, Location, RuleId};
 
     #[test]
     fn classical_public_key_algorithms_are_quantum_vulnerable_at_any_size() {
@@ -289,6 +356,62 @@ mod tests {
         assert_eq!(concern(other(), plain()), None);
         assert_eq!(policy.verdict(Some(&other()), &md5()), Verdict::WeakNow);
         assert_eq!(policy.verdict(Some(&other()), &plain()), Verdict::Unknown);
+    }
+
+    #[test]
+    fn only_a_retired_version_of_a_protocol_is_weak_now() {
+        let policy = Policy::default();
+        let retired: Vec<Protocol> = Protocol::known()
+            .filter(|protocol| policy.protocol_concern(protocol).is_some())
+            .collect();
+        assert_eq!(
+            retired,
+            [
+                Protocol::Ssl2,
+                Protocol::Ssl3,
+                Protocol::Tls10,
+                Protocol::Tls11,
+                Protocol::Dtls10,
+            ]
+        );
+        for protocol in Protocol::known() {
+            let expected = if retired.contains(&protocol) {
+                Verdict::WeakNow
+            } else {
+                Verdict::Unknown
+            };
+            assert_eq!(
+                policy.protocol_verdict(Some(&protocol)),
+                expected,
+                "{protocol}"
+            );
+        }
+        assert_eq!(policy.protocol_verdict(None), Verdict::Unknown);
+    }
+
+    #[test]
+    fn a_finding_is_rated_by_what_it_names() {
+        let policy = Policy::default();
+        let finding = |kind| {
+            let rule = RuleId::new("java/jsse/ssl-context");
+            Finding::new(rule, kind, Location::new("A.java"), Confidence::High)
+        };
+        let old = finding(FindingKind::Protocol).with_protocol(Protocol::Tls10);
+        assert_eq!(policy.verdict_of(&old), Verdict::WeakNow);
+        assert_eq!(
+            policy.concern_of(&old),
+            Some(Concern::RetiredProtocol(Protocol::Tls10))
+        );
+        let unread = finding(FindingKind::Protocol);
+        assert_eq!(policy.verdict_of(&unread), Verdict::Unknown);
+        assert_eq!(policy.concern_of(&unread), None);
+
+        let md5 = finding(FindingKind::SourceCall).with_algorithm(Algorithm::Md5);
+        assert_eq!(policy.verdict_of(&md5), Verdict::WeakNow);
+        assert_eq!(policy.concern_of(&md5), Some(Concern::Weak(Algorithm::Md5)));
+        let unread = finding(FindingKind::SourceCall);
+        assert_eq!(policy.verdict_of(&unread), Verdict::Unknown);
+        assert_eq!(policy.concern_of(&unread), None);
     }
 
     #[test]

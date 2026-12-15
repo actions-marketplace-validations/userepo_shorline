@@ -1522,3 +1522,62 @@ fn past_the_limit_of_github_the_sarif_file_keeps_the_most_urgent_results() {
         Some(&result("quantum-vulnerable/rsa", 25_000))
     );
 }
+
+#[test]
+fn a_retired_tls_version_fails_the_gate_and_any_other_does_not() {
+    let root = fresh_tree("cli-protocol");
+    let contexts = |names: &[&str]| {
+        let calls: Vec<String> = names
+            .iter()
+            .map(|name| format!("javax.net.ssl.SSLContext.getInstance(\"{name}\");"))
+            .collect();
+        format!(
+            "class Tls {{ void a() throws Exception {{\n{}\n}} }}\n",
+            calls.join("\n")
+        )
+    };
+    fs::write(
+        root.join("Tls.java"),
+        contexts(&["TLS", "TLSv1.3", "SSL", "Default"]),
+    )
+    .unwrap();
+    let baseline = baseline_of(&root, "cli-protocol");
+    let (code, stdout, stderr) = run(&root, &["--fail-on", "quantum-vulnerable"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+Found no call to a quantum-vulnerable, weak or unknown algorithm.
+
+Also found: 4 TLS contexts.
+"
+    );
+
+    fs::write(root.join("Tls.java"), contexts(&["TLS", "tlsv1.1"])).unwrap();
+    let (code, stdout, stderr) = run(&root, &["--fail-on", "weak-now"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+VERDICT   ALGORITHM  USES  FIRST SEEN
+weak-now  TLS 1.1       1  Tls.java:3
+
+Also found: 1 TLS context.
+"
+    );
+    let gate = [
+        "--fail-on",
+        "weak-now",
+        "--baseline",
+        baseline.to_str().unwrap(),
+    ];
+    let (code, _, stderr) = run(&root, &gate);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("Tls.java: TLS 1.1 through SSLContext.getInstance"),
+        "{stderr}"
+    );
+    let (_, stdout, _) = run(&root, &["--sarif", "-"]);
+    let results = sarif_results(&stdout);
+    assert_eq!(results.len(), 1, "{results:?}");
+}

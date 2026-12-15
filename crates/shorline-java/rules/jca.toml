@@ -1,4 +1,5 @@
-# Calls into the Java Cryptography Architecture that select an algorithm.
+# Calls into the Java Cryptography Architecture that select an algorithm,
+# and into the Java Secure Socket Extension that select a protocol.
 #
 # Each [[call]] is one static factory method, and each [[new]] one
 # constructor. A [[new]] rule also matches the class's static
@@ -22,6 +23,9 @@
 #   unrated             in place of `algorithm`, for a class that fixes an
 #                       algorithm names.toml has no family for: the name
 #                       reports show, in upper case, with no verdict
+#   protocol_argument   which argument names a protocol, counted from 0, in
+#                       place of everything about an algorithm: such a
+#                       rule has only an id, classes and a method besides
 #   curve_argument      which argument names the curve, counted from 0
 #   key_size_argument   which argument gives the key size or digest length;
 #                       it wins over a size the algorithm's name fixes
@@ -144,6 +148,14 @@ algorithm_argument = 0
 names = "plain"
 primitive = "kem"
 functions = ["encapsulate", "decapsulate"]
+
+# The version of TLS a connection may run. It names no algorithm: those are
+# agreed when the connection opens.
+[[call]]
+id = "java/jsse/ssl-context"
+classes = ["javax.net.ssl.SSLContext"]
+method = "getInstance"
+protocol_argument = 0
 
 # A curve picked by name, usually to pass to a KeyPairGenerator. Passed to
 # `initialize` on a generator tracked in the same method, it adds the

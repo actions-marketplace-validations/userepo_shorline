@@ -333,6 +333,33 @@ class DrawTest(Fixture):
         fine = [row["algorithm"] for row in self.rows("precision.tsv") if row["group"] == "fine"]
         self.assertEqual(sorted(fine), ["AES-CBC-NoPadding", "SHA-256"])
 
+    def test_a_retired_protocol_is_drawn_as_an_alert_with_its_symbol(self):
+        cbom = json.loads(json.dumps(CBOM))
+        protocol = component("TLS 1.1", "weak-now", ["java/jsse/ssl-context"], [
+            (PLAIN, 3, "SSLContext.getInstance", 'SSLContext.getInstance("TLSv1.1")'),
+        ])
+        protocol["cryptoProperties"] = {"assetType": "protocol", "protocolProperties": {"type": "tls", "version": "1.1"}}
+        cbom["components"].append(protocol)
+        # One that is not retired has no verdict to check, and is not drawn.
+        current = component("TLS", "unknown", ["java/jsse/ssl-context"], [
+            (PLAIN, 4, "SSLContext.getInstance", 'SSLContext.getInstance("TLS")'),
+        ])
+        current["cryptoProperties"] = {"assetType": "protocol", "protocolProperties": {"type": "tls"}}
+        cbom["components"].append(current)
+        sarif = json.loads(json.dumps(SARIF))
+        sarif["runs"][0]["results"].append(
+            result("weak-now/retired-tls", PLAIN, 3, "java/jsse/ssl-context", "TLS 1.1"))
+        (self.scans / "harbor.cdx.json").write_text(json.dumps(cbom), encoding="utf-8")
+        (self.scans / "harbor.sarif").write_text(json.dumps(sarif), encoding="utf-8")
+        code, _, err = self.draw()
+        self.assertEqual(code, 0, err)
+        drawn = [
+            (row["group"], row["path"], row["line"], row["symbol"], row["algorithm"], row["sarif_rule"])
+            for row in self.rows("precision.tsv") if row["path"] == PLAIN
+        ]
+        self.assertEqual(
+            drawn, [("alert", PLAIN, "3", "SSLContext.getInstance", "TLS 1.1", "weak-now/retired-tls")])
+
     def test_a_key_built_from_bytes_is_no_call_to_draw(self):
         cbom = json.loads(json.dumps(CBOM))
         key = component("AES key, 128 bits", "fine", ["java/jca/secret-key-spec"], [

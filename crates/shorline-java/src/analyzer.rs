@@ -7,11 +7,11 @@ use std::ops::Range;
 use std::path::Path;
 
 use shorline_core::{
-    Algorithm, Confidence, Finding, FindingKind, LineNumber, Location, Parameters, RuleId,
+    Algorithm, Confidence, Finding, FindingKind, LineNumber, Location, Parameters, Protocol, RuleId,
 };
 use tree_sitter::{Language, Node, Parser};
 
-use crate::names::{NameTable, Named, hash_digest};
+use crate::names::{NameTable, Named, hash_digest, protocol};
 use crate::rules::{
     self, AlgorithmSource, ClassName, FACTORY_METHOD, Position, Rule, RuleError, Target,
 };
@@ -303,7 +303,9 @@ impl Analyzer {
                         ))
                     })?),
                     AlgorithmSource::Unrated(name) => Some(unrated(name)?),
-                    AlgorithmSource::Argument { .. } | AlgorithmSource::Engine => None,
+                    AlgorithmSource::Argument { .. }
+                    | AlgorithmSource::Engine
+                    | AlgorithmSource::Protocol(_) => None,
                 },
                 default_engine,
                 engine_families,
@@ -462,8 +464,9 @@ impl Analyzer {
                 continue;
             };
             let arguments = found.candidate.arguments;
-            let algorithm = match rule.algorithm {
+            let named = match rule.algorithm {
                 AlgorithmSource::Argument { index, .. } => placed(arguments, index),
+                AlgorithmSource::Protocol(index) => argument(arguments, index),
                 AlgorithmSource::Fixed(_)
                 | AlgorithmSource::Unrated(_)
                 | AlgorithmSource::Engine => None,
@@ -478,7 +481,7 @@ impl Analyzer {
             .into_iter()
             .flatten()
             .filter_map(|index| argument(arguments, index));
-            uses.extend(algorithm.into_iter().chain(read).flat_map(value_names));
+            uses.extend(named.into_iter().chain(read).flat_map(value_names));
             // The bytes of a key can be an array made in place, whose
             // length a name gives.
             uses.extend(
@@ -700,39 +703,32 @@ impl<'tree> File<'_, 'tree> {
         let rule = analyzer.rules.get(found.rule)?;
         let class = rule.classes.get(found.class)?;
 
+        let mut protocols: Vec<Protocol> = Vec::new();
         let (named, confidence): (Vec<Named>, Confidence) = match &rule.algorithm {
             AlgorithmSource::Argument { index, names } => {
-                let values =
-                    placed(found.candidate.arguments, *index).and_then(|given| self.values(given));
-                match values {
-                    // Each name the code can pass is one that can run;
-                    // anything else, a parameter or an expression, is a
-                    // call whose algorithm is not known.
-                    Some(values) => {
-                        // A key is not the use of the algorithm, so a
-                        // constant only a key reads is still listed.
-                        if rule.kind != FindingKind::KeyMaterial {
-                            used_constants.extend(values.constants);
-                        }
-                        // A name other code can replace is the default.
-                        let confidence = if values.is_open {
-                            Confidence::Default
-                        } else {
-                            Confidence::High
-                        };
-                        // Two spellings of one name, such as `SHA-1` and
-                        // `SHA1`, are one algorithm and one finding.
-                        let mut named: Vec<Named> = Vec::with_capacity(values.texts.len());
-                        for written in &values.texts {
-                            let one = analyzer.names.resolve(*names, written);
-                            if !named.contains(&one) {
-                                named.push(one);
-                            }
-                        }
-                        (named, confidence)
+                let given = placed(found.candidate.arguments, *index);
+                let (texts, confidence) = self.names_given(rule, given, used_constants);
+                // Two spellings of one name, such as `SHA-1` and `SHA1`,
+                // are one algorithm and one finding.
+                let mut named: Vec<Named> = Vec::with_capacity(texts.len());
+                for written in &texts {
+                    let one = analyzer.names.resolve(*names, written);
+                    if !named.contains(&one) {
+                        named.push(one);
                     }
-                    None => (Vec::new(), Confidence::Medium),
                 }
+                (named, confidence)
+            }
+            AlgorithmSource::Protocol(index) => {
+                let given = argument(found.candidate.arguments, *index);
+                let (texts, confidence) = self.names_given(rule, given, used_constants);
+                for written in &texts {
+                    let one = protocol(written);
+                    if !protocols.contains(&one) {
+                        protocols.push(one);
+                    }
+                }
+                (Vec::new(), confidence)
             }
             // The class itself names the algorithm.
             AlgorithmSource::Fixed(_) | AlgorithmSource::Unrated(_) => (
@@ -767,7 +763,13 @@ impl<'tree> File<'_, 'tree> {
             if let Some(primitive) = rule.primitive {
                 finding = finding.with_primitive(primitive);
             }
-            return Some((node.start_byte(), finding, Vec::new()));
+            let mut each = protocols
+                .into_iter()
+                .map(|protocol| finding.clone().with_protocol(protocol))
+                .collect::<Vec<_>>()
+                .into_iter();
+            let first = each.next().unwrap_or(finding);
+            return Some((node.start_byte(), first, each.collect()));
         }
         let mut findings = named.into_iter().map(|mut named| {
             self.configure(
@@ -787,6 +789,36 @@ impl<'tree> File<'_, 'tree> {
         });
         let first = findings.next()?;
         Some((node.start_byte(), first, findings.collect()))
+    }
+
+    /// The names the argument `given` of code matching `rule` can hold, and
+    /// how sure they are. A constant a call's name was read from goes into
+    /// `used_constants`.
+    ///
+    /// Each name the code can pass is one that can run. There is none when
+    /// the argument is anything else, a parameter or an expression: what
+    /// the call runs is then not known.
+    fn names_given(
+        &self,
+        rule: &Rule,
+        given: Option<Node<'tree>>,
+        used_constants: &mut HashSet<VariableIndex>,
+    ) -> (Vec<String>, Confidence) {
+        let Some(values) = given.and_then(|given| self.values(given)) else {
+            return (Vec::new(), Confidence::Medium);
+        };
+        // A key is not the use of the algorithm, so a constant only a key
+        // reads is still listed.
+        if rule.kind != FindingKind::KeyMaterial {
+            used_constants.extend(values.constants);
+        }
+        // A name other code can replace is the default.
+        let confidence = if values.is_open {
+            Confidence::Default
+        } else {
+            Confidence::High
+        };
+        (values.texts, confidence)
     }
 
     /// Adds to `parameters` what the rule and the code's arguments fix: a
@@ -2922,7 +2954,7 @@ mod tests {
         let ids: Vec<&str> = analyzer.rule_ids().map(RuleId::as_str).collect();
         // The calls of both tables, then the constructors of both.
         assert_eq!(
-            ids.get(..18),
+            ids.get(..19),
             Some(
                 &[
                     "java/jca/cipher",
@@ -2935,6 +2967,7 @@ mod tests {
                     "java/jca/mac",
                     "java/jca/key-generator",
                     "java/jca/kem",
+                    "java/jsse/ssl-context",
                     "java/bc/custom-named-curves",
                     "java/bc/sec-named-curves",
                     "java/bc/nist-named-curves",
@@ -2950,7 +2983,7 @@ mod tests {
             ids.get(ids.len().saturating_sub(2)..),
             Some(&["java/bc/ripemd160-digest", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 109);
+        assert_eq!(ids.len(), 110);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.
@@ -5785,6 +5818,57 @@ class A {{ void a() throws Exception {{
 "
         );
         assert_eq!(seen(&source), [named("AES", 12), named("DES", 13)]);
+    }
+
+    #[test]
+    fn an_ssl_context_selects_a_protocol() {
+        let source = r#"import javax.net.ssl.SSLContext;
+import javax.crypto.Cipher;
+class A {
+    private static final String OLD = "TLSv1.1";
+    private String version = "TLSv1.2";
+    void setVersion(String version) { this.version = version; }
+    void a(String given, boolean old) throws Exception {
+        SSLContext.getInstance("TLS");
+        SSLContext.getInstance("tlsv1", "BCJSSE");
+        SSLContext.getInstance(OLD);
+        SSLContext.getInstance(old ? "TLSv1" : "TLSv1.3");
+        SSLContext.getInstance(old ? "TLS" : "Default");
+        SSLContext.getInstance(version);
+        SSLContext.getInstance(given);
+        SSLContext.getInstance();
+        SSLContext.getDefault();
+        Cipher.getInstance("TLS");
+    }
+}
+"#;
+        let seen: Vec<(String, Confidence, FindingKind)> = found(source);
+        let context = |name: &str, confidence| (name.to_owned(), confidence, FindingKind::Protocol);
+        assert_eq!(
+            seen,
+            [
+                context("TLS", Confidence::High),
+                context("TLS 1.0", Confidence::High),
+                context("TLS 1.1", Confidence::High),
+                context("TLS 1.0", Confidence::High),
+                context("TLS 1.3", Confidence::High),
+                // `Default` is for TLS, so both names are one protocol.
+                context("TLS", Confidence::High),
+                context("TLS 1.2", Confidence::Default),
+                context("unknown protocol", Confidence::Medium),
+                context("unknown protocol", Confidence::Medium),
+                // The name means a protocol only where one is asked for.
+                ("TLS".to_owned(), Confidence::High, FindingKind::SourceCall),
+            ]
+        );
+        let first = &scan(source).findings[0];
+        assert_eq!(first.algorithm, None);
+        assert_eq!(first.protocol, Some(Protocol::Tls));
+        assert_eq!(first.symbol.as_deref(), Some("SSLContext.getInstance"));
+        assert_eq!(
+            first.snippet.as_deref(),
+            Some("SSLContext.getInstance(\"TLS\")")
+        );
     }
 
     /// Each key built from bytes: its name, how sure it is, and its size

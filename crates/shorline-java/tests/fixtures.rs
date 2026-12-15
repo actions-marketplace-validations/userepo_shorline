@@ -65,7 +65,7 @@ fn every_rule_fixture_belongs_to_a_rule() {
 /// One line per finding, with every field a report is built from.
 fn render(finding: &Finding) -> String {
     let functions: Vec<&str> = finding.functions.iter().map(|f| f.as_str()).collect();
-    let verdict = Policy::default().verdict(finding.algorithm.as_ref(), &finding.parameters);
+    let verdict = Policy::default().verdict_of(finding);
     // Only a key built from bytes has a size of its own.
     let key_bits = finding
         .material_bits

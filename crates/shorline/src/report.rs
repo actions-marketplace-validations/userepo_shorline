@@ -28,11 +28,12 @@ const MAX_LINES_SHOWN: usize = 10;
 /// the table at its largest, the page stays under GitHub's 1 MiB.
 const MAX_NEW_USES_BYTES: usize = 200 * 1024;
 
-/// What a scan found, by algorithm.
+/// What a scan found, by algorithm or protocol.
 #[derive(Debug)]
 pub(crate) struct Report {
-    /// Algorithms in use that need attention or could not be told, the
-    /// most urgent verdict first, then the most used.
+    /// Algorithms in use that need attention or could not be told, and
+    /// retired versions of protocols, the most urgent verdict first, then
+    /// the most used.
     rows: Vec<Row>,
     /// How many algorithms in use are fine.
     fine: usize,
@@ -41,6 +42,12 @@ pub(crate) struct Report {
     /// How many places build a key from bytes. A place whose key can
     /// have one of several names counts once.
     keys: usize,
+    /// How many places select a protocol that is not retired, counted as
+    /// keys are.
+    protocols: usize,
+    /// How many places select a protocol whose name could not be read: any
+    /// of them can be a retired one.
+    unread_protocols: usize,
     /// How many crypto libraries the build files declare, each version
     /// counted once.
     libraries: usize,
@@ -69,19 +76,62 @@ pub(crate) struct Run<'a> {
     pub(crate) headroom: Option<usize>,
 }
 
+/// Where findings sit: the ones on one line with one text, then how many of
+/// them have each name.
+#[derive(Debug, Default)]
+struct Places<'a>(BTreeMap<Place<'a>, BTreeMap<String, usize>>);
+
+/// A path, a line and the source text there.
+type Place<'a> = (String, Option<u32>, Option<&'a str>);
+
+impl<'a> Places<'a> {
+    fn add(&mut self, finding: &'a Finding) {
+        let place = (
+            finding.location.path_string(),
+            finding.location.line.map(LineNumber::get),
+            finding.snippet.as_deref(),
+        );
+        let names = self.0.entry(place).or_default();
+        let count = names.entry(finding.variant_name()).or_default();
+        *count = count.saturating_add(1);
+    }
+
+    /// How many pieces of code the findings are for. One gives each name it
+    /// can have once, so a name seen twice at a place is two pieces whose
+    /// text reads the same.
+    fn count(&self) -> usize {
+        self.0
+            .values()
+            .filter_map(|names| names.values().max())
+            .sum()
+    }
+}
+
 impl Report {
     /// Sums up `findings`, with the verdicts `policy` gives.
     pub(crate) fn new(findings: &[Finding], policy: &Policy) -> Self {
         let mut rows: BTreeMap<(Verdict, String), Row> = BTreeMap::new();
         let mut fine = BTreeSet::new();
         let mut constants = 0_usize;
-        // The keys on one line with one text, then how many of them have
-        // each name.
-        let mut keys: BTreeMap<_, BTreeMap<_, usize>> = BTreeMap::new();
+        let mut keys = Places::default();
+        let mut protocols = Places::default();
+        let mut unread_protocols = Places::default();
         let mut libraries = BTreeSet::new();
         for finding in findings {
             match finding.kind {
                 FindingKind::SourceCall => {}
+                // A name such as TLS says nothing to act on. A retired
+                // version is a use like any other.
+                FindingKind::Protocol => {
+                    if finding.protocol.is_none() {
+                        unread_protocols.add(finding);
+                        continue;
+                    }
+                    if policy.verdict_of(finding) == Verdict::Unknown {
+                        protocols.add(finding);
+                        continue;
+                    }
+                }
                 FindingKind::NameConstant => {
                     constants = constants.saturating_add(1);
                     continue;
@@ -89,14 +139,7 @@ impl Report {
                 // A key is inventory, whatever its algorithm: the call
                 // that uses it is the use the rows count.
                 FindingKind::KeyMaterial => {
-                    let place = (
-                        finding.location.path_string(),
-                        finding.location.line.map(LineNumber::get),
-                        finding.snippet.as_deref(),
-                    );
-                    let name = (finding.algorithm.as_ref(), &finding.parameters);
-                    let count = keys.entry(place).or_default().entry(name).or_default();
-                    *count = count.saturating_add(1);
+                    keys.add(finding);
                     continue;
                 }
                 _ => {
@@ -112,7 +155,7 @@ impl Report {
                 }
             }
             let algorithm = finding.variant_name();
-            let verdict = policy.verdict(finding.algorithm.as_ref(), &finding.parameters);
+            let verdict = policy.verdict_of(finding);
             if verdict == Verdict::Fine {
                 fine.insert(algorithm);
                 continue;
@@ -147,9 +190,9 @@ impl Report {
             rows,
             fine: fine.len(),
             constants,
-            // One place gives each of its names once, so a name seen twice
-            // there is two keys whose text reads the same.
-            keys: keys.values().filter_map(|names| names.values().max()).sum(),
+            keys: keys.count(),
+            protocols: protocols.count(),
+            unread_protocols: unread_protocols.count(),
             libraries: libraries.len(),
         }
     }
@@ -279,6 +322,12 @@ impl Report {
             ),
             (self.constants, "name constant", "name constants"),
             (self.keys, "key built from bytes", "keys built from bytes"),
+            (self.protocols, "TLS context", "TLS contexts"),
+            (
+                self.unread_protocols,
+                "TLS context whose name could not be read",
+                "TLS contexts whose name could not be read",
+            ),
             (self.libraries, "crypto library", "crypto libraries"),
         ]
         .into_iter()
@@ -409,7 +458,7 @@ fn push_line(text: &mut String, line: std::fmt::Arguments<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use shorline_core::{Algorithm, Confidence, Library, Location, Parameters, RuleId};
+    use shorline_core::{Algorithm, Confidence, Library, Location, Parameters, Protocol, RuleId};
 
     use super::*;
     use crate::baseline::Place;
@@ -527,6 +576,43 @@ Also found: 6 keys built from bytes.
 Found no call to a quantum-vulnerable, weak or unknown algorithm.
 
 Also found: 1 key built from bytes.
+"
+        );
+    }
+
+    #[test]
+    fn a_retired_protocol_is_a_row_and_any_other_is_counted_apart() {
+        let context = |protocol: Option<Protocol>, line| {
+            let mut context = finding(FindingKind::Protocol, None, "b/Tls.java", line);
+            context.protocol = protocol;
+            context
+        };
+        let findings = [
+            context(Some(Protocol::Tls11), 3),
+            context(Some(Protocol::Tls11), 4),
+            context(Some(Protocol::Tls), 5),
+            // One place that can ask for either of two versions.
+            context(Some(Protocol::Tls12), 6),
+            context(Some(Protocol::Tls13), 6),
+            context(None, 7),
+            finding(
+                FindingKind::SourceCall,
+                Some(Algorithm::Md5),
+                "b/Sums.java",
+                1,
+            ),
+        ];
+        let report = report(&findings);
+
+        assert_eq!(report.uses_at_least(Verdict::WeakNow), 3);
+        assert_eq!(
+            report.table(&passed(1)),
+            "\
+VERDICT   ALGORITHM  USES  FIRST SEEN
+weak-now  TLS 1.1       2  b/Tls.java:3
+weak-now  MD5           1  b/Sums.java:1
+
+Also found: 2 TLS contexts, 1 TLS context whose name could not be read.
 "
         );
     }

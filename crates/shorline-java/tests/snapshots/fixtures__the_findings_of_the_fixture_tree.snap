@@ -661,6 +661,18 @@ rules/java/jca/signature/Match.java
    49  java/jca/signature  SHA256withSM2  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
        Signature.getInstance: Signature.getInstance("SHA256withSM2")
 rules/java/jca/signature/NoMatch.java
+rules/java/jsse/ssl-context/Match.java
+   11  java/jsse/ssl-context  TLS  primitive=unknown  functions=[]  verdict=unknown  confidence=high
+       SSLContext.getInstance: SSLContext.getInstance("TLS")
+   15  java/jsse/ssl-context  TLS 1.3  primitive=unknown  functions=[]  verdict=unknown  confidence=high
+       SSLContext.getInstance: SSLContext.getInstance(PINNED)
+   19  java/jsse/ssl-context  TLS 1.1  primitive=unknown  functions=[]  verdict=weak-now  confidence=high
+       SSLContext.getInstance: SSLContext.getInstance("TLSv1.1", "SunJSSE")
+   23  java/jsse/ssl-context  SSL  primitive=unknown  functions=[]  verdict=unknown  confidence=high
+       SSLContext.getInstance: javax.net.ssl.SSLContext.getInstance("SSL")
+   27  java/jsse/ssl-context  unknown protocol  primitive=unknown  functions=[]  verdict=unknown  confidence=medium
+       SSLContext.getInstance: SSLContext.getInstance(protocol)
+rules/java/jsse/ssl-context/NoMatch.java
 rules/java/name-constant/Match.java
     5  java/name-constant  SHA256withECDSA  primitive=signature  functions=[]  verdict=quantum-vulnerable  confidence=low
        CryptoNames.TOKEN_SIGNATURE: static final String TOKEN_SIGNATURE = "SHA256withECDSA";

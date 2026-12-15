@@ -3,7 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
-use shorline_core::{Algorithm, Digest, Kdf, KeyDerivation, Mode, Padding, Parameters, Primitive};
+use shorline_core::{
+    Algorithm, Digest, Kdf, KeyDerivation, Mode, Padding, Parameters, Primitive, Protocol,
+};
 
 use crate::rules::{NameSyntax, RuleError};
 
@@ -785,6 +787,34 @@ fn padding(written: &str) -> Option<Padding> {
     })
 }
 
+/// The protocol `written` names where an `SSLContext` is asked for.
+///
+/// Java ignores the case of the name. `Default` is the context the JDK
+/// sets up itself, which is for TLS. A name Java does not take, such as
+/// `TLS 1.1`, is the protocol reports show by that name, so that one name
+/// in a report is never two protocols.
+pub(crate) fn protocol(written: &str) -> Protocol {
+    let words: Vec<&str> = written.split_whitespace().collect();
+    let name = words.join(" ").to_uppercase();
+    match name.as_str() {
+        "SSL" => Protocol::Ssl,
+        "SSLV2" => Protocol::Ssl2,
+        "SSLV3" => Protocol::Ssl3,
+        "TLS" | "DEFAULT" => Protocol::Tls,
+        "TLSV1" | "TLSV1.0" => Protocol::Tls10,
+        "TLSV1.1" => Protocol::Tls11,
+        "TLSV1.2" => Protocol::Tls12,
+        "TLSV1.3" => Protocol::Tls13,
+        "DTLS" => Protocol::Dtls,
+        "DTLSV1" | "DTLSV1.0" => Protocol::Dtls10,
+        "DTLSV1.2" => Protocol::Dtls12,
+        "DTLSV1.3" => Protocol::Dtls13,
+        _ => Protocol::known()
+            .find(|known| known.to_string() == name)
+            .unwrap_or(Protocol::Other(name)),
+    }
+}
+
 /// The digest a hash makes inside a scheme built on it, when `algorithm`
 /// is a hash: its family, length and any truncation.
 pub(crate) fn hash_digest(algorithm: &Algorithm, parameters: &Parameters) -> Option<Digest> {
@@ -935,6 +965,41 @@ mod tests {
             reported("blowfish/cbc/pkcs5padding"),
             reported("Blowfish/CBC/PKCS5Padding")
         );
+    }
+
+    #[test]
+    fn a_protocol_is_read_in_any_case_and_by_each_spelling() {
+        for (written, expected) in [
+            ("SSL", Protocol::Ssl),
+            ("SSLv2", Protocol::Ssl2),
+            ("SSLv3", Protocol::Ssl3),
+            ("TLS", Protocol::Tls),
+            ("Default", Protocol::Tls),
+            ("TLSv1", Protocol::Tls10),
+            ("TLSv1.0", Protocol::Tls10),
+            ("TLSv1.1", Protocol::Tls11),
+            ("tlsv1.2", Protocol::Tls12),
+            (" TLSv1.3 ", Protocol::Tls13),
+            ("DTLS", Protocol::Dtls),
+            ("DTLSv1", Protocol::Dtls10),
+            ("DTLSv1.0", Protocol::Dtls10),
+            ("DTLSv1.2", Protocol::Dtls12),
+            ("DTLSv1.3", Protocol::Dtls13),
+            ("gmtls", Protocol::Other("GMTLS".to_owned())),
+            ("TLSv1.10", Protocol::Other("TLSV1.10".to_owned())),
+        ] {
+            assert_eq!(protocol(written), expected, "{written}");
+        }
+    }
+
+    #[test]
+    fn the_name_a_report_shows_is_read_as_the_protocol_it_stands_for() {
+        for known in Protocol::known() {
+            let shown = known.to_string();
+            for written in [&shown, &shown.to_lowercase(), &shown.replace(' ', " \t ")] {
+                assert_eq!(protocol(written), known, "{written}");
+            }
+        }
     }
 
     #[test]

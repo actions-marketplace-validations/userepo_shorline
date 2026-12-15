@@ -135,13 +135,16 @@ pub(crate) enum AlgorithmSource {
     /// The engine it is given: `GCMBlockCipher` runs whichever block
     /// cipher it wraps.
     Engine,
+    /// None: the argument at this index, counted from 0, names a protocol.
+    Protocol(usize),
 }
 
 /// A static method or a constructor that selects an algorithm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Rule {
     pub(crate) id: RuleId,
-    /// What a match is reported as: a call, or a key built from bytes.
+    /// What a match is reported as: a call, a key built from bytes, or a
+    /// call that selects a protocol.
     pub(crate) kind: FindingKind,
     pub(crate) target: Target,
     /// The classes the rule matches: one class under its different names,
@@ -230,6 +233,7 @@ struct RawRule {
     unrated: Option<String>,
     algorithm_argument: Option<RawPosition>,
     names: Option<NameSyntax>,
+    protocol_argument: Option<usize>,
     curve_argument: Option<usize>,
     key_size_argument: Option<usize>,
     key_bytes_argument: Option<usize>,
@@ -245,6 +249,32 @@ struct RawRule {
     primitive: Option<String>,
     #[serde(default)]
     functions: Vec<String>,
+}
+
+impl RawRule {
+    /// Whether the rule says nothing but what it matches and which
+    /// argument names the protocol.
+    fn is_protocol_alone(&self) -> bool {
+        self.kind.is_none()
+            && self.algorithm.is_none()
+            && self.unrated.is_none()
+            && self.algorithm_argument.is_none()
+            && self.names.is_none()
+            && self.curve_argument.is_none()
+            && self.key_size_argument.is_none()
+            && self.key_bytes_argument.is_none()
+            && self.key_length_argument.is_none()
+            && self.engine_argument.is_none()
+            && self.digest_argument.is_none()
+            && self.part_argument.is_none()
+            && self.default_engine.is_none()
+            && self.engine_family.is_none()
+            && self.mode.is_none()
+            && self.padding.is_none()
+            && self.initializer.is_none()
+            && self.primitive.is_none()
+            && self.functions.is_empty()
+    }
 }
 
 /// An argument by index, or the word `last`.
@@ -354,6 +384,12 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
         ));
     }
 
+    if raw.protocol_argument.is_some() && !raw.is_protocol_alone() {
+        return Err(fault(
+            "a rule with `protocol_argument` takes only `id`, `classes` and `method` besides",
+        ));
+    }
+
     let classes = read_classes(&raw.classes).map_err(|reason| fault(&reason))?;
     let target = read_target(is_call, raw.method).map_err(|reason| fault(&reason))?;
 
@@ -362,23 +398,30 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
     let part_arguments =
         argument_list("part_argument", raw.part_argument).map_err(|reason| fault(&reason))?;
     let algorithm_argument = raw.algorithm_argument.map(Position::from);
-    let algorithm = algorithm_source(
-        raw.algorithm,
-        raw.unrated,
-        algorithm_argument,
-        raw.names,
-        !engine_arguments.is_empty(),
-    )
-    .map_err(fault)?;
+    let algorithm = match raw.protocol_argument {
+        Some(index) => AlgorithmSource::Protocol(index),
+        None => algorithm_source(
+            raw.algorithm,
+            raw.unrated,
+            algorithm_argument,
+            raw.names,
+            !engine_arguments.is_empty(),
+        )
+        .map_err(fault)?,
+    };
     let folds =
         !engine_arguments.is_empty() || !part_arguments.is_empty() || raw.digest_argument.is_some();
-    let kind = read_kind(
-        raw.kind.as_deref(),
-        raw.key_bytes_argument,
-        raw.key_length_argument,
-        folds || raw.initializer.is_some(),
-    )
-    .map_err(fault)?;
+    let kind = if raw.protocol_argument.is_some() {
+        FindingKind::Protocol
+    } else {
+        read_kind(
+            raw.kind.as_deref(),
+            raw.key_bytes_argument,
+            raw.key_length_argument,
+            folds || raw.initializer.is_some(),
+        )
+        .map_err(fault)?
+    };
 
     // Where the last argument is depends on the code, so it is not checked
     // against the others.
@@ -403,18 +446,8 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
     }
     let engine_families =
         read_engine_families(raw.engine_family, &algorithm).map_err(|reason| fault(&reason))?;
-    let mode = raw
-        .mode
-        .as_deref()
-        .map(table_mode)
-        .transpose()
-        .map_err(|reason| fault(&reason))?;
-    let padding = raw
-        .padding
-        .as_deref()
-        .map(table_padding)
-        .transpose()
-        .map_err(|reason| fault(&reason))?;
+    let (mode, padding) =
+        read_fixed(raw.mode.as_deref(), raw.padding.as_deref()).map_err(|reason| fault(&reason))?;
     if let Some(initializer) = &raw.initializer
         && !is_identifier(initializer)
     {
@@ -454,6 +487,17 @@ fn is_plain_id(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '/' | '-'))
+}
+
+/// The mode and the padding a rule's class fixes.
+fn read_fixed(
+    mode: Option<&str>,
+    padding: Option<&str>,
+) -> Result<(Option<Mode>, Option<Padding>), String> {
+    Ok((
+        mode.map(table_mode).transpose()?,
+        padding.map(table_padding).transpose()?,
+    ))
 }
 
 /// What a rule says its code does and can do, from its `primitive` and
@@ -563,9 +607,10 @@ fn algorithm_source(
         (Some(_), None, Some(_), _) | (None, Some(_), Some(_), _) => {
             Err("a rule names its algorithm or the argument that holds it, not both")
         }
-        (None, None, None, None) => {
-            Err("a rule needs `algorithm`, `unrated`, `algorithm_argument` or `engine_argument`")
-        }
+        (None, None, None, None) => Err(
+            "a rule needs `algorithm`, `unrated`, `algorithm_argument`, `engine_argument` or \
+                 `protocol_argument`",
+        ),
         (_, _, _, _) => Err("`names` goes with `algorithm_argument`, and only with it"),
     }
 }
@@ -824,7 +869,8 @@ mod tests {
         let neither = SPEC.replace("algorithm = \"EC\"", "");
         assert_eq!(
             reason(&neither),
-            "a rule needs `algorithm`, `unrated`, `algorithm_argument` or `engine_argument`"
+            "a rule needs `algorithm`, `unrated`, `algorithm_argument`, `engine_argument` or \
+                 `protocol_argument`"
         );
 
         let syntax_alone = SPEC.replace("algorithm =", "names = \"plain\"\nalgorithm =");
@@ -872,6 +918,52 @@ mod tests {
         assert_eq!(rule.key_length_argument, Some(2));
         // Any other rule is for a call.
         assert_eq!(parse(CIPHER).unwrap()[0].kind, FindingKind::SourceCall);
+    }
+
+    const PROTOCOL: &str = r#"
+        [[call]]
+        id = "java/jsse/ssl-context"
+        classes = ["javax.net.ssl.SSLContext"]
+        method = "getInstance"
+        protocol_argument = 0
+    "#;
+
+    #[test]
+    fn a_rule_for_a_protocol_says_which_argument_names_it_and_nothing_more() {
+        let rules = parse(PROTOCOL).unwrap();
+        let [rule] = rules.as_slice() else {
+            panic!("expected one rule, got {rules:?}");
+        };
+        assert_eq!(rule.kind, FindingKind::Protocol);
+        assert_eq!(rule.algorithm, AlgorithmSource::Protocol(0));
+
+        for field in [
+            "kind = \"key-material\"",
+            "algorithm = \"EC\"",
+            "unrated = \"ODD\"",
+            "algorithm_argument = 1",
+            "names = \"plain\"",
+            "curve_argument = 1",
+            "key_size_argument = 1",
+            "key_bytes_argument = 1",
+            "key_length_argument = 1",
+            "engine_argument = 1",
+            "digest_argument = 1",
+            "part_argument = 1",
+            "default_engine = \"AES\"",
+            "engine_family = { ECDH = \"ECIES\" }",
+            "mode = \"GCM\"",
+            "padding = \"OAEP\"",
+            "initializer = \"init\"",
+            "primitive = \"hash\"",
+            "functions = [\"digest\"]",
+        ] {
+            assert_eq!(
+                reason(&format!("{PROTOCOL}\n{field}\n")),
+                "a rule with `protocol_argument` takes only `id`, `classes` and `method` besides",
+                "{field}"
+            );
+        }
     }
 
     #[test]

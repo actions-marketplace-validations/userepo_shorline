@@ -64,6 +64,7 @@ fn a_scan_with_results_of_both_verdicts_is_valid_sarif() {
                  javax.crypto.Cipher.getInstance(\"DESede/CBC/PKCS5Padding\");
                  javax.crypto.Cipher.getInstance(\"AES/GCM/NoPadding\");
                  javax.crypto.KeyAgreement.getInstance(\"ECDH\");
+                 javax.net.ssl.SSLContext.getInstance(\"TLSv1\");
                  new java.security.spec.ECGenParameterSpec(\"[x](1){0}\\\\\");
              }
          }
@@ -74,7 +75,7 @@ fn a_scan_with_results_of_both_verdicts_is_valid_sarif() {
     let document = scan(&root);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
     let results = document.pointer("/runs/0/results").unwrap();
-    assert_eq!(results.as_array().unwrap().len(), 6, "{results:#}");
+    assert_eq!(results.as_array().unwrap().len(), 7, "{results:#}");
 }
 
 #[test]
@@ -89,7 +90,7 @@ fn a_scan_with_no_result_is_valid_sarif() {
         Some(&serde_json::json!([]))
     );
     let rules = document.pointer("/runs/0/tool/driver/rules").unwrap();
-    assert_eq!(rules.as_array().unwrap().len(), 23);
+    assert_eq!(rules.as_array().unwrap().len(), 24);
 }
 
 #[test]

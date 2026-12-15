@@ -1,11 +1,11 @@
 //! The data model every Shorline analyzer and writer shares.
 //!
 //! An analyzer reads source or build files and reports each use of
-//! cryptography as a [`Finding`]: an algorithm seen in source, or a
-//! [`Library`] a build file declares. A [`Policy`] gives each algorithm a
-//! [`Verdict`], and says why as a [`Concern`]. Writers (the CBOM crate, and the
-//! SARIF writer of the command line) take findings and
-//! never look at source files themselves.
+//! cryptography as a [`Finding`]: an algorithm or a [`Protocol`] seen in
+//! source, or a [`Library`] a build file declares. A [`Policy`] gives each
+//! algorithm and protocol a [`Verdict`], and says why as a [`Concern`].
+//! Writers (the CBOM crate, and the SARIF writer of the command line) take
+//! findings and never look at source files themselves.
 //!
 //! [`walk()`] lists the files of a tree, honoring `.gitignore`. [`Exclude`]
 //! tells which of them a user wants left out of the results.
@@ -15,6 +15,7 @@ mod exclude;
 mod finding;
 mod library;
 mod policy;
+mod protocol;
 mod walk;
 
 #[doc(inline)]
@@ -30,5 +31,7 @@ pub use finding::{Confidence, Finding, FindingKind, LineNumber, Location, RuleId
 pub use library::{Ecosystem, Library};
 #[doc(inline)]
 pub use policy::{Concern, Policy, Verdict};
+#[doc(inline)]
+pub use protocol::Protocol;
 #[doc(inline)]
 pub use walk::{Listing, Skipped, WalkError, walk};

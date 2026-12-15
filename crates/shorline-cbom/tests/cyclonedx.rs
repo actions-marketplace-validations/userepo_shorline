@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use shorline_cbom::{BomOptions, WriteError, asset_name, write_cyclonedx_json};
 use shorline_core::{
     Algorithm, Confidence, Digest, Finding, FindingKind, Function, Library, LineNumber, Location,
-    Mode, Padding, Parameters, Policy, Primitive, RuleId,
+    Mode, Padding, Parameters, Policy, Primitive, Protocol, RuleId,
 };
 
 fn finding(rule: &str, path: &str, line: u32, algorithm: Option<Algorithm>) -> Finding {
@@ -916,4 +916,121 @@ fn asset_name_names_a_key_as_its_component_does() {
         asset_name(&key(1, None, Some(256))),
         "unknown key, 256 bits"
     );
+}
+
+/// A call that selects `protocol`, or one whose name could not be read.
+fn context(line: u32, protocol: Option<Protocol>) -> Finding {
+    let mut context = finding("java/jsse/ssl-context", "src/Tls.java", line, None)
+        .with_symbol("SSLContext.getInstance");
+    context.kind = FindingKind::Protocol;
+    context.protocol = protocol;
+    context
+}
+
+#[test]
+fn a_protocol_is_a_component_with_its_type_and_version() {
+    let findings = [
+        context(3, Some(Protocol::Tls11)),
+        context(4, Some(Protocol::Tls11)),
+        context(5, Some(Protocol::Tls)),
+        context(6, Some(Protocol::Ssl)),
+        context(7, Some(Protocol::Ssl3)),
+        context(8, Some(Protocol::Dtls12)),
+        context(9, Some(Protocol::Other("GMTLS".to_owned()))),
+        context(10, None),
+        // An algorithm that could not be read is another asset.
+        finding("java/jca/cipher", "src/Tls.java", 11, None),
+    ];
+
+    let components = components(&findings, &BomOptions::default());
+
+    let summary: Vec<(&str, &str, Value, String)> = components
+        .iter()
+        .map(|component| {
+            (
+                component["bom-ref"].as_str().unwrap(),
+                component["name"].as_str().unwrap(),
+                component["cryptoProperties"]["protocolProperties"].clone(),
+                property(component, "shorline:verdict").concat(),
+            )
+        })
+        .collect();
+    let unknown = || "unknown".to_owned();
+    let weak = || "weak-now".to_owned();
+    assert_eq!(
+        summary,
+        [
+            (
+                "crypto/algorithm/unknown",
+                "unknown",
+                Value::Null,
+                unknown()
+            ),
+            (
+                "crypto/protocol/dtls-1-2",
+                "DTLS 1.2",
+                json!({ "type": "other", "version": "1.2" }),
+                unknown()
+            ),
+            (
+                "crypto/protocol/gmtls",
+                "GMTLS",
+                json!({ "type": "other" }),
+                unknown()
+            ),
+            (
+                "crypto/protocol/ssl",
+                "SSL",
+                json!({ "type": "tls" }),
+                unknown()
+            ),
+            (
+                "crypto/protocol/ssl-3-0",
+                "SSL 3.0",
+                json!({ "type": "other", "version": "3.0" }),
+                weak()
+            ),
+            (
+                "crypto/protocol/tls",
+                "TLS",
+                json!({ "type": "tls" }),
+                unknown()
+            ),
+            (
+                "crypto/protocol/tls-1-1",
+                "TLS 1.1",
+                json!({ "type": "tls", "version": "1.1" }),
+                weak()
+            ),
+            (
+                "crypto/protocol/unknown",
+                "unknown protocol",
+                json!({ "type": "unknown" }),
+                unknown()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_protocol_lists_every_call_that_selects_it() {
+    let findings = [
+        context(3, Some(Protocol::Tls11)),
+        context(4, Some(Protocol::Tls11)),
+    ];
+    let retired = component(&findings);
+    assert_eq!(retired["cryptoProperties"]["assetType"], "protocol");
+    assert_eq!(
+        property(&retired, "shorline:rule"),
+        ["java/jsse/ssl-context"]
+    );
+    assert_eq!(
+        retired["evidence"]["occurrences"],
+        json!([
+            { "location": "src/Tls.java", "line": 3, "symbol": "SSLContext.getInstance" },
+            { "location": "src/Tls.java", "line": 4, "symbol": "SSLContext.getInstance" },
+        ])
+    );
+    assert_eq!(asset_name(&findings[0]), "TLS 1.1");
+    assert_eq!(asset_name(&context(5, None)), "unknown protocol");
 }
