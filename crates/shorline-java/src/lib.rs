@@ -20,9 +20,14 @@
 //! `newInstance()`, and the `JcaContentSignerBuilder` of its PKIX library.
 //!
 //! An argument is read when it is a string literal, a constant the file
-//! declares, or a local variable given exactly one literal value and never
-//! changed. A generator held in such a local takes the key size or curve
-//! its `initialize` or `init` call sets.
+//! declares, or a local variable whose values are known where it is read.
+//! It can also hold several names: a local set in several branches, the
+//! two sides of a `?:`, or a call to a method of the file that returns one
+//! of several. Each name it can hold is a finding of its own. A generator
+//! held in a local given one value takes the key size or curve its
+//! `initialize` or `init` call sets. A curve is read as a name is, when it
+//! has only one value. A size is read from a number, or from a constant
+//! or a local that holds one number.
 //!
 //! BouncyCastle code builds one object from others: an engine inside a
 //! mode, a digest inside a signer. What is built inline as such an
@@ -32,7 +37,29 @@
 //! # Limits
 //!
 //! - Any other argument gives a finding with no algorithm: a constant
-//!   declared in another file, a method's return value, a concatenation.
+//!   declared in another file, a parameter, a concatenation, or what a
+//!   method returns, unless the method is of this file, cannot be
+//!   overridden, and returns names itself. A method is not read when
+//!   another of its name takes the same number of parameters or a
+//!   variable number, or when it has no body. In a class that extends
+//!   another, a call with arguments is not followed: the class may
+//!   inherit a method that fits them better. One inherited from an
+//!   interface is not looked for, so such a call is read from the class's
+//!   own method.
+//! - A local's values are those given before the read that no later
+//!   assignment in the same block, or in a `case` group they fall into,
+//!   replaces. One given in another branch of
+//!   the `if` or `switch` that holds the read, or after it, leaves the
+//!   argument unknown. One given where it cannot reach the read in some
+//!   other way, such as before a `return`, is still counted.
+//! - A generator whose name can be one of several takes no key size.
+//! - A call to a method of this file by its name alone, inside a class
+//!   nested in the method's class, is not followed: the nested class may
+//!   inherit a method of that name.
+//! - More than 8 names, a local set in more than 32 places, a chain of
+//!   more than 8 names that each hold the next, or a value that takes
+//!   more than 64 branches, returns and names to read leaves the argument
+//!   unknown.
 //! - A key size or curve is read only from a generator held in a local
 //!   variable and set in the same method. Every initializer call on it
 //!   counts, wherever it runs: one inside an `if`, or one after the keys

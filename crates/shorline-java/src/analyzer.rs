@@ -13,7 +13,9 @@ use tree_sitter::{Language, Node, Parser};
 
 use crate::names::{NameTable, Named, hash_digest};
 use crate::rules::{self, AlgorithmSource, ClassName, FACTORY_METHOD, Rule, RuleError, Target};
-use crate::scope::{Frame, MAX_PATH_TYPES, Names, Resolved, VariableKind, qualified_name};
+use crate::scope::{
+    Frame, MAX_PATH_TYPES, Names, Resolved, VariableIndex, VariableKind, qualified_name,
+};
 
 /// The longest matched source text a finding carries, in characters.
 const MAX_SNIPPET_CHARS: usize = 200;
@@ -32,6 +34,21 @@ const MAX_NAME_CHARS: usize = 128;
 
 /// The rule a name constant is reported under.
 const NAME_CONSTANT_RULE: &str = "java/name-constant";
+
+/// The most names one argument may hold before its algorithm is not
+/// known. Code that picks among a few names writes each; past this, the
+/// call is more likely to take any name it is given.
+const MAX_VALUES: usize = 8;
+
+/// The most names followed from an argument to a value: a local holding a
+/// local holding a constant is three. It also ends a chain of locals that
+/// lead back to each other.
+const MAX_VALUE_HOPS: usize = 8;
+
+/// The most expressions looked at to read one argument: branches of `?:`,
+/// values of names, returns of a method. It bounds the work for one
+/// argument, however the code nests.
+const MAX_VALUE_NODES: usize = 64;
 
 /// Why a Java file could not be scanned.
 #[derive(Debug, thiserror::Error)]
@@ -142,7 +159,30 @@ struct Outline<'tree> {
     /// The types the file declares under the name of some rule's class.
     declared: Vec<Declared>,
     names: Names<'tree>,
+    /// What variables are declared with, what is assigned to them, and
+    /// what methods return: where an argument's values can come from.
+    sources: Vec<Node<'tree>>,
 }
+
+/// Whether reading a value follows a call to a method of the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Calls {
+    Follow,
+    /// Inside such a method: what another method returns is not followed.
+    Stop,
+}
+
+/// The names an argument can hold, and the constants they were read from.
+#[derive(Debug, Default)]
+struct Values {
+    texts: Vec<String>,
+    constants: Vec<VariableIndex>,
+}
+
+/// A match, by its place among the file's matches, which is also the
+/// place of its finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct MatchIndex(usize);
 
 /// What an initializer call sets on the object it is made on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,7 +193,7 @@ enum Setting {
         curve: Option<String>,
         /// The matched constructor that carried it, which folds into the
         /// generator's finding.
-        from: Option<usize>,
+        from: Option<MatchIndex>,
     },
     /// Something that cannot be read here.
     Unknown,
@@ -300,6 +340,7 @@ impl Analyzer {
             initializations,
             declared,
             names,
+            sources,
         } = self.outline(root, source);
         let imports = Imports::read(root, source);
         let meanings: Vec<Vec<Meaning>> = self
@@ -317,8 +358,81 @@ impl Analyzer {
             .filter_map(|candidate| self.matching(*candidate, &meanings, source))
             .collect();
 
+        let uses = self.uses(&matches, &initializations, sources);
+        let resolved = names.resolve(&uses, source);
+
+        let file = File {
+            analyzer: self,
+            path,
+            source,
+            resolved: &resolved,
+        };
+        let mut used_constants = HashSet::new();
+        // A call whose argument holds several names gives one finding for
+        // each: the first stands for the call, and the others follow it.
+        let mut others: Vec<Vec<Finding>> = Vec::with_capacity(matches.len());
+        let mut findings: Vec<Option<(usize, Finding)>> = matches
+            .iter()
+            .map(|found| {
+                let (first, rest) = match file.finding(found, &mut used_constants) {
+                    Some((start, first, rest)) => (Some((start, first)), rest),
+                    None => (None, Vec::new()),
+                };
+                others.push(rest);
+                first
+            })
+            .collect();
+        let by_match: HashMap<usize, MatchIndex> = matches
+            .iter()
+            .enumerate()
+            .map(|(index, found)| (found.candidate.node.id(), MatchIndex(index)))
+            .collect();
+        let several: HashSet<MatchIndex> = others
+            .iter()
+            .enumerate()
+            .filter(|(_, rest)| !rest.is_empty())
+            .map(|(index, _)| MatchIndex(index))
+            .collect();
+        file.assemble(&matches, &by_match, &mut findings, &mut used_constants);
+        file.initialize(
+            &matches,
+            &by_match,
+            &initializations,
+            &several,
+            &mut findings,
+        );
+        let mut findings: Vec<(usize, Finding)> = findings
+            .into_iter()
+            .zip(others)
+            .filter_map(|(first, rest)| first.map(|first| (first, rest)))
+            .flat_map(|((start, first), rest)| {
+                std::iter::once((start, first))
+                    .chain(rest.into_iter().map(move |other| (start, other)))
+            })
+            .collect();
+        findings.extend(file.name_constants(&used_constants));
+        // Calls come in the order of the file already; constants join them
+        // where they are declared. The sort is stable, so nested calls
+        // that start at one place keep their order.
+        findings.sort_by_key(|(start, _)| *start);
+
+        Ok(Scan {
+            findings: findings.into_iter().map(|(_, finding)| finding).collect(),
+            syntax_errors: root.has_error(),
+        })
+    }
+
+    /// The names to look up in a file: those the rules' arguments and the
+    /// initializer calls use, and those in `sources`, where the values of
+    /// those names can come from.
+    fn uses<'tree>(
+        &self,
+        matches: &[Match<'tree>],
+        initializations: &[Initialization<'tree>],
+        sources: Vec<Node<'tree>>,
+    ) -> Vec<Node<'tree>> {
         let mut uses = Vec::new();
-        for found in &matches {
+        for found in matches {
             let rule = self.rules.get(found.rule);
             let indexes = rule.into_iter().flat_map(|rule| {
                 let algorithm = match rule.algorithm {
@@ -334,44 +448,19 @@ impl Analyzer {
                     .chain(rule.digest_argument)
             });
             for index in indexes {
-                uses.extend(argument(found.candidate.arguments, index).and_then(name_used));
+                uses.extend(
+                    argument(found.candidate.arguments, index)
+                        .into_iter()
+                        .flat_map(value_names),
+                );
             }
         }
-        for initialization in &initializations {
+        for initialization in initializations {
             uses.push(initialization.object);
             uses.extend(argument(initialization.arguments, 0).and_then(name_used));
         }
-        let resolved = names.resolve(&uses, source);
-
-        let file = File {
-            analyzer: self,
-            path,
-            source,
-            resolved: &resolved,
-        };
-        let mut used_constants = HashSet::new();
-        let mut findings: Vec<Option<(usize, Finding)>> = matches
-            .iter()
-            .map(|found| file.finding(found, &mut used_constants))
-            .collect();
-        let by_match: HashMap<usize, usize> = matches
-            .iter()
-            .enumerate()
-            .map(|(index, found)| (found.candidate.node.id(), index))
-            .collect();
-        file.assemble(&matches, &by_match, &mut findings, &mut used_constants);
-        file.initialize(&matches, &by_match, &initializations, &mut findings);
-        let mut findings: Vec<(usize, Finding)> = findings.into_iter().flatten().collect();
-        findings.extend(file.name_constants(&used_constants));
-        // Calls come in the order of the file already; constants join them
-        // where they are declared. The sort is stable, so nested calls
-        // that start at one place keep their order.
-        findings.sort_by_key(|(start, _)| *start);
-
-        Ok(Scan {
-            findings: findings.into_iter().map(|(_, finding)| finding).collect(),
-            syntax_errors: root.has_error(),
-        })
+        uses.extend(sources.into_iter().flat_map(value_names));
+        uses
     }
 
     /// Visits every node once, top down, and keeps what the rules need.
@@ -386,6 +475,7 @@ impl Analyzer {
             initializations: Vec::new(),
             declared: Vec::new(),
             names: Names::default(),
+            sources: Vec::new(),
         };
         // The nodes from the root down to the parent of the one being
         // visited. Asking a node for its parent would search from the
@@ -409,6 +499,17 @@ impl Analyzer {
                     if let Some(candidate) = self.rule_creation(node, source) {
                         outline.candidates.push(candidate);
                     }
+                }
+                "variable_declarator" => outline.sources.extend(node.child_by_field_name("value")),
+                "assignment_expression" => {
+                    outline.sources.extend(node.child_by_field_name("right"));
+                }
+                "return_statement" => {
+                    let mut walker = node.walk();
+                    outline.sources.extend(
+                        node.named_children(&mut walker)
+                            .find(|child| !child.is_extra()),
+                    );
                 }
                 _ => {}
             }
@@ -552,29 +653,41 @@ struct File<'scan, 'tree> {
 }
 
 impl<'tree> File<'_, 'tree> {
-    /// The finding for `found`, and where it starts. A constant its name
-    /// was read from goes into `used_constants`.
+    /// The finding for `found`, where it starts, and a finding for each
+    /// other name its argument can hold. A constant a name was read from
+    /// goes into `used_constants`.
     fn finding(
         &self,
         found: &Match<'tree>,
-        used_constants: &mut HashSet<usize>,
-    ) -> Option<(usize, Finding)> {
+        used_constants: &mut HashSet<VariableIndex>,
+    ) -> Option<(usize, Finding, Vec<Finding>)> {
         let analyzer = self.analyzer;
         let node = found.candidate.node;
         let rule = analyzer.rules.get(found.rule)?;
         let class = rule.classes.get(found.class)?;
 
-        let (mut named, confidence) = match &rule.algorithm {
+        let (named, confidence): (Vec<Named>, Confidence) = match &rule.algorithm {
             AlgorithmSource::Argument { index, names } => {
-                match self.text_argument(found.candidate.arguments, *index, used_constants) {
-                    // A name the code fixes is what runs; anything else,
-                    // a variable or an expression, is a call whose
-                    // algorithm is not known.
-                    Some(written) => (
-                        Some(analyzer.names.resolve(*names, &written)),
-                        Confidence::High,
-                    ),
-                    None => (None, Confidence::Medium),
+                let values = argument(found.candidate.arguments, *index)
+                    .and_then(|given| self.values(given));
+                match values {
+                    // Each name the code can pass is one that can run;
+                    // anything else, a parameter or an expression, is a
+                    // call whose algorithm is not known.
+                    Some(values) => {
+                        used_constants.extend(values.constants);
+                        // Two spellings of one name, such as `SHA-1` and
+                        // `SHA1`, are one algorithm and one finding.
+                        let mut named: Vec<Named> = Vec::with_capacity(values.texts.len());
+                        for written in &values.texts {
+                            let one = analyzer.names.resolve(*names, written);
+                            if !named.contains(&one) {
+                                named.push(one);
+                            }
+                        }
+                        (named, Confidence::High)
+                    }
+                    None => (Vec::new(), Confidence::Medium),
                 }
             }
             // The class itself names the algorithm.
@@ -582,20 +695,14 @@ impl<'tree> File<'_, 'tree> {
                 analyzer
                     .rule_names
                     .get(found.rule)
-                    .and_then(|named| named.fixed.clone()),
+                    .and_then(|named| named.fixed.clone())
+                    .into_iter()
+                    .collect(),
                 Confidence::High,
             ),
             // The engine it is given names it; see `assemble`.
-            AlgorithmSource::Engine => (None, Confidence::High),
+            AlgorithmSource::Engine => (Vec::new(), Confidence::High),
         };
-        if let Some(named) = &mut named {
-            self.configure(
-                rule,
-                found.candidate.arguments,
-                &mut named.parameters,
-                used_constants,
-            );
-        }
 
         let symbol = match (&rule.target, found.candidate.method) {
             (Target::New, Some(_)) => format!("{}.{FACTORY_METHOD}", class.simple),
@@ -610,18 +717,30 @@ impl<'tree> File<'_, 'tree> {
         .with_functions(rule.functions.iter().copied())
         .with_symbol(symbol)
         .with_snippet(snippet(node, self.source));
-        // What the API does comes first: `Signature.getInstance` signs
-        // with RSA, though RSA on its own would encrypt.
-        let name_primitive = named.as_ref().and_then(|named| named.primitive);
-        if let Some(primitive) = rule.primitive.or(name_primitive) {
-            finding = finding.with_primitive(primitive);
+        if named.is_empty() {
+            if let Some(primitive) = rule.primitive {
+                finding = finding.with_primitive(primitive);
+            }
+            return Some((node.start_byte(), finding, Vec::new()));
         }
-        if let Some(named) = named {
-            finding = finding
-                .with_algorithm(named.algorithm)
-                .with_parameters(named.parameters);
-        }
-        Some((node.start_byte(), finding))
+        let mut findings = named.into_iter().map(|mut named| {
+            self.configure(
+                rule,
+                found.candidate.arguments,
+                &mut named.parameters,
+                used_constants,
+            );
+            let mut one = finding.clone();
+            // What the API does comes first: `Signature.getInstance` signs
+            // with RSA, though RSA on its own would encrypt.
+            if let Some(primitive) = rule.primitive.or(named.primitive) {
+                one = one.with_primitive(primitive);
+            }
+            one.with_algorithm(named.algorithm)
+                .with_parameters(named.parameters)
+        });
+        let first = findings.next()?;
+        Some((node.start_byte(), first, findings.collect()))
     }
 
     /// Adds to `parameters` what the rule and the code's arguments fix: a
@@ -631,7 +750,7 @@ impl<'tree> File<'_, 'tree> {
         rule: &Rule,
         arguments: Node<'_>,
         parameters: &mut Parameters,
-        used_constants: &mut HashSet<usize>,
+        used_constants: &mut HashSet<VariableIndex>,
     ) {
         if let Some(index) = rule.curve_argument
             && parameters.curve.is_none()
@@ -677,14 +796,14 @@ impl<'tree> File<'_, 'tree> {
     fn assemble(
         &self,
         matches: &[Match<'tree>],
-        by_match: &HashMap<usize, usize>,
+        by_match: &HashMap<usize, MatchIndex>,
         findings: &mut [Option<(usize, Finding)>],
-        used_constants: &mut HashSet<usize>,
+        used_constants: &mut HashSet<VariableIndex>,
     ) {
         // Code nested in an argument comes after the code around it in
         // file order. Going backward, each finding is complete before the
         // one it folds into takes from it.
-        for (index, found) in matches.iter().enumerate().rev() {
+        for (index, found) in indexed(matches).rev() {
             let Some(rule) = self.analyzer.rules.get(found.rule) else {
                 continue;
             };
@@ -696,22 +815,22 @@ impl<'tree> File<'_, 'tree> {
                 let given = argument(arguments, position).map(unwrapped)?;
                 let inner = by_match.get(&given.id()).copied()?;
                 findings
-                    .get(inner)
+                    .get(inner.0)
                     .is_some_and(Option::is_some)
                     .then_some(inner)
             };
-            let engines: Vec<usize> = rule
+            let engines: Vec<MatchIndex> = rule
                 .engine_arguments
                 .iter()
                 .filter_map(|&position| held(position))
                 .collect();
-            let parts: Vec<usize> = rule
+            let parts: Vec<MatchIndex> = rule
                 .part_arguments
                 .iter()
                 .filter_map(|&position| held(position))
                 .collect();
             let digest = rule.digest_argument.and_then(held).and_then(|inner| {
-                let (_, hash) = findings.get(inner)?.as_ref()?;
+                let (_, hash) = findings.get(inner.0)?.as_ref()?;
                 Some((
                     inner,
                     hash_digest(hash.algorithm.as_ref()?, &hash.parameters)?,
@@ -738,7 +857,7 @@ impl<'tree> File<'_, 'tree> {
                     // it would lose its verdict.
                     let unnamed =
                         !engines.is_empty() || self.builds_unmatched_engine(found, rule, by_match);
-                    if let Some(slot) = findings.get_mut(index) {
+                    if let Some(slot) = findings.get_mut(index.0) {
                         match slot {
                             Some((_, finding)) if unnamed => {
                                 finding.confidence = Confidence::Medium;
@@ -747,7 +866,7 @@ impl<'tree> File<'_, 'tree> {
                         }
                     }
                     for inner in engines {
-                        if let Some(slot) = findings.get_mut(inner) {
+                        if let Some(slot) = findings.get_mut(inner.0) {
                             *slot = None;
                         }
                     }
@@ -768,31 +887,31 @@ impl<'tree> File<'_, 'tree> {
                     // The rule has no scheme over this engine's family, so
                     // it cannot say what runs. The engine stays reported
                     // as it is alone, which keeps its verdict.
-                    if let Some(slot) = findings.get_mut(index) {
+                    if let Some(slot) = findings.get_mut(index.0) {
                         *slot = None;
                     }
                     continue;
                 };
                 self.configure(rule, arguments, &mut parameters, used_constants);
-                if let Some(Some((_, finding))) = findings.get_mut(index) {
+                if let Some(Some((_, finding))) = findings.get_mut(index.0) {
                     finding.algorithm = Some(algorithm);
                     finding.parameters = parameters;
                     finding.confidence = confidence;
                 }
             }
-            if unread_digest && let Some(Some((_, finding))) = findings.get_mut(index) {
+            if unread_digest && let Some(Some((_, finding))) = findings.get_mut(index.0) {
                 finding.parameters.digest = None;
             }
             let mut folded = engines;
             folded.extend(parts);
             if let Some((inner, hash)) = digest {
-                if let Some(Some((_, finding))) = findings.get_mut(index) {
+                if let Some(Some((_, finding))) = findings.get_mut(index.0) {
                     finding.parameters.digest = Some(hash);
                 }
                 folded.push(inner);
             }
             for inner in folded {
-                if let Some(slot) = findings.get_mut(inner) {
+                if let Some(slot) = findings.get_mut(inner.0) {
                     *slot = None;
                 }
             }
@@ -806,12 +925,12 @@ impl<'tree> File<'_, 'tree> {
         &self,
         found: &Match<'tree>,
         rule: &Rule,
-        engines: &[usize],
+        engines: &[MatchIndex],
         findings: &[Option<(usize, Finding)>],
     ) -> Option<(Algorithm, Parameters, Confidence)> {
         let engine = engines
             .first()
-            .and_then(|&engine| findings.get(engine)?.as_ref());
+            .and_then(|&engine| findings.get(engine.0)?.as_ref());
         if let Some((_, engine)) = engine {
             return Some((
                 engine.algorithm.clone()?,
@@ -837,7 +956,7 @@ impl<'tree> File<'_, 'tree> {
         &self,
         found: &Match<'tree>,
         rule: &Rule,
-        by_match: &HashMap<usize, usize>,
+        by_match: &HashMap<usize, MatchIndex>,
     ) -> bool {
         rule.engine_arguments.iter().any(|&position| {
             argument(found.candidate.arguments, position)
@@ -854,15 +973,18 @@ impl<'tree> File<'_, 'tree> {
     /// A generator is followed through a local given that one value, in
     /// the same file. Its initializer calls must all set the same thing:
     /// where two disagree, or one passes something that cannot be read,
-    /// nothing is added.
+    /// nothing is added. A generator whose name can be one of `several`
+    /// takes nothing: a size that fits one of its algorithms may not fit
+    /// another.
     fn initialize(
         &self,
         matches: &[Match<'tree>],
-        by_match: &HashMap<usize, usize>,
+        by_match: &HashMap<usize, MatchIndex>,
         initializations: &[Initialization<'tree>],
+        several: &HashSet<MatchIndex>,
         findings: &mut [Option<(usize, Finding)>],
     ) {
-        let mut on: HashMap<usize, Vec<&Initialization<'tree>>> = HashMap::new();
+        let mut on: HashMap<VariableIndex, Vec<&Initialization<'tree>>> = HashMap::new();
         for initialization in initializations {
             if let Some(variable) = self.resolved.variable(initialization.object) {
                 on.entry(variable).or_default().push(initialization);
@@ -870,7 +992,10 @@ impl<'tree> File<'_, 'tree> {
         }
 
         let mut folded = Vec::new();
-        for (index, found) in matches.iter().enumerate() {
+        for (index, found) in indexed(matches) {
+            if several.contains(&index) {
+                continue;
+            }
             let Some(initializer) = self
                 .analyzer
                 .rules
@@ -887,7 +1012,7 @@ impl<'tree> File<'_, 'tree> {
                 continue;
             };
             let Some(generator) = findings
-                .get(index)
+                .get(index.0)
                 .and_then(|finding| finding.as_ref())
                 .and_then(|(_, finding)| finding.algorithm.clone())
             else {
@@ -919,7 +1044,7 @@ impl<'tree> File<'_, 'tree> {
                 continue;
             }
             let (key_size, curve) = (*key_size, curve.clone());
-            if let Some(Some((_, finding))) = findings.get_mut(index) {
+            if let Some(Some((_, finding))) = findings.get_mut(index.0) {
                 let parameters = &mut finding.parameters;
                 // What the name fixes stays. A curve it fixes says the
                 // size too: a size beside it would make a second asset
@@ -937,7 +1062,7 @@ impl<'tree> File<'_, 'tree> {
             }));
         }
         for index in folded {
-            if let Some(slot) = findings.get_mut(index) {
+            if let Some(slot) = findings.get_mut(index.0) {
                 *slot = None;
             }
         }
@@ -948,7 +1073,7 @@ impl<'tree> File<'_, 'tree> {
         &self,
         call: &Initialization<'tree>,
         generator: &Algorithm,
-        by_match: &HashMap<usize, usize>,
+        by_match: &HashMap<usize, MatchIndex>,
         findings: &[Option<(usize, Finding)>],
     ) -> Setting {
         let Some(given) = argument(call.arguments, 0) else {
@@ -969,18 +1094,16 @@ impl<'tree> File<'_, 'tree> {
                 .variable(given)
                 .filter(|&variable| {
                     self.resolved
-                        .names
-                        .variables
-                        .get(variable)
+                        .declared(variable)
                         .is_some_and(|declared| declared.kind == VariableKind::Local)
                 })
-                .and_then(|variable| self.resolved.value(variable, given.start_byte())),
+                .and_then(|variable| self.resolved.value(variable, given)),
             _ => None,
         };
         let Some(index) = made.and_then(|made| by_match.get(&made.id()).copied()) else {
             return Setting::Unknown;
         };
-        let Some(Some((_, inner))) = findings.get(index) else {
+        let Some(Some((_, inner))) = findings.get(index.0) else {
             return Setting::Unknown;
         };
         let fits = inner
@@ -1005,11 +1128,10 @@ impl<'tree> File<'_, 'tree> {
     ///
     /// A name that also means other things, such as `EC` for a key type,
     /// is left out, as is a constant of a type with no name.
-    fn name_constants(&self, used: &HashSet<usize>) -> Vec<(usize, Finding)> {
+    fn name_constants(&self, used: &HashSet<VariableIndex>) -> Vec<(usize, Finding)> {
         let analyzer = self.analyzer;
-        let variables = &self.resolved.names.variables;
         let mut findings = Vec::new();
-        for (index, variable) in variables.iter().enumerate() {
+        for (index, variable) in self.resolved.variables() {
             if variable.kind != VariableKind::Constant
                 || !variable.is_string
                 || used.contains(&index)
@@ -1062,42 +1184,108 @@ impl<'tree> File<'_, 'tree> {
         }
     }
 
-    /// The text the argument at `index` fixes: a string literal, or a
-    /// same-file constant or once-assigned local that holds one.
+    /// The text the argument at `index` fixes, when [`Self::values`]
+    /// reads exactly one.
     fn text_argument(
         &self,
         arguments: Node<'_>,
         index: usize,
-        used_constants: &mut HashSet<usize>,
+        used_constants: &mut HashSet<VariableIndex>,
     ) -> Option<String> {
-        let given = argument(arguments, index)?;
-        if given.kind() == "string_literal" {
-            return literal_text(given, self.source);
+        let Values {
+            mut texts,
+            constants,
+        } = self.values(argument(arguments, index)?)?;
+        if texts.len() != 1 {
+            return None;
         }
-        let variable = self.variable_named(given)?;
-        let value = self.resolved.value(variable, given.start_byte())?;
-        let text = literal_text(value, self.source)?;
-        let is_constant = self
-            .resolved
-            .names
-            .variables
-            .get(variable)
-            .is_some_and(|declared| declared.kind == VariableKind::Constant);
-        if is_constant {
-            used_constants.insert(variable);
-        }
-        Some(text)
+        used_constants.extend(constants);
+        texts.pop()
     }
 
-    /// The number `given` fixes: an integer literal, or a same-file
-    /// constant or once-assigned local that holds one.
+    /// Every name `given` can hold, when each is written in this file.
+    ///
+    /// A name is a string literal, or what a name of this file holds: a
+    /// constant, or a local, with each value it can have where it is read
+    /// (see `Resolved::values`). Either branch of a `?:` can be taken. A
+    /// call to a method of this file gives what each of its `return`s
+    /// gives, when the call is sure to run that method; what another
+    /// method returns there is not followed. `null` gives no name, and
+    /// neither does a method that only throws.
+    ///
+    /// `None` when any value is something else, or there are more than
+    /// [`MAX_VALUES`] names.
+    fn values(&self, given: Node<'_>) -> Option<Values> {
+        let mut values = Values::default();
+        let mut pending = vec![(given, 0_usize, Calls::Follow)];
+        let mut looked = 0_usize;
+        while let Some((node, hops, calls)) = pending.pop() {
+            looked = looked.saturating_add(1);
+            if looked > MAX_VALUE_NODES {
+                return None;
+            }
+            let node = unwrapped(node);
+            // Pushed last to first, so values come in the order of the file.
+            let next: Vec<Node<'_>> = match node.kind() {
+                "string_literal" => {
+                    let text = literal_text(node, self.source)?;
+                    if !values.texts.contains(&text) {
+                        values.texts.push(text);
+                    }
+                    if values.texts.len() > MAX_VALUES {
+                        return None;
+                    }
+                    continue;
+                }
+                "null_literal" => continue,
+                "ternary_expression" => {
+                    pending.extend(
+                        ["alternative", "consequence"]
+                            .into_iter()
+                            .filter_map(|field| node.child_by_field_name(field))
+                            .map(|branch| (branch, hops, calls)),
+                    );
+                    continue;
+                }
+                "identifier" | "field_access" => {
+                    let variable = self.variable_named(node)?;
+                    let declared = self.resolved.declared(variable)?;
+                    if declared.kind == VariableKind::Constant {
+                        values.constants.push(variable);
+                    }
+                    self.resolved.values(variable, node)?
+                }
+                "method_invocation" if calls == Calls::Follow => {
+                    self.resolved.own_method(node, self.source)?.returns()
+                }
+                _ => return None,
+            };
+            if hops >= MAX_VALUE_HOPS {
+                return None;
+            }
+            let calls = if node.kind() == "method_invocation" {
+                Calls::Stop
+            } else {
+                calls
+            };
+            let hops = hops.saturating_add(1);
+            pending.extend(next.into_iter().rev().map(|value| (value, hops, calls)));
+        }
+        (!values.texts.is_empty()).then_some(values)
+    }
+
+    /// The number `given` fixes: an integer literal, or one held in a
+    /// same-file constant or in a local with one value where it is read.
+    ///
+    /// Unlike a name, it is not followed further: a local that holds a
+    /// constant, or a call to a method, gives no number.
     fn number(&self, given: Node<'_>) -> Option<u32> {
         let given = unwrapped(given);
         if given.kind() == "decimal_integer_literal" {
             return integer(given, self.source);
         }
         let variable = self.variable_named(given)?;
-        let value = self.resolved.value(variable, given.start_byte())?;
+        let value = self.resolved.value(variable, given)?;
         (value.kind() == "decimal_integer_literal")
             .then(|| integer(value, self.source))
             .flatten()
@@ -1154,14 +1342,14 @@ impl<'tree> File<'_, 'tree> {
             }
             _ => self
                 .variable_named(current)
-                .and_then(|variable| self.resolved.names.variables.get(variable))
+                .and_then(|variable| self.resolved.declared(variable))
                 .and_then(|variable| declared_type(variable.declared)),
         };
         declared_type.is_some_and(names_digest)
     }
 
     /// The variable a plain name or a path such as `Crypto.NAME` refers to.
-    fn variable_named(&self, given: Node<'_>) -> Option<usize> {
+    fn variable_named(&self, given: Node<'_>) -> Option<VariableIndex> {
         match given.kind() {
             "identifier" => self.resolved.variable(given),
             "field_access" => {
@@ -1477,6 +1665,16 @@ impl Imports {
     }
 }
 
+/// Each match with its place.
+fn indexed<'matches, 'tree>(
+    matches: &'matches [Match<'tree>],
+) -> impl DoubleEndedIterator<Item = (MatchIndex, &'matches Match<'tree>)> {
+    matches
+        .iter()
+        .enumerate()
+        .map(|(index, found)| (MatchIndex(index), found))
+}
+
 /// The argument at `index`, counted from 0. Comments between arguments
 /// are named nodes too, and are not counted.
 fn argument(arguments: Node<'_>, index: usize) -> Option<Node<'_>> {
@@ -1522,6 +1720,38 @@ fn builds_inline(given: Node<'_>, source: &[u8]) -> bool {
         }
         _ => false,
     }
+}
+
+/// The names in `given` that have to be looked up to read its values: a
+/// name or the first part of a path such as `Crypto.NAME`, in each branch
+/// of a `?:`, and what a method is called on, also inside parentheses or a
+/// cast.
+fn value_names(given: Node<'_>) -> Vec<Node<'_>> {
+    let mut names = Vec::new();
+    let mut pending = vec![given];
+    let mut looked = 0_usize;
+    while let Some(node) = pending.pop() {
+        looked = looked.saturating_add(1);
+        if looked > MAX_VALUE_NODES {
+            break;
+        }
+        let node = unwrapped(node);
+        match node.kind() {
+            "identifier" => names.push(node),
+            "field_access" => names.extend(leftmost(node)),
+            "ternary_expression" => pending.extend(
+                ["alternative", "consequence"]
+                    .into_iter()
+                    .filter_map(|field| node.child_by_field_name(field)),
+            ),
+            "method_invocation" => names.extend(
+                node.child_by_field_name("object")
+                    .filter(|object| object.kind() == "identifier"),
+            ),
+            _ => {}
+        }
+    }
+    names
 }
 
 /// The name in `given` that has to be looked up to read it: the name
@@ -1656,6 +1886,7 @@ mod tests {
     use shorline_core::{Function, Primitive};
 
     use super::*;
+    use crate::scope::MAX_DEFINITIONS;
 
     fn scan(source: &str) -> Scan {
         Analyzer::new()
@@ -2428,15 +2659,9 @@ class A {
     final String perInstance = "AES";
     static final String COMPUTED = "AES".trim();
     static final String JOINED = "AES" + "/GCM/NoPadding";
-    void twice() throws Exception { String name = "AES"; name = "DES"; Cipher.getInstance(name); }
     void grown() throws Exception { String name = "AES"; name += "/GCM/NoPadding"; Cipher.getInstance(name); }
     void late() throws Exception { String name; Cipher.getInstance(name); name = "AES"; }
     void compounded() throws Exception { String name; name += "AES"; Cipher.getInstance(name); }
-    void branches(boolean b) throws Exception {
-        String name;
-        if (b) { name = "AES"; } else { name = "DES"; }
-        Cipher.getInstance(name);
-    }
     void fields() throws Exception {
         Cipher.getInstance(changeable);
         Cipher.getInstance(perInstance);
@@ -2452,11 +2677,457 @@ class A {
             .into_iter()
             .filter(|(_, _, kind)| *kind == FindingKind::SourceCall)
             .collect();
-        assert_eq!(unknown.len(), 12, "{unknown:?}");
+        assert_eq!(unknown.len(), 10, "{unknown:?}");
         for (name, confidence, _) in unknown {
             assert_eq!(name, "unknown");
             assert_eq!(confidence, Confidence::Medium);
         }
+    }
+
+    #[test]
+    fn a_name_given_several_values_gives_a_finding_for_each() {
+        let source = r#"import java.security.MessageDigest;
+import javax.crypto.Cipher;
+class A {
+    static final String LEGACY = "DES";
+    void twice() throws Exception { String name = "AES"; name = "DES"; Cipher.getInstance(name); }
+    void branches(boolean b) throws Exception {
+        String name;
+        if (b) { name = "AES"; } else { name = LEGACY; }
+        Cipher.getInstance(name);
+    }
+    void cases(int k) throws Exception {
+        String digest;
+        switch (k) {
+            case 1: digest = "SHA-1"; break;
+            case 2: digest = "SHA-256"; break;
+            default: throw new IllegalArgumentException();
+        }
+        MessageDigest.getInstance(digest);
+    }
+    void conditional(boolean old) throws Exception {
+        MessageDigest.getInstance(old ? "MD5" : "SHA-256");
+        MessageDigest.getInstance(old ? null : "SHA-512");
+        MessageDigest.getInstance(old ? "SHA-512" : "SHA-512");
+    }
+    void through() throws Exception {
+        String first = old() ? "MD5" : LEGACY_DIGEST;
+        String second = first;
+        MessageDigest.getInstance(second);
+    }
+    void replaced(boolean b) throws Exception {
+        String name = "RC4";
+        if (b) { name = "DES"; }
+        name = "AES";
+        Cipher.getInstance(name);
+    }
+    static final String LEGACY_DIGEST = "SHA-1";
+    static boolean old() { return false; }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            [
+                "DES", "AES", "DES", "SHA-1", "SHA-256", "MD5", "SHA-256", "SHA-512", "SHA-512",
+                "MD5", "SHA-1", "AES",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_case_that_falls_into_another_takes_its_value() {
+        let source = r#"import java.security.MessageDigest;
+class A {
+    void fallsThrough(int k) throws Exception {
+        String d;
+        switch (k) {
+            case 1: d = "MD5";
+            case 2: d = "SHA-256"; break;
+            default: d = "SHA-512";
+        }
+        MessageDigest.getInstance(d);
+    }
+    void breaks(int k) throws Exception {
+        String d;
+        switch (k) {
+            case 1: d = "MD5"; break;
+            case 2: d = "SHA-256"; break;
+            default: d = "SHA-512";
+        }
+        MessageDigest.getInstance(d);
+    }
+    void mayBreak(int k, boolean b) throws Exception {
+        String d;
+        switch (k) {
+            case 1: d = "MD5"; if (b) break;
+            default: d = "SHA-256";
+        }
+        MessageDigest.getInstance(d);
+    }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            [
+                "SHA-256", "SHA-512", "MD5", "SHA-256", "SHA-512", "MD5", "SHA-256"
+            ]
+        );
+    }
+
+    #[test]
+    fn each_value_is_a_finding_of_its_own_at_the_same_call() {
+        let source = r#"import java.security.MessageDigest;
+class A {
+    static final String STRONG = "SHA-256";
+    void a(boolean old) throws Exception {
+        MessageDigest.getInstance(old ? "MD5" : STRONG);
+    }
+}
+"#;
+        let scan = scan(source);
+        // The constant is read by the call, so it is not reported on its own.
+        let [weak, strong] = scan.findings.as_slice() else {
+            panic!("expected two findings, got {:?}", scan.findings);
+        };
+        assert_eq!(weak.algorithm, Some(Algorithm::Md5));
+        assert_eq!(strong.algorithm, Some(Algorithm::Sha2));
+        for finding in [weak, strong] {
+            assert_eq!(finding.rule_id.as_str(), "java/jca/message-digest");
+            assert_eq!(finding.kind, FindingKind::SourceCall);
+            assert_eq!(finding.location.to_string(), "Sample.java:5");
+            assert_eq!(finding.confidence, Confidence::High);
+            assert_eq!(finding.primitive, Some(Primitive::Hash));
+            assert_eq!(finding.symbol.as_deref(), Some("MessageDigest.getInstance"));
+        }
+    }
+
+    #[test]
+    fn a_method_of_the_file_gives_what_each_of_its_returns_gives() {
+        let source = r#"import java.security.MessageDigest;
+class Binding {
+    static final String DEFAULT = "SHA-256";
+    static String digestFor(String oid) {
+        switch (oid) {
+            case "1": return DEFAULT;
+            case "2": return "SHA-384";
+            default: return null;
+        }
+    }
+    private String chosen(boolean b) { String name = b ? "SHA-1" : "SHA-512"; return name; }
+    static byte[] data(String oid) throws Exception {
+        String digest = Binding.digestFor(oid);
+        return MessageDigest.getInstance(digest).digest();
+    }
+    void own(boolean b) throws Exception {
+        MessageDigest.getInstance(digestFor("1"));
+        MessageDigest.getInstance(this.chosen(b));
+        new Runnable() {
+            public void run() { try { MessageDigest.getInstance(chosen(true)); } catch (Exception e) { } }
+        };
+    }
+}
+"#;
+        // Inside the anonymous class, `chosen` could be a method it
+        // inherits, so that call stays unknown.
+        assert_eq!(
+            names_seen(source),
+            [
+                "SHA-256", "SHA-384", "SHA-256", "SHA-384", "SHA-1", "SHA-512", "unknown",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_method_called_from_a_nested_class_may_be_one_it_inherits() {
+        let source = r#"import javax.crypto.Cipher;
+import java.security.Provider;
+class Outer {
+    private String getName() { return "DES"; }
+    private static String pick() { return "AES"; }
+    void a() {
+        new Provider("x", "1", "y") {
+            void use() throws Exception {
+                Cipher.getInstance(getName());
+                Cipher.getInstance(this.getName());
+                Cipher.getInstance(Outer.pick());
+            }
+        };
+    }
+    static class Inner extends Thread {
+        void use() throws Exception { Cipher.getInstance(pick()); }
+    }
+}
+"#;
+        // A call on the type's name means that type's method wherever it
+        // is written.
+        assert_eq!(names_seen(source), ["unknown", "unknown", "AES", "unknown"]);
+    }
+
+    #[test]
+    fn a_call_with_arguments_may_run_a_method_the_class_inherits() {
+        let source = r#"import java.security.MessageDigest;
+class Hasher extends Base {
+    private static String pick(int bits) { return "MD5"; }
+    private static String plain() { return "SHA-256"; }
+    void a() throws Exception {
+        MessageDigest.getInstance(pick(1));
+        MessageDigest.getInstance(Hasher.pick(1));
+        MessageDigest.getInstance(plain());
+    }
+}
+interface Named extends Runnable {
+    private static String choose(long bits) { return "MD5"; }
+    private static String name() { return "SHA-384"; }
+    default void b() throws Exception {
+        MessageDigest.getInstance(choose(1L));
+        MessageDigest.getInstance(name());
+    }
+}
+enum Kind implements Runnable {
+    ONE;
+    private static String select(short bits) { return "MD5"; }
+    public void run() { try { MessageDigest.getInstance(select((short) 1)); } catch (Exception e) { } }
+}
+class Alone {
+    private static String take(byte bits) { return "SHA-512"; }
+    void c() throws Exception { MessageDigest.getInstance(take((byte) 1)); }
+}
+"#;
+        // `Base` is in another file, and may declare `pick(String)`. An
+        // interface may too, but that is not looked for.
+        assert_eq!(
+            names_seen(source),
+            [
+                "unknown", "unknown", "SHA-256", "MD5", "SHA-384", "MD5", "SHA-512",
+            ]
+        );
+    }
+
+    #[test]
+    fn two_spellings_of_one_name_are_one_finding() {
+        let source = r#"import java.security.MessageDigest;
+class A {
+    void a(boolean fips) throws Exception {
+        MessageDigest.getInstance(fips ? "SHA-1" : "SHA1");
+        MessageDigest.getInstance(fips ? "sha-256" : "SHA-256");
+    }
+}
+"#;
+        assert_eq!(names_seen(source), ["SHA-1", "SHA-256"]);
+    }
+
+    #[test]
+    fn a_size_or_curve_is_read_as_a_name_is_when_it_has_one_value() {
+        let source = r#"import java.security.KeyPairGenerator;
+import java.security.spec.ECGenParameterSpec;
+class A {
+    private static String curve() { return "secp256r1"; }
+    void replaced() throws Exception {
+        int bits = 1024;
+        bits = 2048;
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(bits);
+    }
+    void method() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
+        g.initialize(new ECGenParameterSpec(curve()));
+    }
+    void several(boolean b) throws Exception {
+        int bits = b ? 2048 : 4096;
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(bits);
+        KeyPairGenerator h = KeyPairGenerator.getInstance("EC");
+        h.initialize(new ECGenParameterSpec(b ? "secp256r1" : "secp384r1"));
+    }
+}
+"#;
+        let scan = scan(source);
+        let read: Vec<(String, Option<u32>, Option<String>)> = scan
+            .findings
+            .iter()
+            .map(|finding| {
+                (
+                    finding.variant_name(),
+                    finding.parameters.key_size,
+                    finding.parameters.curve.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("RSA-2048".to_owned(), Some(2048), None),
+                (
+                    "EC-secp256r1".to_owned(),
+                    None,
+                    Some("secp256r1".to_owned())
+                ),
+                ("RSA".to_owned(), None, None),
+                // A spec whose curve is not read stays its own finding.
+                ("EC".to_owned(), None, None),
+                ("EC".to_owned(), None, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_that_may_hold_another_value_stays_unknown() {
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    void parameter(boolean b, String given) throws Exception {
+        String name = "AES";
+        if (b) { name = given; }
+        Cipher.getInstance(name);
+    }
+    void afterTheCall(boolean b) throws Exception {
+        String name = "AES";
+        for (int i = 0; i < 2; i++) { Cipher.getInstance(name); name = "DES"; }
+    }
+    void otherBranch(boolean b) throws Exception {
+        String name;
+        if (b) { name = "DES"; } else { name = "AES"; Cipher.getInstance(name); }
+    }
+    void otherCase(int k) throws Exception {
+        String name = "AES";
+        switch (k) {
+            case 1: name = "DES"; break;
+            default: Cipher.getInstance(name);
+        }
+    }
+    void caught() throws Exception {
+        String name = "DES";
+        try { name = pick(); name = "AES"; } catch (RuntimeException e) { }
+        Cipher.getInstance(name);
+    }
+    void jumped(boolean b) throws Exception {
+        String name = "AES";
+        for (int i = 0; i < 2; i++) {
+            name = pick();
+            if (b) break;
+            name = "AES";
+        }
+        Cipher.getInstance(name);
+    }
+    void many(int k) throws Exception {
+        Cipher.getInstance(k == 0 ? "A0" : k == 1 ? "A1" : k == 2 ? "A2" : k == 3 ? "A3"
+            : k == 4 ? "A4" : k == 5 ? "A5" : k == 6 ? "A6" : k == 7 ? "A7" : "A8");
+    }
+    void calls(boolean b) throws Exception {
+        Cipher.getInstance(replaceable());
+        Cipher.getInstance(twoLevels());
+        Cipher.getInstance(overloaded(1));
+        Cipher.getInstance(Other.fixed());
+        Cipher.getInstance(nothing());
+        Cipher.getInstance(varargs("x"));
+        Cipher.getInstance(chosen("x"));
+        Cipher.getInstance(b ? "AES" : fromLibrary());
+    }
+    String replaceable() { return "AES"; }
+    private static String twoLevels() { return fixed(); }
+    private static String fixed() { return "AES"; }
+    private static String overloaded(int i) { return "AES"; }
+    private static String overloaded(long i) { return "DES"; }
+    private static String nothing() { throw new IllegalStateException(); }
+    private static String varargs(String... names) { return "AES"; }
+    private static String chosen(int strength) { return "DES"; }
+    private static String chosen(String... hints) { return "AES"; }
+    private native String fromLibrary();
+    private static String pick() { return System.getProperty("cipher"); }
+}
+"#;
+        let unknown: Vec<(String, Confidence, FindingKind)> = found(source)
+            .into_iter()
+            .filter(|(_, _, kind)| *kind == FindingKind::SourceCall)
+            .collect();
+        assert_eq!(unknown.len(), 15, "{unknown:?}");
+        for (name, confidence, _) in unknown {
+            assert_eq!(name, "unknown");
+            assert_eq!(confidence, Confidence::Medium);
+        }
+    }
+
+    #[test]
+    fn a_name_is_read_up_to_each_limit_and_not_past_it() {
+        let method = |body: &str| {
+            format!(
+                "import javax.crypto.Cipher;\nclass A {{\n    void a(int k) throws Exception {{\n\
+                 {body}        Cipher.getInstance(name);\n    }}\n}}\n"
+            )
+        };
+        let either = |index: usize| {
+            if index.is_multiple_of(2) {
+                "AES"
+            } else {
+                "DES"
+            }
+        };
+
+        // The places a local is set in, its declaration among them.
+        let set = |first: &str, assignments: usize| {
+            let places: Vec<String> = (0..assignments)
+                .map(|place| {
+                    let name = either(place);
+                    format!("        if (k == {place}) {{ name = \"{name}\"; }}\n")
+                })
+                .collect();
+            method(&format!("        String name{first};\n{}", places.concat()))
+        };
+        let declared = " = \"AES\"";
+        assert_eq!(names_seen(&set("", MAX_DEFINITIONS)), ["AES", "DES"]);
+        assert_eq!(names_seen(&set("", MAX_DEFINITIONS + 1)), ["unknown"]);
+        assert_eq!(
+            names_seen(&set(declared, MAX_DEFINITIONS - 1)),
+            ["AES", "DES"]
+        );
+        assert_eq!(names_seen(&set(declared, MAX_DEFINITIONS)), ["unknown"]);
+
+        // The names from the argument to the value, each holding the next.
+        let chain = |names: usize| {
+            let links: Vec<String> = (1..names)
+                .map(|link| format!("        String link{link} = link{};\n", link - 1))
+                .collect();
+            method(&format!(
+                "        String link0 = \"AES\";\n{}        String name = link{};\n",
+                links.concat(),
+                names - 2
+            ))
+        };
+        assert_eq!(names_seen(&chain(MAX_VALUE_HOPS)), ["AES"]);
+        assert_eq!(names_seen(&chain(MAX_VALUE_HOPS + 1)), ["unknown"]);
+
+        // The expressions looked at: a `?:` over this many names is one
+        // fewer than twice as many, and each name it is reached through
+        // is one more.
+        let names = MAX_VALUE_NODES / 2;
+        let branches: Vec<String> = (0..names - 1)
+            .map(|branch| format!("k == {branch} ? \"{}\" : ", either(branch)))
+            .collect();
+        let branches = branches.concat();
+        let direct = method(&format!("        String name = {branches}\"AES\";\n"));
+        let through = method(&format!(
+            "        String first = {branches}\"AES\";\n        String name = first;\n"
+        ));
+        assert_eq!(names_seen(&direct), ["AES", "DES"]);
+        assert_eq!(names_seen(&through), ["unknown"]);
+    }
+
+    #[test]
+    fn a_generator_whose_name_has_several_values_takes_no_size() {
+        let source = r#"import java.security.KeyPairGenerator;
+class A {
+    void a(boolean b) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance(b ? "RSA" : "DSA");
+        g.initialize(2048);
+    }
+}
+"#;
+        let scan = scan(source);
+        let sizes: Vec<(String, Option<u32>)> = scan
+            .findings
+            .iter()
+            .map(|finding| (finding.variant_name(), finding.parameters.key_size))
+            .collect();
+        assert_eq!(sizes, [("RSA".to_owned(), None), ("DSA".to_owned(), None)]);
     }
 
     #[test]
