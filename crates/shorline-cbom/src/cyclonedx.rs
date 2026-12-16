@@ -34,19 +34,34 @@ const ROOT_REF: &str = "root-component";
 
 /// Settings for one CBOM document.
 ///
-/// Build it from [`BomOptions::default`] with struct update syntax, or
-/// from [`BomOptions::stamped`] for a document that names when it was made.
+/// Start from [`BomOptions::default`], or from [`BomOptions::stamped`] for a
+/// document that names when it was made, and change what differs.
+///
+/// # Examples
+///
+/// ```
+/// use shorline_cbom::BomOptions;
+///
+/// let options = BomOptions::stamped("payments-service")?.with_component_version("4.2.0");
+/// # assert_eq!(options.component_version.as_deref(), Some("4.2.0"));
+/// # Ok::<(), shorline_cbom::WriteError>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BomOptions {
     /// Name of the scanned application, recorded as the document's root component.
+    ///
+    /// The default is `application`.
     pub component_name: String,
-    /// Version of the scanned application, if known.
+    /// Version of the scanned application. Omitted when `None`, the default.
     pub component_version: Option<String>,
-    /// Serial number of the document, as `urn:uuid:…`. Omitted when `None`.
+    /// Serial number of the document, as `urn:uuid:…`. Omitted when `None`, the default.
     pub serial_number: Option<String>,
-    /// Creation time of the document, in RFC 3339. Omitted when `None`.
+    /// Creation time of the document, in RFC 3339. Omitted when `None`, the default.
     pub timestamp: Option<String>,
     /// The policy that gives each asset the verdict the document records.
+    ///
+    /// The default is [`Policy::default`].
     pub policy: Policy,
 }
 
@@ -84,6 +99,45 @@ impl BomOptions {
             timestamp: Some(timestamp),
             policy: Policy::default(),
         })
+    }
+
+    /// The same options with another name for the scanned application.
+    #[must_use]
+    pub fn with_component_name(mut self, name: impl Into<String>) -> Self {
+        self.component_name = name.into();
+        self
+    }
+
+    /// The same options with the version of the scanned application.
+    #[must_use]
+    pub fn with_component_version(mut self, version: impl Into<String>) -> Self {
+        self.component_version = Some(version.into());
+        self
+    }
+
+    /// The same options with a serial number, as `urn:uuid:…`.
+    ///
+    /// [`write_cyclonedx_json`] refuses one it cannot read.
+    #[must_use]
+    pub fn with_serial_number(mut self, serial_number: impl Into<String>) -> Self {
+        self.serial_number = Some(serial_number.into());
+        self
+    }
+
+    /// The same options with a creation time, in RFC 3339.
+    ///
+    /// [`write_cyclonedx_json`] refuses one it cannot read.
+    #[must_use]
+    pub fn with_timestamp(mut self, timestamp: impl Into<String>) -> Self {
+        self.timestamp = Some(timestamp.into());
+        self
+    }
+
+    /// The same options with another policy.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        self.policy = policy;
+        self
     }
 }
 

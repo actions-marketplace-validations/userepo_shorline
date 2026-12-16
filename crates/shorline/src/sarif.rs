@@ -991,9 +991,8 @@ mod tests {
             default.starts_with("A key with a modulus under 2048 bits is too short: "),
             "{default}"
         );
-        let strict = help(&Policy {
-            min_modulus_bits: 3072,
-        });
+        let policy = Policy::default().with_min_modulus_bits(3072);
+        let strict = help(&policy);
         assert!(strict.contains("under 3072 bits is too short"), "{strict}");
         assert!(
             strict.contains("What to do: Use a key of at least 3072 bits now."),
@@ -1004,15 +1003,7 @@ mod tests {
         assert!(!strict.contains("{bits}"), "{strict}");
 
         let call = call(Algorithm::Rsa, plain().with_key_size(2048), 1);
-        let written = sarif(
-            &[call],
-            &Policy {
-                min_modulus_bits: 3072,
-            },
-            "",
-            1,
-        )
-        .unwrap();
+        let written = sarif(&[call], &policy, "", 1).unwrap();
         let log: Value = serde_json::from_str(&written.document).unwrap();
         assert_eq!(
             log["runs"][0]["results"][0]["message"]["text"],

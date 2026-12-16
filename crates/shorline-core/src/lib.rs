@@ -9,6 +9,9 @@
 //!
 //! [`walk()`] lists the files of a tree, honoring `.gitignore`. [`Exclude`]
 //! tells which of them a user wants left out of the results.
+//!
+//! The API is not stable: any 0.x release can change it, so pin an exact
+//! version.
 
 mod algorithm;
 mod exclude;

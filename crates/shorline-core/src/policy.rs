@@ -49,8 +49,20 @@ impl fmt::Display for Verdict {
 
 /// The thresholds and tables that decide a [`Verdict`].
 ///
-/// Build it from [`Policy::default`] with struct update syntax.
+/// Start from [`Policy::default`] and change what differs.
+///
+/// # Examples
+///
+/// ```
+/// use shorline_core::{Algorithm, Parameters, Policy, Verdict};
+///
+/// let strict = Policy::default().with_min_modulus_bits(3072);
+///
+/// let key = Parameters::default().with_key_size(2048);
+/// assert_eq!(strict.verdict(Some(&Algorithm::Rsa), &key), Verdict::WeakNow);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Policy {
     /// RSA, DSA, DH, MQV, DHIES and ElGamal keys with a modulus below this
     /// many bits are [`Verdict::WeakNow`].
@@ -68,6 +80,13 @@ impl Default for Policy {
 }
 
 impl Policy {
+    /// The same policy with another smallest modulus, in bits.
+    #[must_use]
+    pub fn with_min_modulus_bits(mut self, bits: u32) -> Self {
+        self.min_modulus_bits = bits;
+        self
+    }
+
     /// Classifies a use of `algorithm` configured with `parameters`.
     ///
     /// A scheme built on MD2, MD4, MD5 or SHA-1, such as an RSA signature

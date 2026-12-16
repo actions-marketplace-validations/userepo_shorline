@@ -8,6 +8,11 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+readme = "README.md"
+keywords = ["cryptography", "post-quantum", "pqc", "cbom", "sast"]
+categories = ["cryptography", "development-tools"]
+# The integration tests stay in the repository.
+include = ["/src", "/LICENSE", "/README.md"]
 
 [dependencies]
 ignore.workspace = true

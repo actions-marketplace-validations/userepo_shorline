@@ -11,6 +11,9 @@
 //! The writer validates the document against the specification before it
 //! writes a byte, and sorts everything it emits, so the same findings
 //! always produce the same document.
+//!
+//! The API is not stable: any 0.x release can change it, so pin an exact
+//! version.
 
 mod cyclonedx;
 

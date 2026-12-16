@@ -1,6 +1,6 @@
 [package]
 name = "shorline"
-description = "Finds quantum-vulnerable cryptography in code and outputs a CycloneDX CBOM"
+description = "Finds quantum-vulnerable cryptography in Java code and writes a CycloneDX CBOM"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,11 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+readme = "../../README.md"
+keywords = ["cryptography", "post-quantum", "cbom", "java", "sast"]
+categories = ["command-line-utilities", "cryptography", "development-tools"]
+# The integration tests and their fixtures stay in the repository.
+include = ["/src", "/LICENSE"]
 
 [dependencies]
 shorline-core.workspace = true

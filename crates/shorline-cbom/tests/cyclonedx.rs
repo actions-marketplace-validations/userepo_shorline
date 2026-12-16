@@ -168,13 +168,11 @@ fn findings_group_into_one_component_per_asset() {
         .with_symbol("Cipher.getInstance")
         .with_snippet("Cipher.getInstance(\"Blowfish/CBC/PKCS5Padding\")"),
     ];
-    let options = BomOptions {
-        component_name: "payments-service".to_owned(),
-        component_version: Some("4.2.0".to_owned()),
-        serial_number: Some("urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79".to_owned()),
-        timestamp: Some("2026-12-03T10:00:00Z".to_owned()),
-        ..BomOptions::default()
-    };
+    let options = BomOptions::default()
+        .with_component_name("payments-service")
+        .with_component_version("4.2.0")
+        .with_serial_number("urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79")
+        .with_timestamp("2026-12-03T10:00:00Z");
 
     insta::assert_snapshot!(render(&findings, &options));
 }
@@ -220,12 +218,7 @@ fn only_a_quantum_vulnerable_asset_carries_transition_dates() {
 fn the_verdict_follows_the_policy_in_the_options() {
     let rsa = finding("r", "A.java", 1, Some(Algorithm::Rsa))
         .with_parameters(Parameters::default().with_key_size(2048));
-    let strict = BomOptions {
-        policy: Policy {
-            min_modulus_bits: 3072,
-        },
-        ..BomOptions::default()
-    };
+    let strict = BomOptions::default().with_policy(Policy::default().with_min_modulus_bits(3072));
 
     let by_default = components(std::slice::from_ref(&rsa), &BomOptions::default());
     let strictly = components(&[rsa], &strict);
@@ -569,10 +562,7 @@ fn every_primitive_and_function_is_written_under_its_own_name() {
 
 #[test]
 fn a_bad_serial_number_is_refused() {
-    let options = BomOptions {
-        serial_number: Some("not-a-urn".to_owned()),
-        ..BomOptions::default()
-    };
+    let options = BomOptions::default().with_serial_number("not-a-urn");
 
     let error = write_cyclonedx_json(&[], &options, Vec::new()).unwrap_err();
 
@@ -590,10 +580,7 @@ fn a_bad_serial_number_is_refused() {
 
 #[test]
 fn a_bad_timestamp_is_refused() {
-    let options = BomOptions {
-        timestamp: Some("yesterday".to_owned()),
-        ..BomOptions::default()
-    };
+    let options = BomOptions::default().with_timestamp("yesterday");
 
     let error = write_cyclonedx_json(&[], &options, Vec::new()).unwrap_err();
 

@@ -192,13 +192,11 @@ fn every_value() -> Vec<Finding> {
 }
 
 fn full_options() -> BomOptions {
-    BomOptions {
-        component_name: "payments-service".to_owned(),
-        component_version: Some("4.2.0".to_owned()),
-        serial_number: Some("urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79".to_owned()),
-        timestamp: Some("2026-12-03T10:00:00Z".to_owned()),
-        ..BomOptions::default()
-    }
+    BomOptions::default()
+        .with_component_name("payments-service")
+        .with_component_version("4.2.0")
+        .with_serial_number("urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79")
+        .with_timestamp("2026-12-03T10:00:00Z")
 }
 
 #[test]

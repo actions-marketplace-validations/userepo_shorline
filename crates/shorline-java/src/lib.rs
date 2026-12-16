@@ -1,5 +1,8 @@
 //! The Java analyzer for Shorline.
 //!
+//! The API is not stable: any 0.x release can change it, so pin an exact
+//! version.
+//!
 //! An [`Analyzer`] parses a Java source file and reports each call or
 //! constructor that selects a cryptographic algorithm as a
 //! `shorline_core::Finding`. It also reports, at low confidence, each

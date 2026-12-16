@@ -8,6 +8,11 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+readme = "README.md"
+keywords = ["cryptography", "post-quantum", "java", "sast", "bouncycastle"]
+categories = ["cryptography", "development-tools"]
+# The integration tests and their fixtures stay in the repository.
+include = ["/src", "/rules", "/LICENSE", "/README.md"]
 
 [dependencies]
 shorline-core.workspace = true
