@@ -1,78 +1,10 @@
 # Shorline
 
-Fast scanner that finds quantum-vulnerable cryptography in code and dependencies and outputs a CycloneDX CBOM. No server required.
+Fast scanner that finds quantum-vulnerable cryptography in Java code, lists the crypto libraries that Maven and Gradle builds declare, and writes a CycloneDX CBOM. It reads source files as they are, so there is nothing to build first.
 
-Status: early development
+**Status:** 0.1 is the first release. It covers Java source and Maven and Gradle build files; [What it finds](#what-it-finds) and [Limits](#limits) have the details. Options and output can change in any 0.x release, so pin the version you use in CI.
 
-## What works today
-
-- `shorline scan` walks a directory, skipping hidden files and what `.gitignore` excludes. It prints a table, writes a CycloneDX 1.6 CBOM in JSON and a SARIF file for GitHub code scanning, and can fail a build.
-- In Java source, it finds the calls that pick an algorithm by name: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`, `KeyFactory`, `SecretKeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator` and `KEM`, and curves chosen with `new ECGenParameterSpec(...)`.
-- It finds BouncyCastle's own classes: engines, key wraps, integrated encryption, modes, paddings, signers, key agreement, KEMs, key pair generators, MACs, digests and named curves, and the `JcaContentSignerBuilder` that builds the signer of a certificate, a CRL or a CMS message. An engine, signer, digest or MAC built inline as an argument of the class that uses it counts as one use: `new GCMBlockCipher(new AESEngine())` is AES in GCM.
-- A class counts when the file writes its full name or imports it: by name, with its package, as in `import javax.crypto.*;`, or with its module, as in `import module java.base;` or `import module java.se;`. A Java 25 file with no class around its methods has `java.base` without an import. Where a `Mac.java` in the same directory and package declares a `Mac`, that is the class meant, unless the file imports the JDK's by name.
-- It reads a name written as a literal, or held in a constant, a local variable, a parameter or a field of the same file.
-- When the code can pass one of several names, each name it can pass gives a finding of its own at that call, with its own verdict: a local set in several branches, the two sides of `?:`, or a method of the same file that returns one of several names. `MessageDigest.getInstance(old ? "MD5" : "SHA-256")` is a `weak-now` alert for MD5 and a `fine` entry for SHA-256. A method counts when it is `static`, `private` or `final` and has a body, no other method of the file has its name with the same number of parameters or a variable number, and the call is on its class's name or sits in that class outside any class nested there. In a class that extends another, only a call with no arguments counts, since the class may inherit a method that fits the arguments better.
-- When the code can also pass a name this file does not show, each name it does show is a default: a finding of its own, with its own verdict, that alerts and counts for `--fail-on` like any other. A parameter or a local given a fallback, as in `if (algorithm == null) algorithm = DEFAULT;`, gives its fallback as a default. So does a field: what it is declared with and every name the file assigns it are defaults when a setter, a caller or another file can give it something else. What it is declared with is left out when every constructor, or an initializer block, always replaces it, or a `static` block for a `static` field. A field that only this file assigns, with names alone, gives those names as plain findings. A generator whose name is a default takes no key size.
-- It reads the key size or curve a generator is given, such as `initialize(2048)`. A curve held in a name is read as an algorithm name is, when the code can give it only one value. A size is read from a number, or from a constant, local, parameter or field of the same file that can hold only that number.
-- It reports string constants that name an algorithm, even when no call it sees uses them.
-- It lists each key built from bytes with `new SecretKeySpec(bytes, "AES")`: the algorithm the key is for and, where the file shows how many bytes the key takes, its size. The size is read from an array made as `new byte[16]` or with its elements written out, passed in place or held in a name that can hold only that array, or from the length the constructor is given. A key of more than 1,024 bytes gets no size: that is a buffer, not a key. A key whose name can be one of several is listed under each. A key is inventory: it is in the CBOM and counted under the table, and it never alerts or fails a build. The call that uses the key does.
-- It lists each `SSLContext.getInstance(name)` as a protocol, such as TLS 1.2. A retired version alerts as `weak-now`: SSL 2.0, SSL 3.0, TLS 1.0, TLS 1.1 and DTLS 1.0. The alert is for the version the code asks for: on current JDKs the name limits only a client, so a server made with `TLSv1.1` still runs TLS 1.3 and TLS 1.2, and the call does not show which side it is for. Any other is in the CBOM and counted under the table, and never alerts, since the name does not say which key exchange a connection runs. `SSL` with no version is one of these: the JDK takes it for `TLS`.
-- Each algorithm, and each version of a protocol, becomes one CBOM component, with a verdict and every place it was seen.
-- In Maven `pom.xml` files, it finds dependencies on about 20 crypto libraries, such as BouncyCastle, Tink, Conscrypt, Nimbus JOSE+JWT and Apache MINA SSHD. A version written as a property, or left to `dependencyManagement`, is read from the POM and from its parent POMs in the scanned tree. Dependencies on the build's own modules are left out.
-- In Gradle builds, it finds the same libraries in three places:
-  - Build scripts in Groovy (`*.gradle`) or Kotlin (`*.gradle.kts`): coordinates written as a string, such as `"org.bouncycastle:bcprov-jdk18on:$bcVersion"`, or as `group`, `name` and `version`, either by key or, in a Kotlin `dependencies` block, in that order with no keys. It also reads `library("alias", "group", "name")` in a catalog that a settings script builds. What a build passes to `exclude` is left out, and so are capabilities, as in `withCapability(...)`. A version written as `$name` is read from the `def` or `val` that declares the name in the script. Any other name, such as one set with `ext` or in `gradle.properties`, counts only when every script and `gradle.properties` of the build that sets it gives it the same value. A Kotlin script reads such a name through a declaration, such as `val bcVersion: String by project`. A build is everything below its `settings.gradle` or `settings.gradle.kts`, apart from builds inside it, `buildSrc`, and source sets such as `src/test`, which hold test data. A convention plugin counts as part of the build that holds its `buildSrc`, or, in an included build such as `build-logic`, as part of every build scanned.
-  - Version catalogs (`gradle/*.versions.toml`): each library under `[libraries]`, with `version.ref` read from `[versions]`.
-  - Lockfiles (`gradle.lockfile`): each library Gradle resolved, including those other libraries bring in. A script's library with no known version, or one Gradle picks, such as `1.+` or a range, takes the one its directory's lockfile pins, when the lockfile pins only one. A library in a block that configures other projects, such as `subprojects { }`, or in the `buildscript` classpath does not.
-
-Not yet:
-
-- Names held in a constant declared in another file. The call is still reported, with the algorithm as `unknown`.
-- Names that reach a call only from a caller, from another file, or through a method that returns what another method returns, with no name in the call's own file. Also a local given a name in another branch of the `if` or `switch` that holds the call, or again after the call, as in a loop. The call is reported, with the algorithm as `unknown`. So is a call with more than 8 names, a local set in more than 32 places, or a name whose values take more than 64 branches, returns and names to read.
-- Telling that a name given just before a `return` or a `throw` cannot reach a later call. It is reported with the others.
-- Fields set by reflection, as a JSON or XML mapper or a dependency injector sets them. A `private` or `final` field is taken to hold only what its own file gives it.
-- Setters, constructors and builders that Lombok writes, as for a class or a field marked `@Setter`, `@Data`, `@AllArgsConstructor` or `@Builder`. The name a `private` field is declared with is reported, with no mark as a default, though other code can set another.
-- Reading the names a `switch` compares a parameter with. In `switch (algorithm) { case "EC": break; default: algorithm = "RSA"; }`, RSA is a default and EC is not reported.
-- Module imports other than `java.base` and `java.se`, such as that of BouncyCastle's module. A call to a class the file gets only that way is not reported.
-- Telling that a class of the project hides a JDK class that comes with its package or module, when the class is in a file of another name or another directory. After `import javax.crypto.*;`, a call to the project's own `Mac` in such a file is reported as the JDK's. So is a test's call to a `Mac` of the package it tests, when tests sit in a directory of their own.
-- Fields of a Java 25 file with no class around its methods, when they are declared below the method that uses them or read as `this.name`. The call is reported, with the algorithm as `unknown`.
-- Calls through a static import. After `import static javax.crypto.Cipher.getInstance;`, `getInstance("DES")` is not reported. A call that names its class, as `Cipher.getInstance("DES")` does, is.
-- Telling that a call with arguments runs a method inherited from an interface, and not the method of the same name and number of parameters in its own class. The call is read from its own class's method.
-- A BouncyCastle mode, padding, `CMac`, `GMac` or `DSADigestSigner` given an engine or signer built elsewhere: the engine is reported where it is built, without the class that uses it.
-- BouncyCastle engines other than RSA, ElGamal, AES, DES, Triple DES, RC4 and ChaCha20. A mode, padding or MAC given one inline is reported with the algorithm as `unknown`. Given one built elsewhere, nothing is reported.
-- The parts of integrated encryption built from BouncyCastle's classes. `new IESEngine(...)` is reported as ECIES or DHIES, by the key agreement it is given. Given an agreement built elsewhere, only the agreement is reported, where it is built. The KDF, the MAC and the cipher it is given are reported on their own, and a hash given to a KDF class is reported as a plain hash, so SHA-1 there is `weak-now`.
-- Algorithms named by an OID, such as `1.2.840.113549.1.1.11`, and some names that only BouncyCastle gives, such as the GOST algorithms. The call is reported, with the verdict `unknown`.
-- The curve of a BouncyCastle EC key: the curve lookup is reported on its own, and the key pair generator as EC with no curve.
-- A key size that the file does not settle: one that a caller passes in, one carried by a parameter spec built elsewhere, or that of a key decoded from bytes. The call is reported as `quantum-vulnerable` with no size, even when the key is under 2048 bits.
-- BouncyCastle curve tables other than `CustomNamedCurves`, `SECNamedCurves`, `NISTNamedCurves` and the two `ECNamedCurveTable` classes. A lookup in another table is not reported.
-- BouncyCastle digest classes other than those of MD2, MD4, MD5, SHA-1, SHA-256, SHA-512, SHA-3 and RIPEMD-160. One built on its own is not reported, and a class given one inline is reported without its digest.
-- A verdict for RIPEMD-160. `new RIPEMD160Digest()` and the name `RIPEMD160` are reported as `unknown`. A BouncyCastle class given that digest inline as the digest it hashes with is reported without it, and the digest beside it. Given inline as OAEP's hash or a mask hash, it is not reported at all.
-- A verdict for Streamlined NTRU Prime, a post-quantum KEM that is not a NIST standard. BouncyCastle's `SNTRUPrimeKeyPairGenerator`, `SNTRUPrimeKEMGenerator` and `SNTRUPrimeKEMExtractor`, and the name `SNTRUPRIME`, are reported as `unknown`.
-- BouncyCastle KEM classes other than those of ML-KEM, Streamlined NTRU Prime, ECIES and RSA. Another, such as `NTRULPRimeKEMGenerator` or `FrodoKEMGenerator`, is not reported, and neither is its key pair generator.
-- Keys built with a class other than `SecretKeySpec`, such as `DESKeySpec` or `PBEKeySpec`, and the size of a key whose bytes come from a parameter, a method or another file, or whose length is written other than as a decimal number or a name of one, such as `new byte[128 / 8]` or `new byte[0x10]`. A key's size changes no verdict, and nothing links a key to the calls that use it.
-- The rest of a TLS setup: cipher suites, named groups, signature schemes, and the versions turned on with `setEnabledProtocols` or `setProtocols`. `SSLContext.getDefault()` is not listed either, and neither is a version set in another library, such as Netty or Apache HttpClient.
-- PBKDF2 names given to a `SecretKeyFactory`, such as `PBKDF2WithHmacSHA256`, and the bare name `PBE`, which SunJCE takes as `PBEWithMD5AndDES`. The call is reported, with the verdict `unknown`.
-- One report for a password-based key named twice: to a `SecretKeyFactory`, then to the `Cipher` that uses the key. Each call is reported, so one use of `PBEWithMD5AndDES` can give two alerts.
-- A library version set by an imported BOM, by a parent POM outside the scanned tree, or by a profile's properties. The library is reported without a version.
-- A Gradle version set by a `platform(...)` BOM, by a property path such as `$versions.bc`, or by any other expression. The library is reported without a version. So is one with a rich version: `{ strictly = "1.78" }` in a catalog, or a block such as `{ version { strictly("1.78") } }` in a script. A `version { … }` block on a catalog library, or on a dependency created in another statement, is not read: the version first written is reported.
-- A Gradle version that stands in for another: the `_` of the refreshVersions plugin, `%s`, `{{bcVersion}}`, or any text in coordinates changed with `.replace(...)` or `.format(...)`. The library is reported without a version. Coordinates changed in any other way after they are written, such as `"…:1.7".concat("8")` or `map.version = "1.78"`, are reported as first written. So is a version changed with `++`.
-- A catalog version that a settings script replaces, as with `version("bc", "1.78")`. If the two differ, the library is reported without a version.
-- A Gradle version changed while Gradle resolves, as with `resolutionStrategy.eachDependency { useVersion("1.78") }`. The declared version is reported; a `gradle.lockfile` lists the one resolved.
-- A Gradle version held in a name that the build's scripts and `gradle.properties` files give two different values, even where each project sets its own. The library is reported without a version. So is one whose name is changed with an operator such as `+=`, or is a parameter, a loop variable or an imported constant. After `import static Versions.*` in a Groovy script, any name not declared there may be one.
-- A Gradle version whose name is also set somewhere Shorline does not look. The version reported may not be the one Gradle takes. These places are:
-  - the command line, the `gradle.properties` of your home directory, and a plugin's code;
-  - a script applied from a URL, another build, a source set, a hidden directory or a path that `.gitignore` excludes, or one not named `*.gradle` or `*.gradle.kts`;
-  - the rest of the build, for a project that is not in its directory, as with `includeFlat`, or that has a settings file of its own or is in a source set;
-  - a computed name, as in `ext[key] = value`, or an assignment inside a string, as in `"${ext.bc = '1.78'}"`;
-  - in a Kotlin script, what a block works on: a `val version` at the top of the script is not the `$version` inside `subprojects { }`, where each project has its own;
-  - in `gradle.properties`, a line such as `systemProp.org.gradle.project.bc=1.78`, or a name with an escape in it.
-- Gradle libraries added to a catalog with the older `alias("…").to("group", "name")`. Those with one string, `to("group:name:version")`, are found.
-- Gradle libraries in a `dependencySet` of Spring's dependency management plugin. One that a script also declares itself is reported, without the version set there.
-- A Gradle version joined on from a variable, such as `"org.bouncycastle:bcprov-jdk18on:" + bcVersion`. The library is reported without a version.
-- Gradle coordinates held whole in a variable such as `"$coordinates"`, or with a name Shorline cannot work out, such as `"org.bouncycastle:$module:1.78"` in a loop or `"org.bouncycastle:bcprov-" + jdk`. The same goes for coordinates held in a constant in `buildSrc` or a plugin's code, such as `implementation(Deps.bc)`.
-- A Groovy slashy string, `/…/`, that runs over several lines. It is read as code. A version set after it may not be seen, so a library is reported without a version or with an earlier one. A `'''`, `"""` or `\/*` in the string can hide the libraries after it.
-- Telling a library that a Gradle build uses from one that only a rule names, as with `replacedBy(...)`, `withModule(...)` or `substitute(...)`. Both are reported.
-- Libraries that other dependencies bring in, unless a `gradle.lockfile` lists them.
-- A build file in an encoding other than UTF-8. It is skipped with a warning. If it is a Gradle script, a version written as `$name` elsewhere in its build is known only from a `def` or `val`. `gradle.properties` is read as ISO 8859-1, as Gradle reads it.
+**Accuracy:** in three projects held back for testing, all 36 alerts outside test code were correct; 31 if weak keys whose size Shorline cannot read are counted as wrong. That is at 0.1.0-rc.5, after fixes that were tried on the same projects, and the checking was automated. The [accuracy page](https://github.com/userepo/shorline/blob/main/accuracy/README.md) has the method, the results and what Shorline misses.
 
 ## Install
 
@@ -87,13 +19,27 @@ Download the archive for your system from the [releases](https://github.com/user
 
 The Linux programs are static, so they run on any distribution.
 
-The programs are not signed. macOS may refuse to start one downloaded with a browser: allow it under System Settings > Privacy & Security, or run `xattr -d com.apple.quarantine shorline` in its directory. Windows may warn before its first start.
+From 0.1.0 on, each archive has a build attestation, a signed record of the workflow and the tag it was built from. This command of the GitHub CLI passes only if the release workflow built the archive from that version's tag:
+
+```sh
+gh attestation verify <archive> --repo userepo/shorline --signer-workflow userepo/shorline/.github/workflows/release.yml --source-ref refs/tags/v<version>
+```
+
+The programs themselves are not signed. macOS may refuse to start one downloaded with a browser: allow it under System Settings > Privacy & Security, or run `xattr -d com.apple.quarantine shorline` in its directory. Windows may warn before its first start.
 
 Each archive also holds the licenses of the components the program is built from: `third-party.html` for the crates, `third-party-rust-std.html` for Rust's standard library and, on Linux, `third-party-musl.txt` for the musl C library.
 
-## Build
+### With cargo
 
-To build from source, Shorline needs Rust 1.100 or later and a C compiler, which builds the Java grammar.
+Building Shorline needs Rust 1.100 or later and a C compiler, which builds the Java grammar. From crates.io:
+
+```sh
+cargo install --locked shorline
+```
+
+`--locked` builds with the versions of other crates that the release was tested with. Without it, cargo picks newer ones.
+
+From a checkout of this repository:
 
 ```sh
 cargo build --release
@@ -180,42 +126,6 @@ shorline scan --fail-on quantum-vulnerable --baseline shorline-baseline.cdx.json
 - **Updating:** `--baseline` and `--cbom` may name the same file. The run is gated by the old baseline, then writes the new one over it, even when the gate fails. That accepts every use it found, so do it on purpose, not in every run.
 - **The file:** a CBOM that Shorline wrote, of at most 64 MiB. Anything else is an error. `--sarif` and `--markdown` may not name it.
 - **Pull requests:** a pull request can change the baseline it is gated by, as it can a `.gitignore`. Have CODEOWNERS review changes to the baseline, or read it from the base branch before the scan, such as with `git restore --source=origin/main -- shorline-baseline.cdx.json` once `main` is fetched. That writes the file as Git holds it, in any shell; a shell redirect such as `git show … >` may change its encoding.
-
-## Reading the CBOM
-
-Each algorithm is a component of type `cryptographic-asset`. Its `evidence` lists the file, line, symbol and source text of every place it was seen. The symbol is the API a call went through, or the constant's name. Its `properties` carry what Shorline concluded:
-
-| Property | Meaning |
-| --- | --- |
-| `shorline:verdict` | `fine`, `quantum-vulnerable`, `weak-now` or `unknown` |
-| `shorline:nist-transition` | NIST's transition dates, on quantum-vulnerable assets |
-| `shorline:confidence` | `high` when a call, or the code that builds a key, names the algorithm, `default` when it names it as a default that other code can change, `medium` when it names none, `low` when only a constant or a library declaration was seen; the highest across every place |
-| `shorline:rule` | the rule that matched, once per rule |
-| `shorline:scope` | on libraries: each Maven scope or Gradle configuration the library is declared in, such as `compile`, `implementation` or `runtimeClasspath`; in a Gradle script, other calls given coordinates count too, such as `force` |
-
-Keys built from bytes are components of type `cryptographic-asset` too, with the asset type `related-crypto-material` in place of `algorithm`: one for each algorithm the keys are for, at each size. Such a component is named `AES key`, or `AES key, 128 bits` where the code shows the size. Its `relatedCryptoMaterialProperties` give the type `secret-key` and, when known, the `size` in bits. It has the same properties, with the verdict of the algorithm the key is for, and does not refer to that algorithm's component. In the source text, the bytes of a key stay only when they are a plain name, as in `new SecretKeySpec(keyBytes, "AES")`.
-
-Protocols are components of type `cryptographic-asset` with the asset type `protocol`: one for each version, such as `TLS 1.2`, or `TLS` where the name gives none. A call whose name Shorline cannot read is listed under `unknown protocol`. Their `protocolProperties` give the `version` when known, and the type: `tls` for TLS and for `SSL` with no version, `other` for SSL 2.0, SSL 3.0, DTLS and any name Shorline does not know, and `unknown` for a name it cannot read. They have the same properties, with the verdict `weak-now` for a retired version and `unknown` for any other.
-
-Each crypto library a build file declares, at each version, is a component of type `library`. Its `bom-ref` and `purl` are its package URL, such as `pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86`, and its `description` says what the library is for. Its `evidence` lists every declaration, with the coordinates as the file writes them. A library has no verdict: the build file names it, not which of its algorithms the code uses. A library in a version catalog has no scope, since a catalog names no configuration.
-
-A CBOM is made to be passed on, so the source text leaves out the parts of the code that can hold a secret:
-
-- A string or character literal stays only where the call takes it itself, as in `Cipher.getInstance("AES", "BC")`. One inside another call becomes `…`, as in `new MLKEMExtractor(load(…))`.
-- The elements of an array written out become `…`, and so does code that does not parse.
-- Comments are left out.
-
-This is not a promise that a CBOM holds no secret. One given straight to a call Shorline reports, or written as a plain number, still shows.
-
-`weak-now` means broken or too weak today, quantum computers aside:
-
-- The hashes MD2, MD4, MD5 and SHA-1.
-- The ciphers DES, 3DES, RC2 and RC4, key wraps built on them included, and integrated encryption that encrypts with one, such as `ECIESwithSHA256andDESEDE-CBC`.
-- RSA, DSA, DH, MQV, DHIES and ElGamal keys under 2048 bits, where Shorline can read the size. Longer keys, and those of unknown size, are `quantum-vulnerable`.
-- Signatures and password-based keys built on one of those hashes, and HMAC over MD2 or MD4.
-- SSL 2.0, SSL 3.0, TLS 1.0, TLS 1.1 and DTLS 1.0, which RFC 6176, RFC 7568 and RFC 8996 retire.
-
-HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBKDF2 over either, since it uses HMAC, nor a key-derivation function that turns a shared secret into a key, such as the one in `ECDHwithSHA1KDF`, in SM2 encryption or in `ECIES`, which BouncyCastle runs with SHA-1 unless the name gives another hash.
 
 ## GitHub Action
 
@@ -308,6 +218,116 @@ A rule names the problem, so that filtering alerts by rule answers a question su
 - An alert's message names the algorithm as the CBOM does, such as `RSA-2048`. A name with anything but letters, digits, `-`, `_`, `/`, `.` and `+` can only come from text in the scanned code, such as a curve's name. The message then names the family, such as `EC`, so that nothing from the code can show as a link in an alert.
 - Paths start at the root of the git repository, since GitHub reads them from there. That is the scanned directory, if it has a `.git` in it, or else the nearest directory above it that does. A submodule has a `.git` of its own, so the paths of a scan inside one start at the submodule: upload such a scan from the submodule's own repository. Outside a repository they start at the scanned directory.
 - GitHub takes at most 25,000 results in a file. Past that, Shorline keeps the `weak-now` results first and warns how many it left out.
+
+## Reading the CBOM
+
+Each algorithm is a component of type `cryptographic-asset`. Its `evidence` lists the file, line, symbol and source text of every place it was seen. The symbol is the API a call went through, or the constant's name. Its `properties` carry what Shorline concluded:
+
+| Property | Meaning |
+| --- | --- |
+| `shorline:verdict` | `fine`, `quantum-vulnerable`, `weak-now` or `unknown` |
+| `shorline:nist-transition` | NIST's transition dates, on quantum-vulnerable assets |
+| `shorline:confidence` | `high` when a call, or the code that builds a key, names the algorithm, `default` when it names it as a default that other code can change, `medium` when it names none, `low` when only a constant or a library declaration was seen; the highest across every place |
+| `shorline:rule` | the rule that matched, once per rule |
+| `shorline:scope` | on libraries: each Maven scope or Gradle configuration the library is declared in, such as `compile`, `implementation` or `runtimeClasspath`; in a Gradle script, other calls given coordinates count too, such as `force` |
+
+Keys built from bytes are components of type `cryptographic-asset` too, with the asset type `related-crypto-material` in place of `algorithm`: one for each algorithm the keys are for, at each size. Such a component is named `AES key`, or `AES key, 128 bits` where the code shows the size. Its `relatedCryptoMaterialProperties` give the type `secret-key` and, when known, the `size` in bits. It has the same properties, with the verdict of the algorithm the key is for, and does not refer to that algorithm's component. In the source text, the bytes of a key stay only when they are a plain name, as in `new SecretKeySpec(keyBytes, "AES")`.
+
+Protocols are components of type `cryptographic-asset` with the asset type `protocol`: one for each version, such as `TLS 1.2`, or `TLS` where the name gives none. A call whose name Shorline cannot read is listed under `unknown protocol`. Their `protocolProperties` give the `version` when known, and the type: `tls` for TLS and for `SSL` with no version, `other` for SSL 2.0, SSL 3.0, DTLS and any name Shorline does not know, and `unknown` for a name it cannot read. They have the same properties, with the verdict `weak-now` for a retired version and `unknown` for any other.
+
+Each crypto library a build file declares, at each version, is a component of type `library`. Its `bom-ref` and `purl` are its package URL, such as `pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86`, and its `description` says what the library is for. Its `evidence` lists every declaration, with the coordinates as the file writes them. A library has no verdict: the build file names it, not which of its algorithms the code uses. A library in a version catalog has no scope, since a catalog names no configuration.
+
+A CBOM is made to be passed on, so the source text leaves out the parts of the code that can hold a secret:
+
+- A string or character literal stays only where the call takes it itself, as in `Cipher.getInstance("AES", "BC")`. One inside another call becomes `…`, as in `new MLKEMExtractor(load(…))`.
+- The elements of an array written out become `…`, and so does code that does not parse.
+- Comments are left out.
+
+This is not a promise that a CBOM holds no secret. One given straight to a call Shorline reports, or written as a plain number, still shows.
+
+`weak-now` means broken or too weak today, quantum computers aside:
+
+- The hashes MD2, MD4, MD5 and SHA-1.
+- The ciphers DES, 3DES, RC2 and RC4, key wraps built on them included, and integrated encryption that encrypts with one, such as `ECIESwithSHA256andDESEDE-CBC`.
+- RSA, DSA, DH, MQV, DHIES and ElGamal keys under 2048 bits, where Shorline can read the size. Longer keys, and those of unknown size, are `quantum-vulnerable`.
+- Signatures and password-based keys built on one of those hashes, and HMAC over MD2 or MD4.
+- SSL 2.0, SSL 3.0, TLS 1.0, TLS 1.1 and DTLS 1.0, which RFC 6176, RFC 7568 and RFC 8996 retire.
+
+HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBKDF2 over either, since it uses HMAC, nor a key-derivation function that turns a shared secret into a key, such as the one in `ECDHwithSHA1KDF`, in SM2 encryption or in `ECIES`, which BouncyCastle runs with SHA-1 unless the name gives another hash.
+
+## What it finds
+
+- `shorline scan` walks a directory, skipping hidden files and what `.gitignore` excludes. It prints a table, writes a CycloneDX 1.6 CBOM in JSON and a SARIF file for GitHub code scanning, and can fail a build.
+- In Java source, it finds the calls that pick an algorithm by name: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`, `KeyFactory`, `SecretKeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator` and `KEM`, and curves chosen with `new ECGenParameterSpec(...)`.
+- It finds BouncyCastle's own classes: engines, key wraps, integrated encryption, modes, paddings, signers, key agreement, KEMs, key pair generators, MACs, digests and named curves, and the `JcaContentSignerBuilder` that builds the signer of a certificate, a CRL or a CMS message. An engine, signer, digest or MAC built inline as an argument of the class that uses it counts as one use: `new GCMBlockCipher(new AESEngine())` is AES in GCM.
+- A class counts when the file writes its full name or imports it: by name, with its package, as in `import javax.crypto.*;`, or with its module, as in `import module java.base;` or `import module java.se;`. A Java 25 file with no class around its methods has `java.base` without an import. Where a `Mac.java` in the same directory and package declares a `Mac`, that is the class meant, unless the file imports the JDK's by name.
+- It reads a name written as a literal, or held in a constant, a local variable, a parameter or a field of the same file.
+- When the code can pass one of several names, each name it can pass gives a finding of its own at that call, with its own verdict: a local set in several branches, the two sides of `?:`, or a method of the same file that returns one of several names. `MessageDigest.getInstance(old ? "MD5" : "SHA-256")` is a `weak-now` alert for MD5 and a `fine` entry for SHA-256. A method counts when it is `static`, `private` or `final` and has a body, no other method of the file has its name with the same number of parameters or a variable number, and the call is on its class's name or sits in that class outside any class nested there. In a class that extends another, only a call with no arguments counts, since the class may inherit a method that fits the arguments better.
+- When the code can also pass a name this file does not show, each name it does show is a default: a finding of its own, with its own verdict, that alerts and counts for `--fail-on` like any other. A parameter or a local given a fallback, as in `if (algorithm == null) algorithm = DEFAULT;`, gives its fallback as a default. So does a field: what it is declared with and every name the file assigns it are defaults when a setter, a caller or another file can give it something else. What it is declared with is left out when every constructor, or an initializer block, always replaces it, or a `static` block for a `static` field. A field that only this file assigns, with names alone, gives those names as plain findings. A generator whose name is a default takes no key size.
+- It reads the key size or curve a generator is given, such as `initialize(2048)`. A curve held in a name is read as an algorithm name is, when the code can give it only one value. A size is read from a number, or from a constant, local, parameter or field of the same file that can hold only that number.
+- It reports string constants that name an algorithm, even when no call it sees uses them.
+- It lists each key built from bytes with `new SecretKeySpec(bytes, "AES")`: the algorithm the key is for and, where the file shows how many bytes the key takes, its size. The size is read from an array made as `new byte[16]` or with its elements written out, passed in place or held in a name that can hold only that array, or from the length the constructor is given. A key of more than 1,024 bytes gets no size: that is a buffer, not a key. A key whose name can be one of several is listed under each. A key is inventory: it is in the CBOM and counted under the table, and it never alerts or fails a build. The call that uses the key does.
+- It lists each `SSLContext.getInstance(name)` as a protocol, such as TLS 1.2. A retired version alerts as `weak-now`: SSL 2.0, SSL 3.0, TLS 1.0, TLS 1.1 and DTLS 1.0. The alert is for the version the code asks for: on current JDKs the name limits only a client, so a server made with `TLSv1.1` still runs TLS 1.3 and TLS 1.2, and the call does not show which side it is for. Any other is in the CBOM and counted under the table, and never alerts, since the name does not say which key exchange a connection runs. `SSL` with no version is one of these: the JDK takes it for `TLS`.
+- Each algorithm, and each version of a protocol, becomes one CBOM component, with a verdict and every place it was seen.
+- In Maven `pom.xml` files, it finds dependencies on about 20 crypto libraries, such as BouncyCastle, Tink, Conscrypt, Nimbus JOSE+JWT and Apache MINA SSHD. A version written as a property, or left to `dependencyManagement`, is read from the POM and from its parent POMs in the scanned tree. Dependencies on the build's own modules are left out.
+- In Gradle builds, it finds the same libraries in three places:
+  - Build scripts in Groovy (`*.gradle`) or Kotlin (`*.gradle.kts`): coordinates written as a string, such as `"org.bouncycastle:bcprov-jdk18on:$bcVersion"`, or as `group`, `name` and `version`, either by key or, in a Kotlin `dependencies` block, in that order with no keys. It also reads `library("alias", "group", "name")` in a catalog that a settings script builds. What a build passes to `exclude` is left out, and so are capabilities, as in `withCapability(...)`. A version written as `$name` is read from the `def` or `val` that declares the name in the script. Any other name, such as one set with `ext` or in `gradle.properties`, counts only when every script and `gradle.properties` of the build that sets it gives it the same value. A Kotlin script reads such a name through a declaration, such as `val bcVersion: String by project`. A build is everything below its `settings.gradle` or `settings.gradle.kts`, apart from builds inside it, `buildSrc`, and source sets such as `src/test`, which hold test data. A convention plugin counts as part of the build that holds its `buildSrc`, or, in an included build such as `build-logic`, as part of every build scanned.
+  - Version catalogs (`gradle/*.versions.toml`): each library under `[libraries]`, with `version.ref` read from `[versions]`.
+  - Lockfiles (`gradle.lockfile`): each library Gradle resolved, including those other libraries bring in. A script's library with no known version, or one Gradle picks, such as `1.+` or a range, takes the one its directory's lockfile pins, when the lockfile pins only one. A library in a block that configures other projects, such as `subprojects { }`, or in the `buildscript` classpath does not.
+
+## Limits
+
+- Names held in a constant declared in another file. The call is still reported, with the algorithm as `unknown`.
+- Names that reach a call only from a caller, from another file, or through a method that returns what another method returns, with no name in the call's own file. Also a local given a name in another branch of the `if` or `switch` that holds the call, or again after the call, as in a loop. The call is reported, with the algorithm as `unknown`. So is a call with more than 8 names, a local set in more than 32 places, or a name whose values take more than 64 branches, returns and names to read.
+- Telling that a name given just before a `return` or a `throw` cannot reach a later call. It is reported with the others.
+- Fields set by reflection, as a JSON or XML mapper or a dependency injector sets them. A `private` or `final` field is taken to hold only what its own file gives it.
+- Setters, constructors and builders that Lombok writes, as for a class or a field marked `@Setter`, `@Data`, `@AllArgsConstructor` or `@Builder`. The name a `private` field is declared with is reported, with no mark as a default, though other code can set another.
+- Reading the names a `switch` compares a parameter with. In `switch (algorithm) { case "EC": break; default: algorithm = "RSA"; }`, RSA is a default and EC is not reported.
+- Module imports other than `java.base` and `java.se`, such as that of BouncyCastle's module. A call to a class the file gets only that way is not reported.
+- Telling that a class of the project hides a JDK class that comes with its package or module, when the class is in a file of another name or another directory. After `import javax.crypto.*;`, a call to the project's own `Mac` in such a file is reported as the JDK's. So is a test's call to a `Mac` of the package it tests, when tests sit in a directory of their own.
+- Fields of a Java 25 file with no class around its methods, when they are declared below the method that uses them or read as `this.name`. The call is reported, with the algorithm as `unknown`.
+- Calls through a static import. After `import static javax.crypto.Cipher.getInstance;`, `getInstance("DES")` is not reported. A call that names its class, as `Cipher.getInstance("DES")` does, is.
+- Telling that a call with arguments runs a method inherited from an interface, and not the method of the same name and number of parameters in its own class. The call is read from its own class's method.
+- A BouncyCastle mode, padding, `CMac`, `GMac` or `DSADigestSigner` given an engine or signer built elsewhere: the engine is reported where it is built, without the class that uses it.
+- BouncyCastle engines other than RSA, ElGamal, AES, DES, Triple DES, RC4 and ChaCha20. A mode, padding or MAC given one inline is reported with the algorithm as `unknown`. Given one built elsewhere, nothing is reported.
+- The parts of integrated encryption built from BouncyCastle's classes. `new IESEngine(...)` is reported as ECIES or DHIES, by the key agreement it is given. Given an agreement built elsewhere, only the agreement is reported, where it is built. The KDF, the MAC and the cipher it is given are reported on their own, and a hash given to a KDF class is reported as a plain hash, so SHA-1 there is `weak-now`.
+- Algorithms named by an OID, such as `1.2.840.113549.1.1.11`, and some names that only BouncyCastle gives, such as the GOST algorithms. The call is reported, with the verdict `unknown`.
+- The curve of a BouncyCastle EC key: the curve lookup is reported on its own, and the key pair generator as EC with no curve.
+- A key size that the file does not settle: one that a caller passes in, one carried by a parameter spec built elsewhere, or that of a key decoded from bytes. The call is reported as `quantum-vulnerable` with no size, even when the key is under 2048 bits.
+- BouncyCastle curve tables other than `CustomNamedCurves`, `SECNamedCurves`, `NISTNamedCurves` and the two `ECNamedCurveTable` classes. A lookup in another table is not reported.
+- BouncyCastle digest classes other than those of MD2, MD4, MD5, SHA-1, SHA-256, SHA-512, SHA-3 and RIPEMD-160. One built on its own is not reported, and a class given one inline is reported without its digest.
+- A verdict for RIPEMD-160. `new RIPEMD160Digest()` and the name `RIPEMD160` are reported as `unknown`. A BouncyCastle class given that digest inline as the digest it hashes with is reported without it, and the digest beside it. Given inline as OAEP's hash or a mask hash, it is not reported at all.
+- A verdict for Streamlined NTRU Prime, a post-quantum KEM that is not a NIST standard. BouncyCastle's `SNTRUPrimeKeyPairGenerator`, `SNTRUPrimeKEMGenerator` and `SNTRUPrimeKEMExtractor`, and the name `SNTRUPRIME`, are reported as `unknown`.
+- BouncyCastle KEM classes other than those of ML-KEM, Streamlined NTRU Prime, ECIES and RSA. Another, such as `NTRULPRimeKEMGenerator` or `FrodoKEMGenerator`, is not reported, and neither is its key pair generator.
+- Keys built with a class other than `SecretKeySpec`, such as `DESKeySpec` or `PBEKeySpec`, and the size of a key whose bytes come from a parameter, a method or another file, or whose length is written other than as a decimal number or a name of one, such as `new byte[128 / 8]` or `new byte[0x10]`. A key's size changes no verdict, and nothing links a key to the calls that use it.
+- The rest of a TLS setup: cipher suites, named groups, signature schemes, and the versions turned on with `setEnabledProtocols` or `setProtocols`. `SSLContext.getDefault()` is not listed either, and neither is a version set in another library, such as Netty or Apache HttpClient.
+- PBKDF2 names given to a `SecretKeyFactory`, such as `PBKDF2WithHmacSHA256`, and the bare name `PBE`, which SunJCE takes as `PBEWithMD5AndDES`. The call is reported, with the verdict `unknown`.
+- One report for a password-based key named twice: to a `SecretKeyFactory`, then to the `Cipher` that uses the key. Each call is reported, so one use of `PBEWithMD5AndDES` can give two alerts.
+- A library version set by an imported BOM, by a parent POM outside the scanned tree, or by a profile's properties. The library is reported without a version.
+- A Gradle version set by a `platform(...)` BOM, by a property path such as `$versions.bc`, or by any other expression. The library is reported without a version. So is one with a rich version: `{ strictly = "1.78" }` in a catalog, or a block such as `{ version { strictly("1.78") } }` in a script. A `version { … }` block on a catalog library, or on a dependency created in another statement, is not read: the version first written is reported.
+- A Gradle version that stands in for another: the `_` of the refreshVersions plugin, `%s`, `{{bcVersion}}`, or any text in coordinates changed with `.replace(...)` or `.format(...)`. The library is reported without a version. Coordinates changed in any other way after they are written, such as `"…:1.7".concat("8")` or `map.version = "1.78"`, are reported as first written. So is a version changed with `++`.
+- A catalog version that a settings script replaces, as with `version("bc", "1.78")`. If the two differ, the library is reported without a version.
+- A Gradle version changed while Gradle resolves, as with `resolutionStrategy.eachDependency { useVersion("1.78") }`. The declared version is reported; a `gradle.lockfile` lists the one resolved.
+- A Gradle version held in a name that the build's scripts and `gradle.properties` files give two different values, even where each project sets its own. The library is reported without a version. So is one whose name is changed with an operator such as `+=`, or is a parameter, a loop variable or an imported constant. After `import static Versions.*` in a Groovy script, any name not declared there may be one.
+- A Gradle version whose name is also set somewhere Shorline does not look. The version reported may not be the one Gradle takes. These places are:
+  - the command line, the `gradle.properties` of your home directory, and a plugin's code;
+  - a script applied from a URL, another build, a source set, a hidden directory or a path that `.gitignore` excludes, or one not named `*.gradle` or `*.gradle.kts`;
+  - the rest of the build, for a project that is not in its directory, as with `includeFlat`, or that has a settings file of its own or is in a source set;
+  - a computed name, as in `ext[key] = value`, or an assignment inside a string, as in `"${ext.bc = '1.78'}"`;
+  - in a Kotlin script, what a block works on: a `val version` at the top of the script is not the `$version` inside `subprojects { }`, where each project has its own;
+  - in `gradle.properties`, a line such as `systemProp.org.gradle.project.bc=1.78`, or a name with an escape in it.
+- Gradle libraries added to a catalog with the older `alias("…").to("group", "name")`. Those with one string, `to("group:name:version")`, are found.
+- Gradle libraries in a `dependencySet` of Spring's dependency management plugin. One that a script also declares itself is reported, without the version set there.
+- A Gradle version joined on from a variable, such as `"org.bouncycastle:bcprov-jdk18on:" + bcVersion`. The library is reported without a version.
+- Gradle coordinates held whole in a variable such as `"$coordinates"`, or with a name Shorline cannot work out, such as `"org.bouncycastle:$module:1.78"` in a loop or `"org.bouncycastle:bcprov-" + jdk`. The same goes for coordinates held in a constant in `buildSrc` or a plugin's code, such as `implementation(Deps.bc)`.
+- A Groovy slashy string, `/…/`, that runs over several lines. It is read as code. A version set after it may not be seen, so a library is reported without a version or with an earlier one. A `'''`, `"""` or `\/*` in the string can hide the libraries after it.
+- Telling a library that a Gradle build uses from one that only a rule names, as with `replacedBy(...)`, `withModule(...)` or `substitute(...)`. Both are reported.
+- Libraries that other dependencies bring in, unless a `gradle.lockfile` lists them.
+- A build file in an encoding other than UTF-8. It is skipped with a warning. If it is a Gradle script, a version written as `$name` elsewhere in its build is known only from a `def` or `val`. `gradle.properties` is read as ISO 8859-1, as Gradle reads it.
+
+## Security
+
+Report a security problem in private, not in an issue: [SECURITY.md](https://github.com/userepo/shorline/blob/main/SECURITY.md) says how.
 
 ## License
 
