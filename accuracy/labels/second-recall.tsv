@@ -1,0 +1,143 @@
+project	path	line	kind	api	algorithm
+keycloak	crypto/default/src/main/java/org/keycloak/crypto/def/DefaultRsaKeyEncryption256JWEAlgorithmProvider.java	20	call	AlgorithmParameters.getInstance	OAEP
+keycloak	crypto/default/src/main/java/org/keycloak/crypto/def/DefaultRsaKeyEncryption256JWEAlgorithmProvider.java	21	key-spec	new OAEPParameterSpec	OAEP with SHA-256 and MGF1 with SHA-256
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/ElytronEcdhEsAlgorithmProvider.java	79	call	Cipher.getInstance	AESWrap_128, AESWrap_192 or AESWrap_256, returned by getAesWrapAlgorithm in the same file
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/ElytronEcdhEsAlgorithmProvider.java	80	key-spec	new SecretKeySpec	AES
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/ElytronEcdhEsAlgorithmProvider.java	112	call	Cipher.getInstance	AESWrap_128, AESWrap_192 or AESWrap_256, returned by getAesWrapAlgorithm in the same file
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/ElytronEcdhEsAlgorithmProvider.java	113	key-spec	new SecretKeySpec	AES
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/ElytronEcdhEsAlgorithmProvider.java	115	key-spec	new SecretKeySpec	AES
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/ElytronEcdhEsAlgorithmProvider.java	125	call	KeyPairGenerator.getInstance	EC, with the curve of the ECParameterSpec parameter
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/ElytronEcdhEsAlgorithmProvider.java	126	random	new SecureRandom	default
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/ElytronEcdhEsAlgorithmProvider.java	139	other	new ConcatKeyDerivationFunction	Concat KDF with SHA-256, a jose4j class
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/ElytronEcdhEsAlgorithmProvider.java	175	other	ecKeyUtil.publicKey	EC public key on the curve the JWK names, through jose4j's EcKeyUtil and EllipticCurves.getSpec
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/ElytronEcdhEsAlgorithmProvider.java	183	call	KeyAgreement.getInstance	ECDH
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	60	other	new AesKeyWrapAlgorithmProvider	AES key wrap under the JWE name A128KW, the project's own class
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	61	other	new ElytronRsaKeyEncryptionJWEAlgorithmProvider	RSA/ECB/PKCS1Padding, a name given to the project's own class
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	62	other	new ElytronRsaKeyEncryptionJWEAlgorithmProvider	RSA/ECB/OAEPWithSHA-1AndMGF1Padding, a name given to the project's own class
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	63	other	new ElytronRsaKeyEncryption256JWEAlgorithmProvider	RSA/ECB/OAEPWithSHA-256AndMGF1Padding, a name given to the project's own class
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	64	other	new ElytronEcdhEsAlgorithmProvider	ECDH-ES under the JWE name ECDH_ES, the project's own class
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	65	other	new ElytronEcdhEsAlgorithmProvider	ECDH-ES under the JWE name ECDH_ES_A128KW, the project's own class
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	66	other	new ElytronEcdhEsAlgorithmProvider	ECDH-ES under the JWE name ECDH_ES_A192KW, the project's own class
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	67	other	new ElytronEcdhEsAlgorithmProvider	ECDH-ES under the JWE name ECDH_ES_A256KW, the project's own class
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	91	certificate	new ElytronCertificateUtilsProvider	none named, the project's own certificate utilities
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	101	certificate	new ElytronOCSPProvider	none named, the project's own OCSP check
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	111	other	new ElytronECDSACryptoProvider	ECDSA helper, the project's own class
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	118	call	AlgorithmParameters.getInstance	EC
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	119	call	new ECGenParameterSpec	curve from the parameter curveName
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	128	call	KeyPairGenerator.getInstance	parameter algorithm
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	138	call	KeyFactory.getInstance	parameter algorithm, with ECDSA replaced by EC
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	143	call	Cipher.getInstance	AES/CBC/PKCS5Padding
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	148	call	Cipher.getInstance	AES/GCM/NoPadding
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	153	call	SecretKeyFactory.getInstance	parameter keyAlgorithm
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	158	keystore	KeyStore.getInstance	type from the parameter format
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	163	certificate	CertificateFactory.getInstance	X.509
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	169	certificate	CertStore.getInstance	Collection
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	175	certificate	CertPathBuilder.getInstance	PKIX
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	184	call	Signature.getInstance	RSASSA-PSS
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	187	key-spec	new MGF1ParameterSpec	SHA-256, SHA-384 or SHA-512, built from the digits of the signature name
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	188	key-spec	new PSSParameterSpec	PSS with the same digest and MGF1
+keycloak	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	200	call	Signature.getInstance	local variable javaAlgorithm, returned by JavaAlgorithm.getJavaAlgorithm in another file
+keycloak	services/src/main/java/org/keycloak/protocol/oidc/grants/device/endpoints/DeviceEndpoint.java	188	random	SecretGenerator.getInstance().randomBytes	none named, the project's own random generator
+keycloak	services/src/main/java/org/keycloak/protocol/oidc/grants/device/endpoints/DeviceEndpoint.java	191	random	userCodeProvider.generate	none named, a user code from the project's own provider
+web3j	crypto/src/main/java/org/web3j/crypto/Bip32ECKeyPair.java	59	other	Sign.publicKeyFromPrivate	secp256k1 key arithmetic, through the project's own Sign class
+web3j	crypto/src/main/java/org/web3j/crypto/Bip32ECKeyPair.java	67	other	hmacSha512	HMAC-SHA512, through the project's own Hash class
+web3j	crypto/src/main/java/org/web3j/crypto/Bip32ECKeyPair.java	99	other	hmacSha512	HMAC-SHA512, through the project's own Hash class
+web3j	crypto/src/main/java/org/web3j/crypto/Bip32ECKeyPair.java	105	other	Sign.publicPointFromPrivate	secp256k1 key arithmetic, through the project's own Sign class
+web3j	crypto/src/main/java/org/web3j/crypto/Bip32ECKeyPair.java	108	other	Sign.publicFromPoint	secp256k1 key arithmetic, through the project's own Sign class
+web3j	crypto/src/main/java/org/web3j/crypto/Bip32ECKeyPair.java	118	other	hmacSha512	HMAC-SHA512, through the project's own Hash class
+web3j	crypto/src/main/java/org/web3j/crypto/Bip32ECKeyPair.java	128	other	Sign.publicKeyFromPrivate	secp256k1 key arithmetic, through the project's own Sign class
+web3j	crypto/src/main/java/org/web3j/crypto/Bip32ECKeyPair.java	157	other	sha256hash160	SHA-256 then RIPEMD-160, through the project's own Hash class
+web3j	crypto/src/main/java/org/web3j/crypto/Bip32ECKeyPair.java	163	other	Sign.publicPointFromPrivate	secp256k1 key arithmetic, through the project's own Sign class
+web3j	crypto/src/main/java/org/web3j/crypto/Bip32ECKeyPair.java	169	other	Sign.CURVE.getCurve().decodePoint	secp256k1 point decoding with BouncyCastle's curve math
+web3j	crypto/src/main/java/org/web3j/crypto/Keys.java	42	other	new BouncyCastleProvider	none, a security provider
+web3j	crypto/src/main/java/org/web3j/crypto/Keys.java	57	random	secureRandom	none named, the project's own SecureRandomUtils
+web3j	crypto/src/main/java/org/web3j/crypto/Keys.java	65	call	KeyPairGenerator.getInstance	ECDSA, with the curve secp256k1 from the ECGenParameterSpec on the next line
+web3j	crypto/src/main/java/org/web3j/crypto/Keys.java	79	random	secureRandom	none named, the project's own SecureRandomUtils
+web3j	crypto/src/main/java/org/web3j/crypto/Keys.java	107	other	Hash.sha3	Keccak-256, through the project's own Hash class
+web3j	crypto/src/main/java/org/web3j/crypto/Keys.java	112	other	Hash.sha3	Keccak-256, through the project's own Hash class
+web3j	crypto/src/main/java/org/web3j/crypto/Keys.java	125	other	Hash.sha3String	Keccak-256, through the project's own Hash class
+spring-security	config/src/main/java/org/springframework/security/config/authentication/UserServiceBeanDefinitionParser.java	110	random	SecureRandom.getInstance	SHA1PRNG
+spring-security	core/src/main/java/org/springframework/security/core/token/Sha512DigestUtils.java	45	call	MessageDigest.getInstance	SHA-512
+spring-security	crypto/src/main/java/org/springframework/security/crypto/argon2/Argon2EncodingUtils.java	111	key-spec	new Argon2Parameters.Builder	Argon2d
+spring-security	crypto/src/main/java/org/springframework/security/crypto/argon2/Argon2EncodingUtils.java	112	key-spec	new Argon2Parameters.Builder	Argon2i
+spring-security	crypto/src/main/java/org/springframework/security/crypto/argon2/Argon2EncodingUtils.java	113	key-spec	new Argon2Parameters.Builder	Argon2id
+spring-security	oauth2/oauth2-authorization-server/src/main/java/org/springframework/security/oauth2/server/authorization/authentication/CodeVerifierAuthenticator.java	162	call	MessageDigest.getInstance	SHA-256
+kafka	clients/src/main/java/org/apache/kafka/common/security/oauthbearer/internals/secured/assertion/AssertionUtils.java	86	key-spec	new EncryptedPrivateKeyInfo	read from the encoded key
+kafka	clients/src/main/java/org/apache/kafka/common/security/oauthbearer/internals/secured/assertion/AssertionUtils.java	88	call	SecretKeyFactory.getInstance	local variable encryptionAlgorithm, read from the encrypted key with keyInfo.getAlgName()
+kafka	clients/src/main/java/org/apache/kafka/common/security/oauthbearer/internals/secured/assertion/AssertionUtils.java	89	key-spec	new PBEKeySpec	none named, carries the passphrase
+kafka	clients/src/main/java/org/apache/kafka/common/security/oauthbearer/internals/secured/assertion/AssertionUtils.java	90	call	Cipher.getInstance	local variable encryptionAlgorithm, read from the encrypted key with keyInfo.getAlgName()
+kafka	clients/src/main/java/org/apache/kafka/common/security/oauthbearer/internals/secured/assertion/AssertionUtils.java	94	key-spec	new PKCS8EncodedKeySpec	none named
+kafka	clients/src/main/java/org/apache/kafka/common/security/oauthbearer/internals/secured/assertion/AssertionUtils.java	97	call	KeyFactory.getInstance	RSA or EC, returned by keyAlgorithm in the same file
+kafka	clients/src/main/java/org/apache/kafka/common/security/oauthbearer/internals/secured/assertion/AssertionUtils.java	112	call	Signature.getInstance	SHA256withRSA
+kafka	clients/src/main/java/org/apache/kafka/common/security/oauthbearer/internals/secured/assertion/AssertionUtils.java	116	call	Signature.getInstance	SHA256withECDSAinP1363Format
+kafka	clients/src/main/java/org/apache/kafka/common/security/oauthbearer/internals/secured/assertion/AssertionUtils.java	162	config	cu.validateString	signing algorithm, RS256 or ES256, from the setting SASL_OAUTHBEARER_ASSERTION_ALGORITHM
+kafka	server-common/src/main/java/org/apache/kafka/security/DelegationTokenManager.java	61	key-spec	new SecretKeySpec	HmacSHA512, the constant DEFAULT_HMAC_ALGORITHM in the same file
+kafka	server-common/src/main/java/org/apache/kafka/security/DelegationTokenManager.java	66	call	Mac.getInstance	HmacSHA512, the constant DEFAULT_HMAC_ALGORITHM in the same file
+kafka	server-common/src/main/java/org/apache/kafka/security/DelegationTokenManager.java	79	other	new ScramFormatter	SCRAM, each mechanism of ScramMechanism.values(), through the project's own class
+mina-sshd	sshd-common/src/main/java/org/apache/sshd/common/config/keys/loader/FileWatcherKeyPairResourceLoader.java	106	other	loader.loadKeyPairs	none named, key pairs loaded by the project's own loader
+mina-sshd	sshd-core/src/main/java/org/apache/sshd/server/session/AbstractServerSession.java	392	certificate	hostKeyCertificateProvider.loadCertificates	none named, OpenSSH host certificates from the project's own provider
+mina-sshd	sshd-core/src/main/java/org/apache/sshd/server/session/AbstractServerSession.java	409	other	KeyUtils.getFingerPrint	digest chosen inside the project's own KeyUtils
+mina-sshd	sshd-core/src/main/java/org/apache/sshd/server/session/AbstractServerSession.java	536	certificate	hostKeyCertificateProvider.loadCertificate	key type from the negotiated proposal, through the project's own provider
+mina-sshd	sshd-core/src/main/java/org/apache/sshd/server/session/AbstractServerSession.java	545	other	provider.loadKey	key type of the certificate, through the project's own key provider
+mina-sshd	sshd-core/src/main/java/org/apache/sshd/server/session/AbstractServerSession.java	551	other	provider.loadKey	key type from the negotiated proposal, through the project's own key provider
+cxf	core/src/main/java/org/apache/cxf/common/util/MessageDigestInputStream.java	34	call	MessageDigest.getInstance	parameter algo; the constructor in the same file passes ALGO_SHA_256, SHA-256
+cxf	maven-plugins/codegen-plugin/src/main/java/org/apache/cxf/maven_plugin/AbstractCodegenMojo.java	578	call	MessageDigest.getInstance	SHA-1
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	157	certificate	new X509CertificateHolder	none named
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	183	other	new CMSEnvelopedData	BouncyCastle CMS enveloped data, with the algorithms the data names
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	195	keystore	material.getPrivateKey	none named, a private key from the key store of the decryption material
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	198	other	new JceKeyTransEnvelopedRecipient	BouncyCastle CMS key transport, with the algorithm the recipient information names
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	264	other	MessageDigests.getSHA1	SHA-1, through the project's own MessageDigests class
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	268	other	MessageDigests.getSHA256	SHA-256, through the project's own MessageDigests class
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	283	other	MessageDigests.getSHA1	SHA-1, through the project's own MessageDigests class
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	361	call	KeyGenerator.getInstance	AES, 192 bits by init eight lines below
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	369	random	new SecureRandom	default
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	401	other	MessageDigests.getSHA1	SHA-1, through the project's own MessageDigests class
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	406	other	MessageDigests.getSHA256	SHA-256, through the project's own MessageDigests class
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	411	other	MessageDigests.getSHA1	SHA-1, through the project's own MessageDigests class
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	495	call	AlgorithmParameterGenerator.getInstance	local variable algorithm, set to PKCSObjectIdentifiers.RC2_CBC.getId(), the OID of RC2 in CBC mode
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	496	call	KeyGenerator.getInstance	local variable algorithm, set to PKCSObjectIdentifiers.RC2_CBC.getId(), the OID of RC2 in CBC mode; 128 bits by init
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	497	call	Cipher.getInstance	local variable algorithm, set to PKCSObjectIdentifiers.RC2_CBC.getId(), the OID of RC2 in CBC mode
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	531	other	new EnvelopedData	CMS enveloped data built from BouncyCastle's ASN.1 classes: RC2-CBC content and a key encrypted for the certificate
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	544	certificate	TBSCertificate.getInstance	none named, parses the recipient's certificate
+pdfbox	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/PublicKeySecurityHandler.java	556	call	Cipher.getInstance	OID of the certificate's public key algorithm, from algorithmId.getAlgorithm().getId()
+wildfly-elytron	http/oidc/src/main/java/org/wildfly/security/http/oidc/TokenValidator.java	114	other	jwtConsumerBuilder.build().processContext	JWS signature check by jose4j, with the algorithm the configuration names
+wildfly-elytron	http/oidc/src/main/java/org/wildfly/security/http/oidc/TokenValidator.java	146	other	jwtConsumerBuilder.build().processContext	JWS signature check by jose4j, with the algorithm the configuration names
+wildfly-elytron	http/oidc/src/main/java/org/wildfly/security/http/oidc/TokenValidator.java	187	other	jwtConsumerBuilder.build().processContext	JWS signature check by jose4j, with the algorithm the configuration names
+wildfly-elytron	http/oidc/src/main/java/org/wildfly/security/http/oidc/TokenValidator.java	265	config	clientConfiguration.getTokenSignatureAlgorithm	JWS algorithm from the client configuration
+wildfly-elytron	http/oidc/src/main/java/org/wildfly/security/http/oidc/TokenValidator.java	278	other	new JwtConsumerBuilder	jose4j JWT consumer, limited to the configured JWS algorithm
+wildfly-elytron	http/oidc/src/main/java/org/wildfly/security/http/oidc/TokenValidator.java	359	call	MessageDigest.getInstance	local variable javaAlgName, returned by Oidc.getJavaAlgorithmForHash in another file
+wildfly-elytron	http/oidc/src/main/java/org/wildfly/security/http/oidc/TokenValidator.java	382	other	Oidc.getCryptographicValue	SHA-256, through the project's own Oidc class
+wildfly-elytron	http/sso/src/main/java/org/wildfly/security/http/util/sso/DefaultSingleSignOnSessionFactory.java	87	call	Signature.getInstance	SHA512withRSA, the constant DEFAULT_SIGNATURE_ALGORITHM in the same file
+wildfly-elytron	http/sso/src/main/java/org/wildfly/security/http/util/sso/DefaultSingleSignOnSessionFactory.java	107	call	Signature.getInstance	SHA512withRSA, the constant DEFAULT_SIGNATURE_ALGORITHM in the same file
+wildfly-elytron	http/sso/src/main/java/org/wildfly/security/http/util/sso/DefaultSingleSignOnSessionFactory.java	130	tls	logoutConnectionConfigurator.accept	none named, an HttpsURLConnection handed to a configurator
+wildfly-elytron	jose/jwk/src/main/java/org/wildfly/security/jose/jwk/JWKUtil.java	99	call	MessageDigest.getInstance	parameter algorithm
+wildfly-elytron	sasl/gs2/src/main/java/org/wildfly/security/sasl/gs2/Gs2SaslClient.java	102	other	gssManager.createContext	GSS-API security context, with the mechanism of the SASL mechanism name
+wildfly-elytron	sasl/gs2/src/main/java/org/wildfly/security/sasl/gs2/Gs2SaslClient.java	267	other	gssContext.initSecContext	GSS-API token exchange, with the mechanism of the context
+jenkins	core/src/main/java/hudson/util/ConsistentHash.java	323	call	MessageDigest.getInstance	SHA-256
+jenkins	core/src/main/java/hudson/util/Protector.java	60	other	Secret.getCipher	AES/CBC/PKCS5Padding, the constant ALGORITHM_MODE in the same file, through the project's own Secret class
+jenkins	core/src/main/java/hudson/util/Protector.java	61	key-spec	new IvParameterSpec	none named, a random 16-byte IV
+jenkins	core/src/main/java/hudson/util/Protector.java	83	other	Secret.getCipher	AES/CBC/PKCS5Padding, the constant ALGORITHM_MODE in the same file, through the project's own Secret class
+jenkins	core/src/main/java/hudson/util/Protector.java	84	key-spec	new IvParameterSpec	none named, the IV read from the front of the data
+jenkins	core/src/main/java/hudson/util/Protector.java	97	random	new SecureRandom	default
+jenkins	core/src/main/java/hudson/util/Protector.java	101	call	KeyGenerator.getInstance	AES, the constant ALGORITHM in the same file
+nifi	nifi-commons/nifi-security-crypto-key/src/main/java/org/apache/nifi/security/crypto/key/argon2/Argon2DerivedKeyProvider.java	50	call	new Argon2BytesGenerator	Argon2id version 1.3, from the Argon2Parameters that getParameters builds in the same file
+nifi	nifi-commons/nifi-security-crypto-key/src/main/java/org/apache/nifi/security/crypto/key/argon2/Argon2DerivedKeyProvider.java	63	key-spec	new Argon2Parameters.Builder	Argon2id version 1.3, the constants HYBRID_VERSION and CURRENT_VERSION in the same file
+nifi	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	127	key-spec	new PBEKeySpec	none named, carries the password, salt, iteration count and key length
+nifi	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	call	SecretKeyFactory.getInstance	local variable keyDerivationAlgorithm: PBKDF2WithHmacSHA1 by default (DEFAULT_KEY_DERIVATION_ALGORITHM), or PBKDF2WithHmacSHA224 to SHA512/256 from KEY_DERIVATION_ALGORITHMS in the same file, by the PRF OID in the key
+nifi	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	141	call	Cipher.getInstance	%s/CBC/PKCS5Padding with the key algorithm of the PrivateKeyCipherAlgorithm parameter, AES or DESede, from another file
+nifi	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	142	key-spec	new SecretKeySpec	AES or DESede, the key algorithm of the PrivateKeyCipherAlgorithm parameter
+nifi	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	142	key-spec	new IvParameterSpec	none named, the IV from the key's PBES2 parameters
+nifi	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	152	key-spec	new EncryptedPrivateKeyInfo	read from the encoded key
+nifi	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	158	key-spec	new PBEKeySpec	none named, carries the password
+nifi	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	160	call	SecretKeyFactory.getInstance	local variable algorithm, read from the encrypted key with privateKeyInfo.getAlgName()
+nifi	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	161	call	Cipher.getInstance	local variable algorithm, read from the encrypted key with privateKeyInfo.getAlgName()
+tomcat	java/org/apache/tomcat/util/net/SSLUtil.java	46	tls	new SSLContextWrapper	
+cas	core/cas-server-core-util-api/src/main/java/org/apereo/cas/util/DigestUtils.java	260	call	MessageDigest.getInstance	SHA-512 or SHA-256 or SHA-1 or parameter
+cas	core/cas-server-core-util-api/src/main/java/org/apereo/cas/util/DigestUtils.java	273	other	new HmacUtils	HmacSHA512
+cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	79	other	OAuth20Utils.computeCertificateThumbprint	
+cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	116	certificate	X509Certificate.getEncoded	
+cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	123	certificate	X509Certificate.getSigAlgName	
+cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	124	certificate	X509Certificate.getSigAlgOID	
+cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	166	certificate	X509Certificate.getSubjectAlternativeNames	
+cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	199	certificate	X509Certificate.getSubjectAlternativeNames	
+cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	263	certificate	X509Certificate.getSubjectAlternativeNames	

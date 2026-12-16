@@ -2,8 +2,8 @@
 #
 #   name    the project's short name, used for file names
 #   role    known: used while Shorline was written; first: new, scanned first;
-#           held-back: new, scanned after any fixes; reserve: new, scanned
-#           only if the held-back projects fall short
+#           held-back: new, scanned after any fixes; reserve: new, kept back
+#           longest and scanned once the fixes are done
 #   url     the repository
 #   commit  the commit scanned: the head of the default branch when this list
 #           was made, early on 11 Dec 2026 (UTC), or the commit already in
@@ -27,4 +27,4 @@ jenkins	held-back	https://github.com/jenkinsci/jenkins	cb10ba3334de1cdca205e9327
 netty	held-back	https://github.com/netty/netty	77be586a4e3f50f0bc3ad037e7eef3d24d4e893d	example/ microbench/ pkitesting/ testsuite*/ transport-native-unix-common-tests/
 nifi	held-back	https://github.com/apache/nifi	bcefa7f0e8397de33fa4cf47523d35965501c063	nifi-system-tests/ nifi-mock/ nifi-connector-mock-bundle/ **/nifi-*-test-utils/ **/nifi-mock-record-utils/ **/nifi-graph-test-clients/ nifi-registry/nifi-registry-core/nifi-registry-test/
 tomcat	reserve	https://github.com/apache/tomcat	cb2a2056543c4122ae99a1557e5d368f611744d3	test/ webapps/examples/ webapps/docs/
-cas	reserve	https://github.com/apereo/cas	a377ab699f8ee6f3267f10df7d9ed3a09e61e209	ci/
+cas	first	https://github.com/apereo/cas	a377ab699f8ee6f3267f10df7d9ed3a09e61e209	ci/

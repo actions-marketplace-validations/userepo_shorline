@@ -238,7 +238,7 @@ def occurrences(cbom):
     protocol is selected: (path, line, component, occurrence, is_call).
 
     A key built from bytes is a component of its own, which is no call:
-    key specs are counted apart, by hand."""
+    key specs are counted apart, in recall.tsv."""
     places = []
     for component in cbom.get("components", []):
         if component.get("type") != "cryptographic-asset":
@@ -617,9 +617,8 @@ def precision_tables(rows, projects, out):
     builds = sorted({row["build"] for row in rows})
     for group in GROUPS:
         out.append(f"## {titles[group]}\n")
-        out.append("| Projects | Build | Checked | Correct | Precision | 95% interval |")
-        out.append("| --- | --- | ---: | ---: | ---: | --- |")
         labeled = [row for row in rows if row["group"] == group and row["final"]]
+        lines = []
         for build in builds:
             for title, names in pools(projects) + [(name, [name]) for name in projects]:
                 chosen = [row for row in labeled if row["build"] == build and row["project"] in names]
@@ -630,7 +629,14 @@ def precision_tables(rows, projects, out):
                 pooled = len(names) > 1
                 share = percent(right / total) if total >= LEAST_FOR_PERCENT else "-"
                 bounds = interval(wilson(right, total)) if pooled and total >= LEAST_FOR_PERCENT else "-"
-                out.append(f"| {title} | {build} | {total} | {right} | {share} | {bounds} |")
+                lines.append(f"| {title} | {build} | {total} | {right} | {share} | {bounds} |")
+        if lines:
+            out.append("| Projects | Build | Checked | Correct | Precision | 95% interval |")
+            out.append("| --- | --- | ---: | ---: | ---: | --- |")
+            out.extend(lines)
+        else:
+            # A header with no rows would not say whether rows are missing.
+            out.append("None.")
         out.append("")
     out.append("## Details of the calls checked\n")
     out.append("| Build | Right | Wrong | Not reported |")
@@ -764,7 +770,7 @@ def recall_tables(files, recall, projects, scanned, out):
 
 
 def agreement_tables(precision, second_precision, recall, second_files, second_recall, out, warnings):
-    mine = {row["id"]: row["label"] for row in precision}
+    mine = {row["id"]: row for row in precision}
     # Only the blind tenth: a settled `uncertain` call whose first label was
     # later changed is no random sample, and the two labels would agree.
     blind = blind_ids(precision)
@@ -772,18 +778,24 @@ def agreement_tables(precision, second_precision, recall, second_files, second_r
     for row in second_precision:
         if row["id"] not in blind:
             continue
-        label = mine.get(row["id"], "")
+        label, build = mine[row["id"]]["label"], mine[row["id"]]["build"]
         if row["label"] in ("correct", "wrong") and label in ("correct", "wrong"):
-            pairs[(label, row["label"] == label)] += 1
+            pairs[(label, build, row["label"] == label)] += 1
     out.append("## Agreement between the two labelers\n")
-    out.append("| Labels | Checked by both | Agreed | Agreed, share |")
-    out.append("| --- | ---: | ---: | ---: |")
+    out.append("| Labels | Build | Checked by both | Agreed | Agreed, share |")
+    out.append("| --- | --- | ---: | ---: | ---: |")
+    builds = sorted({row["build"] for row in precision})
     for label in ("correct", "wrong"):
-        both = pairs[(label, True)] + pairs[(label, False)]
-        if both:
-            out.append(f"| Calls labeled {label} | {both} | {pairs[(label, True)]} | {percent(pairs[(label, True)] / both)} |")
-            if pairs[(label, False)] > 0.05 * both:
-                warnings.append(f"the labelers disagree on more than 5% of the calls labeled {label}: label them all again")
+        # A row for each build: a call scanned again can be in two of them.
+        for build in builds:
+            agreed, differ = pairs[(label, build, True)], pairs[(label, build, False)]
+            if agreed + differ:
+                share = percent(agreed / (agreed + differ))
+                out.append(f"| Calls labeled {label} | {build} | {agreed + differ} | {agreed} | {share} |")
+            if differ > 0.05 * (agreed + differ):
+                warnings.append(
+                    f"{build}: the labelers disagree on more than 5% of the calls labeled {label}: label them all again"
+                )
     first_build = {}
     for row in recall:
         first_build.setdefault(row["project"], row["build"])
@@ -807,7 +819,7 @@ def agreement_tables(precision, second_precision, recall, second_files, second_r
         either = my_calls | their_calls
         both = my_calls & their_calls
         share = percent(len(both) / len(either)) if either else "-"
-        out.append(f"| Calls listed in {plural(len(checked), 'file')} | {len(either)} | {len(both)} | {share} |")
+        out.append(f"| Calls listed in {plural(len(checked), 'file')} | each project's first | {len(either)} | {len(both)} | {share} |")
     out.append("")
 
 
@@ -1055,7 +1067,7 @@ def score(args):
     recall_tables(read_files, recall, projects, scanned, out)
     agreement_tables(precision, second_precision, recall, second_files, second_recall, out, warnings)
     receipt(args, projects, out, warnings)
-    print("\n".join(out).rstrip() + "\n")
+    print("\n".join(out).rstrip())
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
 

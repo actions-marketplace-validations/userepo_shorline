@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -599,6 +600,15 @@ class ScoreTest(Fixture):
         self.assertNotIn("The binary of", out)
         self.assertIn("holds no binary.sha256", err)
 
+    def test_a_group_with_no_calls_says_so_and_the_tables_end_with_one_line_break(self):
+        self.label()
+        code, out, err = run(*self.common(), "score")
+        self.assertEqual(code, 0, err)
+        self.assertIn("## weak-now calls outside test code that the draw did not pick\n\nNone.\n\n## Details", out)
+        self.assertIn("## Precision of calls that alert, outside test code\n\n| Projects | Build |", out)
+        self.assertTrue(out.endswith("|\n"), out[-40:])
+        self.assertFalse(out.endswith("\n\n"))
+
     def test_a_file_that_holds_no_hash_stops_the_receipt(self):
         self.label()
         (self.scans / "binary.sha256").write_text("not a hash\n", encoding="utf-8")
@@ -783,6 +793,19 @@ class ScoreTest(Fixture):
         self.assertIn(f"{SEAL}:5 is marked found=no, but the scan of 9.9.9 has there", err)
 
 
+class ResultsTest(unittest.TestCase):
+    def test_results_md_gives_the_hashes_of_the_files_beside_it(self):
+        """results.md is score.py's output for this folder. A later change to
+        the script, the projects or a label file must come with a new one."""
+        here = pathlib.Path(score.__file__).resolve().parent
+        results = (here / "results.md").read_text(encoding="utf-8")
+        given = dict(re.findall(r"^\| `([^`]+)` \| `([0-9a-f]{64})` \|$", results[results.index("## Inputs"):], re.M))
+        files = [here / "score.py", here / "projects.tsv", *score.label_paths(here / "labels").values()]
+        for path in files:
+            title = path.name if path.parent == here else f"labels/{path.name}"
+            self.assertEqual(given.get(title), sha(path), f"results.md is not the output for {title}: make it again")
+
+
 class MathTest(unittest.TestCase):
     def test_patterns(self):
         cases = [
@@ -865,7 +888,7 @@ class MathTest(unittest.TestCase):
         theirs = [{"id": id_, "label": "wrong" if n < 2 else "correct"} for n, id_ in enumerate(blind)]
         warnings, out = [], []
         score.agreement_tables(mine, theirs, [], [], [], out, warnings)
-        self.assertIn("| Calls labeled correct | 40 | 38 | 95.0% |", out)
+        self.assertIn("| Calls labeled correct | 1 | 40 | 38 | 95.0% |", out)
         self.assertEqual(warnings, [])
         theirs[2]["label"] = "wrong"
         score.agreement_tables(mine, theirs, [], [], [], out, warnings)
@@ -886,7 +909,25 @@ class MathTest(unittest.TestCase):
         theirs = [{"id": id_, "label": "correct"} for id_ in sorted(blind)] + [{"id": outside, "label": "wrong"}]
         out = []
         score.agreement_tables(mine, theirs, [], [], [], out, [])
-        self.assertIn("| Calls labeled wrong | 2 | 0 | 0.0% |", out)
+        self.assertIn("| Calls labeled wrong | 1 | 2 | 0 | 0.0% |", out)
+
+    def test_the_agreement_has_a_row_for_each_build(self):
+        mine = [
+            {"id": f"{build}-{i}", "project": "p", "build": build, "label": "correct"}
+            for build, calls in (("2", 300), ("1", 20)) for i in range(calls)
+        ]
+        theirs = [{"id": id_, "label": "correct"} for id_ in sorted(score.blind_ids(mine))]
+        theirs[0]["label"] = "wrong"
+        warnings, out = [], []
+        score.agreement_tables(mine, theirs, [], [], [], out, warnings)
+        rows = [line for line in out if line.startswith("| Calls labeled")]
+        self.assertEqual(rows, [
+            "| Calls labeled correct | 1 | 2 | 1 | 50.0% |",
+            "| Calls labeled correct | 2 | 30 | 30 | 100.0% |",
+        ])
+        # One of 2 is over the 5%, though one of 32 over both builds is not.
+        self.assertEqual(len(warnings), 1)
+        self.assertTrue(warnings[0].startswith("1: "), warnings[0])
 
     def test_two_calls_on_one_line_stay_two_in_the_agreement(self):
         def call(line, build="1"):
@@ -896,7 +937,7 @@ class MathTest(unittest.TestCase):
         theirs = [call("12"), call("20"), dict(call("30"), kind="keystore")]
         out = []
         score.agreement_tables([], [], mine, [{"project": "p", "path": "A.java", "calls": "2"}], theirs, out, [])
-        self.assertIn("| Calls listed in 1 file | 3 | 2 | 66.7% |", out)
+        self.assertIn("| Calls listed in 1 file | each project's first | 3 | 2 | 66.7% |", out)
 
     def test_the_likely_search_takes_a_spec_built_with_its_package(self):
         for text, likely in (
