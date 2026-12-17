@@ -940,7 +940,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shorline"
-version = "0.1.0-rc.5"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "shorline-cbom"
-version = "0.1.0-rc.5"
+version = "0.1.0"
 dependencies = [
  "cyclonedx-bom",
  "insta",
@@ -969,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "shorline-core"
-version = "0.1.0-rc.5"
+version = "0.1.0"
 dependencies = [
  "ignore",
  "thiserror",
@@ -977,7 +977,7 @@ dependencies = [
 
 [[package]]
 name = "shorline-java"
-version = "0.1.0-rc.5"
+version = "0.1.0"
 dependencies = [
  "insta",
  "roxmltree",

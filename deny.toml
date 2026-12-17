@@ -16,8 +16,6 @@ allow = [
     "Zlib",
     "Unicode-3.0",
 ]
-# Our own crates are unpublished and carry the workspace license.
-private = { ignore = true }
 
 [bans]
 multiple-versions = "warn"

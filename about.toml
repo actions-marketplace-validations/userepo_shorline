@@ -26,5 +26,7 @@ targets = [
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 
-# Our own crates carry the workspace license and are not third parties.
-private = { ignore = true }
+# Shorline's own crates are published, so the notices list them too, with
+# the text of their license. Nothing here tells them from third parties:
+# a rule that leaves out crates by where they are published would also
+# leave out other people's.

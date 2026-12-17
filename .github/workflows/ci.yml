@@ -1,6 +1,7 @@
-# Every push and pull request: format, lints and the tests of the accuracy
-# scripts on Linux, the test suite and the Action on Linux and Windows, and
-# the dependency policy. The toolchain comes from rust-toolchain.toml.
+# Every push and pull request: format, lints, the tests of the accuracy
+# scripts and the packaging of the crates on Linux, the test suite and the
+# Action on Linux and Windows, and the dependency policy. The toolchain
+# comes from rust-toolchain.toml.
 name: CI
 
 on:
@@ -40,6 +41,11 @@ jobs:
         run: python3 accuracy/test_score.py
       - name: Test
         run: cargo test --workspace --locked
+      # The crates as `cargo publish` would upload them, each built from its
+      # packaged files alone: a file missing from an `include` list fails here.
+      - name: Package the crates
+        if: runner.os == 'Linux'
+        run: cargo package --workspace --locked
       # The Action on the binary just built: with the gate failing, with
       # it off, and with a baseline. The release workflow runs it on macOS too.
       - name: Build the binary for the Action
