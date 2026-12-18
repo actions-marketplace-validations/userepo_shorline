@@ -304,6 +304,8 @@ enum Kind {
         /// ` key agreement`; may be empty.
         gloss: &'static str,
         used_for: Use,
+        /// What NIST says about when its use ends.
+        dates: &'static str,
     },
 }
 
@@ -323,7 +325,23 @@ const fn quantum(
     gloss: &'static str,
     used_for: Use,
 ) -> RuleText {
-    let kind = Kind::QuantumVulnerable { gloss, used_for };
+    quantum_dated(id, subject, gloss, used_for, DATES)
+}
+
+/// A quantum-vulnerable rule, with what NIST says about the end of the
+/// algorithm's use.
+const fn quantum_dated(
+    id: &'static str,
+    subject: &'static str,
+    gloss: &'static str,
+    used_for: Use,
+    dates: &'static str,
+) -> RuleText {
+    let kind = Kind::QuantumVulnerable {
+        gloss,
+        used_for,
+        dates,
+    };
     RuleText { id, subject, kind }
 }
 
@@ -397,8 +415,10 @@ const RULES: &[RuleText] = &[
         "A key with a modulus under {bits} bits is too short: NIST SP 800-131A accepts none \
          under 2048 bits, which give less than 112 bits of security. That holds for RSA, DSA, \
          Diffie-Hellman, MQV, DHIES and ElGamal.",
-        "Use a key of at least {bits} bits now. These algorithms are also quantum-vulnerable, so \
-         plan the move to ML-KEM (FIPS 203), ML-DSA (FIPS 204) or SLH-DSA (FIPS 205).",
+        "Use a key of at least {bits} bits now. For DSA, DHIES and ElGamal a longer key is not \
+         enough: NIST does not approve them for new use. Every algorithm named here is also \
+         quantum-vulnerable, so plan the move to ML-KEM (FIPS 203), ML-DSA (FIPS 204) or \
+         SLH-DSA (FIPS 205).",
     ),
     weak(
         "weak-now/retired-tls",
@@ -411,7 +431,13 @@ const RULES: &[RuleText] = &[
          For datagrams, ask for DTLS.",
     ),
     quantum("quantum-vulnerable/rsa", "RSA", "", Use::Both),
-    quantum("quantum-vulnerable/dsa", "DSA", "", Use::Signatures),
+    quantum_dated(
+        "quantum-vulnerable/dsa",
+        "DSA",
+        "",
+        Use::Signatures,
+        DSA_DATES,
+    ),
     quantum(
         "quantum-vulnerable/dh",
         "Diffie-Hellman",
@@ -424,17 +450,19 @@ const RULES: &[RuleText] = &[
         " key agreement",
         Use::KeyEstablishment,
     ),
-    quantum(
+    quantum_dated(
         "quantum-vulnerable/elgamal",
         "ElGamal",
         " encryption",
         Use::KeyEstablishment,
+        UNLISTED,
     ),
-    quantum(
+    quantum_dated(
         "quantum-vulnerable/dhies",
         "DHIES",
         " (integrated encryption over Diffie-Hellman)",
         Use::KeyEstablishment,
+        UNLISTED,
     ),
     quantum(
         "quantum-vulnerable/ec",
@@ -455,17 +483,19 @@ const RULES: &[RuleText] = &[
         " (elliptic-curve MQV key agreement)",
         Use::KeyEstablishment,
     ),
-    quantum(
+    quantum_dated(
         "quantum-vulnerable/ecnr",
         "ECNR",
         " (the elliptic-curve Nyberg-Rueppel signature)",
         Use::Signatures,
+        UNLISTED,
     ),
-    quantum(
+    quantum_dated(
         "quantum-vulnerable/ecies",
         "ECIES",
         " (integrated encryption over elliptic curves)",
         Use::KeyEstablishment,
+        UNLISTED,
     ),
     quantum(
         "quantum-vulnerable/eddsa",
@@ -473,7 +503,7 @@ const RULES: &[RuleText] = &[
         " (Ed25519 and Ed448 included)",
         Use::Signatures,
     ),
-    quantum("quantum-vulnerable/sm2", "SM2", "", Use::Both),
+    quantum_dated("quantum-vulnerable/sm2", "SM2", "", Use::Both, UNLISTED),
 ];
 
 /// The score GitHub turns into "high", which fails a pull request check
@@ -484,8 +514,18 @@ const WEAK_NOW_SEVERITY: &str = "7.5";
 /// The score GitHub turns into "medium", which does not.
 const QUANTUM_VULNERABLE_SEVERITY: &str = "5.0";
 
-const DATES: &str = "NIST IR 8547 deprecates quantum-vulnerable public-key algorithms that give \
-                     112 bits of security after 2030, and disallows all of them after 2035.";
+const DATES: &str = "NIST IR 8547 sets two dates for the quantum-vulnerable public-key \
+                     algorithms NIST approves: deprecated after 2030, disallowed after 2035.";
+
+/// IR 8547 does not list DSA: NIST withdrew it for signing before that report.
+const DSA_DATES: &str = "NIST no longer approves DSA for new signatures: since 2023, FIPS 186-5 \
+                         keeps it only to verify existing ones.";
+
+/// For an algorithm IR 8547 does not list: its tables hold every
+/// quantum-vulnerable algorithm NIST approves.
+const UNLISTED: &str = "This algorithm is not among the quantum-vulnerable algorithms NIST \
+                        approves. NIST IR 8547 deprecates those after 2030 and disallows them \
+                        after 2035.";
 
 const RECORDED: &str = "What is encrypted today can be recorded and decrypted once such a \
                         computer exists, so data that must stay secret for years is at risk now.";
@@ -502,15 +542,19 @@ impl RuleText {
     fn background(&self) -> Vec<String> {
         match self.kind {
             Kind::WeakNow { problem, .. } => vec![problem.to_owned()],
-            Kind::QuantumVulnerable { gloss, used_for } => {
+            Kind::QuantumVulnerable {
+                gloss,
+                used_for,
+                dates,
+            } => {
                 let problem = format!(
                     "{}{gloss} can be broken by a large quantum computer running Shor's algorithm.",
                     self.subject
                 );
                 let dates = if used_for == Use::Signatures {
-                    DATES.to_owned()
+                    dates.to_owned()
                 } else {
-                    format!("{DATES} {RECORDED}")
+                    format!("{dates} {RECORDED}")
                 };
                 vec![problem, dates]
             }
@@ -770,6 +814,19 @@ mod tests {
                 assert!(index.is_some(), "{family} {parameters:?}: {concern:?}");
                 let rule = &RULES[index.unwrap()];
                 assert_eq!(rule.verdict(), concern.verdict(), "{}", rule.id);
+                // The rule says of NIST what the CBOM says of the same algorithm.
+                if let Kind::QuantumVulnerable { dates, .. } = rule.kind {
+                    let in_cbom = concern.nist_transition().unwrap();
+                    let expected = if in_cbom.starts_with("deprecated after 2030") {
+                        DATES
+                    } else if in_cbom.starts_with("no longer approved") {
+                        DSA_DATES
+                    } else {
+                        assert!(in_cbom.starts_with("not among"), "{family}: {in_cbom}");
+                        UNLISTED
+                    };
+                    assert_eq!(dates, expected, "{family}");
+                }
                 reached.insert(rule.id);
             }
         }
@@ -960,10 +1017,10 @@ mod tests {
         assert_eq!(
             rsa["help"]["text"],
             "RSA can be broken by a large quantum computer running Shor's algorithm.\n\n\
-             NIST IR 8547 deprecates quantum-vulnerable public-key algorithms that give 112 bits \
-             of security after 2030, and disallows all of them after 2035. What is encrypted \
-             today can be recorded and decrypted once such a computer exists, so data that must \
-             stay secret for years is at risk now.\n\n\
+             NIST IR 8547 sets two dates for the quantum-vulnerable public-key algorithms NIST \
+             approves: deprecated after 2030, disallowed after 2035. What is encrypted today can \
+             be recorded and decrypted once such a computer exists, so data that must stay \
+             secret for years is at risk now.\n\n\
              What to do: Move to ML-KEM (FIPS 203) for key establishment and encryption, and to \
              ML-DSA (FIPS 204) or SLH-DSA (FIPS 205) for signatures."
         );
@@ -971,6 +1028,29 @@ mod tests {
         let ecdsa = &run["tool"]["driver"]["rules"][17];
         assert_eq!(ecdsa["id"], "quantum-vulnerable/ecdsa");
         assert!(!text_of(&ecdsa["help"]["text"]).contains("recorded"));
+        // An algorithm NIST does not approve gets no date of its own.
+        let elgamal = &run["tool"]["driver"]["rules"][14];
+        assert_eq!(elgamal["id"], "quantum-vulnerable/elgamal");
+        assert_eq!(
+            elgamal["help"]["text"],
+            "ElGamal encryption can be broken by a large quantum computer running Shor's \
+             algorithm.\n\n\
+             This algorithm is not among the quantum-vulnerable algorithms NIST approves. NIST \
+             IR 8547 deprecates those after 2030 and disallows them after 2035. What is \
+             encrypted today can be recorded and decrypted once such a computer exists, so data \
+             that must stay secret for years is at risk now.\n\n\
+             What to do: Move to ML-KEM (FIPS 203)."
+        );
+        // NIST's dates for the others are not DSA's.
+        let dsa = &run["tool"]["driver"]["rules"][11];
+        assert_eq!(dsa["id"], "quantum-vulnerable/dsa");
+        assert_eq!(
+            dsa["help"]["text"],
+            "DSA can be broken by a large quantum computer running Shor's algorithm.\n\n\
+             NIST no longer approves DSA for new signatures: since 2023, FIPS 186-5 keeps it \
+             only to verify existing ones.\n\n\
+             What to do: Move to ML-DSA (FIPS 204) or SLH-DSA (FIPS 205)."
+        );
     }
 
     fn text_of(value: &Value) -> &str {
@@ -1000,6 +1080,14 @@ mod tests {
         );
         // The fact NIST states stays as it is.
         assert!(strict.contains("accepts none under 2048 bits"), "{strict}");
+        // A longer key does not make these acceptable to NIST.
+        assert!(
+            strict.contains(
+                "For DSA, DHIES and ElGamal a longer key is not enough: NIST does not approve \
+                 them for new use."
+            ),
+            "{strict}"
+        );
         assert!(!strict.contains("{bits}"), "{strict}");
 
         let call = call(Algorithm::Rsa, plain().with_key_size(2048), 1);

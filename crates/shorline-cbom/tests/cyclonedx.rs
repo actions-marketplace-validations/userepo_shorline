@@ -198,6 +198,38 @@ fn a_quantum_vulnerable_asset_carries_its_verdict_and_the_transition_dates() {
 }
 
 #[test]
+fn dsa_carries_what_nist_says_of_it_not_the_common_dates() {
+    let dsa = finding("java/jca/signature", "A.java", 1, Some(Algorithm::Dsa));
+
+    let component = component(&[dsa]);
+
+    assert_eq!(
+        property(&component, "shorline:verdict"),
+        ["quantum-vulnerable"]
+    );
+    assert_eq!(
+        property(&component, "shorline:nist-transition"),
+        ["no longer approved for new signatures (FIPS 186-5)"]
+    );
+}
+
+#[test]
+fn an_algorithm_nist_does_not_approve_carries_no_dates() {
+    let elgamal = finding("java/jca/cipher", "A.java", 1, Some(Algorithm::ElGamal));
+
+    let component = component(&[elgamal]);
+
+    assert_eq!(
+        property(&component, "shorline:verdict"),
+        ["quantum-vulnerable"]
+    );
+    assert_eq!(
+        property(&component, "shorline:nist-transition"),
+        ["not among the quantum-vulnerable algorithms NIST approves (NIST IR 8547)"]
+    );
+}
+
+#[test]
 fn only_a_quantum_vulnerable_asset_carries_transition_dates() {
     for (algorithm, verdict) in [
         (Some(Algorithm::Aes), "fine"),

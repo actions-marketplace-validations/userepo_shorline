@@ -23,14 +23,22 @@ pub enum Verdict {
     WeakNow,
 }
 
+/// The dates NIST IR 8547 gives the quantum-vulnerable algorithms it lists.
+const TRANSITION_DATES: &str = "deprecated after 2030, disallowed after 2035 (NIST IR 8547)";
+
 impl Verdict {
-    /// The NIST IR 8547 transition dates that apply to this verdict.
+    /// The NIST IR 8547 transition dates for most algorithms with this verdict.
+    ///
+    /// They hold for the algorithms NIST approves, which the report lists.
+    /// [`Concern::nist_transition`] gives what holds for one algorithm.
+    #[deprecated(
+        since = "0.1.1",
+        note = "use `Concern::nist_transition`: the dates do not hold for every algorithm"
+    )]
     #[must_use]
     pub fn deadline(self) -> Option<&'static str> {
         match self {
-            Self::QuantumVulnerable => {
-                Some("deprecated after 2030, disallowed after 2035 (NIST IR 8547)")
-            }
+            Self::QuantumVulnerable => Some(TRANSITION_DATES),
             Self::Fine | Self::Unknown | Self::WeakNow => None,
         }
     }
@@ -279,6 +287,85 @@ impl Concern {
             Self::QuantumVulnerable(_) => Verdict::QuantumVulnerable,
         }
     }
+
+    /// What NIST says about the end of the algorithm's use.
+    ///
+    /// It is `None` unless the concern is [`Concern::QuantumVulnerable`] and
+    /// holds a family that [`Policy`] rates so. A short key or a broken hash
+    /// gets none, whatever the algorithm.
+    ///
+    /// NIST IR 8547 lists the quantum-vulnerable algorithms NIST approves
+    /// and gives them transition dates. An algorithm it does not list has no
+    /// dates, and the text says that NIST does not approve it. That holds
+    /// for ElGamal, DHIES, ECIES, ECNR and SM2. DSA has no dates either:
+    /// since FIPS 186-5, NIST approves it only for verifying signatures that
+    /// exist.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shorline_core::{Algorithm, Concern};
+    ///
+    /// let rsa = Concern::QuantumVulnerable(Algorithm::Rsa);
+    /// assert_eq!(
+    ///     rsa.nist_transition(),
+    ///     Some("deprecated after 2030, disallowed after 2035 (NIST IR 8547)")
+    /// );
+    /// let elgamal = Concern::QuantumVulnerable(Algorithm::ElGamal);
+    /// assert_eq!(
+    ///     elgamal.nist_transition(),
+    ///     Some("not among the quantum-vulnerable algorithms NIST approves (NIST IR 8547)")
+    /// );
+    /// assert_eq!(Concern::ShortKey.nist_transition(), None);
+    /// ```
+    #[must_use]
+    pub fn nist_transition(&self) -> Option<&'static str> {
+        let Self::QuantumVulnerable(algorithm) = self else {
+            return None;
+        };
+        // Every algorithm is named, so that a new one cannot get a text
+        // nobody chose for it.
+        match algorithm {
+            // Tables 2 and 4 of the report list these, as families: every
+            // quantum-vulnerable algorithm NIST approves.
+            Algorithm::Rsa
+            | Algorithm::Dh
+            | Algorithm::Mqv
+            | Algorithm::Ec
+            | Algorithm::Ecdsa
+            | Algorithm::EdDsa
+            | Algorithm::Ecdh
+            | Algorithm::Ecmqv => Some(TRANSITION_DATES),
+            Algorithm::Dsa => Some("no longer approved for new signatures (FIPS 186-5)"),
+            // The tables are complete, and these are not in them.
+            Algorithm::ElGamal
+            | Algorithm::Dhies
+            | Algorithm::Ecies
+            | Algorithm::Ecnr
+            | Algorithm::Sm2 => {
+                Some("not among the quantum-vulnerable algorithms NIST approves (NIST IR 8547)")
+            }
+            // No policy rates these quantum-vulnerable.
+            Algorithm::Md2
+            | Algorithm::Md4
+            | Algorithm::Md5
+            | Algorithm::Sha1
+            | Algorithm::Des
+            | Algorithm::TripleDes
+            | Algorithm::Rc2
+            | Algorithm::Rc4
+            | Algorithm::Sha2
+            | Algorithm::Sha3
+            | Algorithm::Aes
+            | Algorithm::ChaCha20
+            | Algorithm::Hmac
+            | Algorithm::Poly1305
+            | Algorithm::MlKem
+            | Algorithm::MlDsa
+            | Algorithm::SlhDsa
+            | Algorithm::Other(_) => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -365,6 +452,49 @@ mod tests {
         assert_eq!(
             concern(Algorithm::Dsa, plain().with_key_size(2048)),
             Some(Concern::QuantumVulnerable(Algorithm::Dsa))
+        );
+        // NIST withdrew DSA for signing before it set the dates for the others.
+        assert_eq!(
+            Concern::QuantumVulnerable(Algorithm::Dsa).nist_transition(),
+            Some("no longer approved for new signatures (FIPS 186-5)")
+        );
+        for listed in [
+            Algorithm::Rsa,
+            Algorithm::Dh,
+            Algorithm::Mqv,
+            Algorithm::Ec,
+            Algorithm::Ecdsa,
+            Algorithm::EdDsa,
+            Algorithm::Ecdh,
+            Algorithm::Ecmqv,
+        ] {
+            assert_eq!(
+                concern(listed.clone(), plain()).unwrap().nist_transition(),
+                Some(TRANSITION_DATES),
+                "{listed}"
+            );
+        }
+        // A date would say NIST approves these until then, and it does not.
+        for unlisted in [
+            Algorithm::ElGamal,
+            Algorithm::Dhies,
+            Algorithm::Ecies,
+            Algorithm::Ecnr,
+            Algorithm::Sm2,
+        ] {
+            assert_eq!(
+                concern(unlisted.clone(), plain())
+                    .unwrap()
+                    .nist_transition(),
+                Some("not among the quantum-vulnerable algorithms NIST approves (NIST IR 8547)"),
+                "{unlisted}"
+            );
+        }
+        assert_eq!(weak(Algorithm::Rc4).unwrap().nist_transition(), None);
+        // A concern built by hand for an algorithm no quantum computer breaks.
+        assert_eq!(
+            Concern::QuantumVulnerable(Algorithm::Aes).nist_transition(),
+            None
         );
         // A hash that does no harm where it is used is no concern.
         assert_eq!(concern(Algorithm::Hmac, md5()), None);

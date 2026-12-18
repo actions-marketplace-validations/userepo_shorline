@@ -188,8 +188,11 @@ pub enum WriteError {
 /// Each component carries these properties:
 ///
 /// - `shorline:verdict`: what [`BomOptions::policy`] says about the asset.
-/// - `shorline:nist-transition`: the NIST transition dates, on
-///   quantum-vulnerable assets only.
+/// - `shorline:nist-transition`: what NIST says about the end of the
+///   algorithm's use, on quantum-vulnerable assets only. It is the NIST
+///   transition dates; for DSA, that NIST no longer approves it for new
+///   signatures; for ElGamal, DHIES, ECIES, ECNR and SM2, that NIST does
+///   not approve them.
 /// - `shorline:confidence`: the highest confidence among the findings. A
 ///   component is as certain as its best evidence: one call that names the
 ///   algorithm shows it is in use, whatever weaker sightings join it. So
@@ -467,6 +470,7 @@ fn algorithm_component(
     };
     let bom_ref = unique_ref(ALGORITHM_REFS, &ref_name, used_refs);
     let verdict = policy.verdict(algorithm, parameters);
+    let transition = transition(policy, algorithm, parameters);
     let mut component = Component::new(
         Classification::CryptographicAsset,
         &name,
@@ -480,7 +484,7 @@ fn algorithm_component(
         primitive,
         &sightings.functions,
     ));
-    component.properties = Some(properties(Some(verdict), &sightings));
+    component.properties = Some(properties(Some(verdict), transition, &sightings));
     component.evidence = Some(evidence(sightings.occurrences));
     (bom_ref, component)
 }
@@ -513,7 +517,8 @@ fn key_component(
     component.version = None;
     component.crypto_properties = Some(key_properties(bits));
     let verdict = policy.verdict(algorithm, parameters);
-    component.properties = Some(properties(Some(verdict), &sightings));
+    let transition = transition(policy, algorithm, parameters);
+    component.properties = Some(properties(Some(verdict), transition, &sightings));
     component.evidence = Some(evidence(sightings.occurrences));
     (bom_ref, component)
 }
@@ -540,7 +545,10 @@ fn protocol_component(
     component.version = None;
     component.crypto_properties = Some(protocol_properties(protocol));
     let verdict = policy.protocol_verdict(protocol);
-    component.properties = Some(properties(Some(verdict), &sightings));
+    let transition = protocol
+        .and_then(|protocol| policy.protocol_concern(protocol))
+        .and_then(|concern| concern.nist_transition());
+    component.properties = Some(properties(Some(verdict), transition, &sightings));
     component.evidence = Some(evidence(sightings.occurrences));
     (bom_ref, component)
 }
@@ -562,7 +570,7 @@ fn library_component(library: &Library, sightings: Sightings<'_>) -> (String, Co
     component.group = Some(NormalizedString::new(&library.group));
     component.purl = Purl::from_str(&purl).ok();
     component.description = library.description.as_deref().map(NormalizedString::new);
-    component.properties = Some(properties(None, &sightings));
+    component.properties = Some(properties(None, None, &sightings));
     component.evidence = Some(evidence(sightings.occurrences));
     (purl, component)
 }
@@ -597,15 +605,29 @@ fn unique_ref(prefix: &str, name: &str, used: &mut BTreeSet<String>) -> String {
     candidate
 }
 
+/// What NIST says about the end of `algorithm`'s use, where `policy` rates
+/// it quantum-vulnerable.
+fn transition(
+    policy: &Policy,
+    algorithm: Option<&Algorithm>,
+    parameters: &Parameters,
+) -> Option<&'static str> {
+    policy.concern(algorithm?, parameters)?.nist_transition()
+}
+
 /// What Shorline concluded about an asset or a library, as name and value
 /// pairs.
-fn properties(verdict: Option<Verdict>, sightings: &Sightings<'_>) -> Properties {
+fn properties(
+    verdict: Option<Verdict>,
+    transition: Option<&str>,
+    sightings: &Sightings<'_>,
+) -> Properties {
     let mut properties = Vec::new();
     if let Some(verdict) = verdict {
         properties.push(Property::new("shorline:verdict", &verdict.to_string()));
-        if let Some(deadline) = verdict.deadline() {
-            properties.push(Property::new("shorline:nist-transition", deadline));
-        }
+    }
+    if let Some(transition) = transition {
+        properties.push(Property::new("shorline:nist-transition", transition));
     }
     if let Some(confidence) = sightings.confidence {
         properties.push(Property::new(
