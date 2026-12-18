@@ -1,8 +1,9 @@
 # A tag v<version> builds Shorline for four targets, runs the tests and the
 # Action on each, attests the archives, and opens a draft release with them
-# and their SHA-256 sums. Publishing the draft is a manual step. A manual run
-# is a rehearsal: it builds and attests the archives and keeps them as
-# artifacts, with no release. The toolchain comes from rust-toolchain.toml.
+# and their SHA-256 sums. Its notes say what changed, from CHANGELOG.md.
+# Publishing the draft is a manual step. A manual run is a rehearsal: it
+# builds and attests the archives and keeps them and the notes as artifacts,
+# with no release. The toolchain comes from rust-toolchain.toml.
 #
 # In a private repository without GitHub Enterprise Cloud, GitHub gives no
 # attestations: a run builds the archives, fails at the attest job and opens
@@ -42,7 +43,7 @@ jobs:
           persist-credentials: false
       # The Action reads the version with its own script, so the two must
       # agree; the README shows it in the Action's `uses:` line.
-      - name: Check the version against Cargo, the tag and the README
+      - name: Check the version against Cargo, the tag, the README and the changelog
         id: read
         run: |
           version=$(cargo metadata --format-version 1 --no-deps \
@@ -63,6 +64,14 @@ jobs:
             echo "::error::README.md's Action lines give $refs, not userepo/shorline@v$version alone"
             exit 1
           fi
+          # The notes copy the version's section of CHANGELOG.md. CI checks
+          # every pull request for it, so this stops only a tag on a commit
+          # CI did not see. A rehearsal may run before the section exists.
+          level=error
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            level=warning
+          fi
+          bash .github/scripts/release-notes.sh check "$version" CHANGELOG.md "$level"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   build:
@@ -244,6 +253,18 @@ jobs:
           name: archives
           path: archives
           if-no-files-found: error
+      # Here, not in the release job, so a rehearsal shows them too. They
+      # stay out of `archives`, which the release attaches whole.
+      - name: Write the release notes
+        run: |
+          bash .github/scripts/release-notes.sh notes "$VERSION" CHANGELOG.md \
+            archives/SHA256SUMS "$GITHUB_REPOSITORY" > notes.md
+          cat notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: error
 
   # A signed record of the workflow, commit and run that built each archive,
   # which `gh attestation verify` checks. GitHub offers it to public
@@ -281,44 +302,18 @@ jobs:
         with:
           name: archives
           path: archives
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
       - name: Create the draft
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          archive() { echo "\`shorline-$VERSION-$1\`"; }
           # A version with a suffix, such as 0.1.0-rc.1, is a prerelease.
           prerelease=()
           case $VERSION in
             *-*) prerelease=(--prerelease) ;;
           esac
-          # One line per paragraph: a release page breaks lines where the
-          # text does.
-          {
-            echo "Shorline $VERSION finds quantum-vulnerable cryptography in Java code and writes a CycloneDX CBOM."
-            echo
-            echo "| System | Archive |"
-            echo "|---|---|"
-            echo "| Linux, x86-64 | $(archive x86_64-unknown-linux-musl.tar.gz) |"
-            echo "| Linux, ARM64 | $(archive aarch64-unknown-linux-musl.tar.gz) |"
-            echo "| macOS, Apple silicon | $(archive aarch64-apple-darwin.tar.gz) |"
-            echo "| Windows, x86-64 | $(archive x86_64-pc-windows-msvc.zip) |"
-            echo
-            echo "The Linux programs are static and run on any distribution."
-            echo
-            echo "The programs themselves are not signed. macOS may refuse to start one downloaded with a browser: allow it under System Settings > Privacy & Security, or run \`xattr -d com.apple.quarantine shorline\` in its directory. Windows may warn before its first start."
-            echo
-            echo "Each archive has a build attestation, a signed record of the workflow and the tag it was built from. To check it with the GitHub CLI:"
-            echo
-            echo '```'
-            echo "gh attestation verify <archive> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml --source-ref refs/tags/v$VERSION"
-            echo '```'
-            echo
-            echo "SHA-256 checksums, also in \`SHA256SUMS\`:"
-            echo
-            echo '```'
-            cat archives/SHA256SUMS
-            echo '```'
-          } > notes.md
           gh release create "$GITHUB_REF_NAME" archives/* --draft --verify-tag "${prerelease[@]}" \
             --title "Shorline $VERSION" --notes-file notes.md

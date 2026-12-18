@@ -1,7 +1,7 @@
-# Every push and pull request: format, lints, the tests of the accuracy
-# scripts and the packaging of the crates on Linux, the test suite and the
-# Action on Linux and Windows, and the dependency policy. The toolchain
-# comes from rust-toolchain.toml.
+# Every push and pull request: format, the changelog's section for the
+# version, lints, the tests of the accuracy scripts and the packaging of the
+# crates on Linux, the test suite and the Action on Linux and Windows, and
+# the dependency policy. The toolchain comes from rust-toolchain.toml.
 name: CI
 
 on:
@@ -33,6 +33,15 @@ jobs:
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
+      # The release notes copy the version's section of CHANGELOG.md, so the
+      # pull request that sets a version must add it.
+      - name: Changelog
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          version=$(cargo metadata --format-version 1 --no-deps \
+            | jq -r '.packages[] | select(.name == "shorline") | .version')
+          bash .github/scripts/release-notes.sh check "$version" CHANGELOG.md
       - name: Clippy
         if: runner.os == 'Linux'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
