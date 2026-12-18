@@ -136,7 +136,7 @@ permissions:
   contents: read
 steps:
   - uses: actions/checkout@v7
-  - uses: userepo/shorline@v0.1.0
+  - uses: userepo/shorline@v0.1.1
     with:
       fail-on: weak-now
 ```
@@ -162,7 +162,7 @@ steps:
 To keep the CBOM, upload it as an artifact:
 
 ```yaml
-  - uses: userepo/shorline@v0.1.0
+  - uses: userepo/shorline@v0.1.1
     id: shorline
   - uses: actions/upload-artifact@v7
     with:
@@ -186,7 +186,7 @@ permissions:
   contents: read
 steps:
   - uses: actions/checkout@v7
-  - uses: userepo/shorline@v0.1.0
+  - uses: userepo/shorline@v0.1.1
     with:
       code-scanning: true
 ```
@@ -226,7 +226,7 @@ Each algorithm is a component of type `cryptographic-asset`. Its `evidence` list
 | Property | Meaning |
 | --- | --- |
 | `shorline:verdict` | `fine`, `quantum-vulnerable`, `weak-now` or `unknown` |
-| `shorline:nist-transition` | NIST's transition dates, on quantum-vulnerable assets |
+| `shorline:nist-transition` | on quantum-vulnerable assets, what NIST says about the end of the algorithm's use: its transition dates; for DSA, that NIST no longer approves it for new signatures; for ElGamal, DHIES, ECIES, ECNR and SM2, that NIST does not approve them |
 | `shorline:confidence` | `high` when a call, or the code that builds a key, names the algorithm, `default` when it names it as a default that other code can change, `medium` when it names none, `low` when only a constant or a library declaration was seen; the highest across every place |
 | `shorline:rule` | the rule that matched, once per rule |
 | `shorline:scope` | on libraries: each Maven scope or Gradle configuration the library is declared in, such as `compile`, `implementation` or `runtimeClasspath`; in a Gradle script, other calls given coordinates count too, such as `force` |

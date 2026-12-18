@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.100"
 authors = ["Ivan Petrouchtchak"]
@@ -21,9 +21,9 @@ publish = ["crates-io"]
 # The four crates are released together at one version, and a library
 # may change its API in any release. Each asks for exactly the others it was
 # tested with. Keep these the same as `version` above.
-shorline-core = { version = "=0.1.0", path = "crates/shorline-core" }
-shorline-java = { version = "=0.1.0", path = "crates/shorline-java" }
-shorline-cbom = { version = "=0.1.0", path = "crates/shorline-cbom" }
+shorline-core = { version = "=0.1.1", path = "crates/shorline-core" }
+shorline-java = { version = "=0.1.1", path = "crates/shorline-java" }
+shorline-cbom = { version = "=0.1.1", path = "crates/shorline-cbom" }
 
 # shorline-core: the file walker and the error derives.
 ignore = "0.4.35"

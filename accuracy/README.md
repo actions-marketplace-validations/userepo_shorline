@@ -16,6 +16,7 @@ A sample with no wrong call shows that precision is high. It does not show that 
 | --- | --- |
 | Build | `v0.1.0-rc.5`, the released Windows binary, checked against the release's `SHA256SUMS` |
 | 0.1.0 | Not measured again. A build of the 0.1.0 source reports the same findings in all 14 projects: its CBOM, SARIF and summary files differ from those of 0.1.0-rc.5 only in the version, the serial number and the time |
+| 0.1.1 | Not measured again. It changes only what Shorline says about NIST: the text of 15 rules in the SARIF file, and the `shorline:nist-transition` property of six algorithms in the CBOM. It reports the same findings as 0.1.0 |
 | Projects | 14, each at its commit in [projects.tsv](projects.tsv) |
 | Calls checked for precision | 408: 164 that alert outside test code, 134 that alert in test code, 110 rated `fine` |
 | Files read for recall | 328 outside test code, holding 380 calls |
