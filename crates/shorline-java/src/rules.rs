@@ -178,6 +178,13 @@ pub(crate) struct Rule {
     /// leaves the finding with no digest, even one the rule's own name
     /// gives: `SM2withSM3` loses SM3.
     pub(crate) digest_argument: Option<usize>,
+    /// The name of a type that argument may have in place of a digest. A
+    /// value known to be one leaves the digest the rule's name gives.
+    pub(crate) digest_unless: Option<String>,
+    /// The digest the object hashes with when the code passes no argument
+    /// at all: a name from the name table. With any argument it does not
+    /// count, whether the digest can be read or not.
+    pub(crate) default_digest: Option<String>,
     /// Other arguments whose match folds into this rule's finding and
     /// changes nothing in it, such as the hash inside OAEP padding.
     pub(crate) part_arguments: Vec<usize>,
@@ -248,6 +255,8 @@ struct RawRule {
     key_length_argument: Option<usize>,
     engine_argument: Option<Arguments>,
     digest_argument: Option<usize>,
+    digest_unless: Option<String>,
+    default_digest: Option<String>,
     part_argument: Option<Arguments>,
     default_engine: Option<String>,
     engine_family: Option<BTreeMap<String, String>>,
@@ -274,6 +283,8 @@ impl RawRule {
             && self.key_length_argument.is_none()
             && self.engine_argument.is_none()
             && self.digest_argument.is_none()
+            && self.digest_unless.is_none()
+            && self.default_digest.is_none()
             && self.part_argument.is_none()
             && self.default_engine.is_none()
             && self.engine_family.is_none()
@@ -398,6 +409,7 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
         ));
     }
 
+    check_digest(&raw).map_err(|reason| fault(&reason))?;
     let classes = read_classes(&raw.classes).map_err(|reason| fault(&reason))?;
     let target = read_target(is_call, raw.method).map_err(|reason| fault(&reason))?;
 
@@ -477,6 +489,8 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
         key_length_argument: raw.key_length_argument,
         engine_arguments,
         digest_argument: raw.digest_argument,
+        digest_unless: raw.digest_unless,
+        default_digest: raw.default_digest,
         part_arguments,
         default_engine: raw.default_engine,
         engine_families,
@@ -558,6 +572,24 @@ fn read_kind(
         );
     }
     Ok(kind)
+}
+
+/// Checks the fields that only mean something beside `digest_argument`.
+fn check_digest(raw: &RawRule) -> Result<(), String> {
+    if raw.digest_argument.is_none() {
+        if raw.default_digest.is_some() {
+            return Err("`default_digest` goes with `digest_argument`".to_owned());
+        }
+        if raw.digest_unless.is_some() {
+            return Err("`digest_unless` goes with `digest_argument`".to_owned());
+        }
+    }
+    match &raw.digest_unless {
+        Some(unless) if !is_identifier(unless) => {
+            Err(format!("`{unless}` is not a type's simple name"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The scheme a rule runs over each family of its engine, from its
@@ -1158,6 +1190,36 @@ mod tests {
         assert_eq!(reason(&engine), "`engine_argument` lists no argument");
         let part = WRAPPER.replace("part_argument = 3", "part_argument = []");
         assert_eq!(reason(&part), "`part_argument` lists no argument");
+    }
+
+    #[test]
+    fn a_default_digest_goes_with_the_argument_that_holds_one() {
+        let alone = SPEC.replace("curve_argument = 0", "default_digest = \"SHA-1\"");
+        assert_eq!(
+            reason(&alone),
+            "`default_digest` goes with `digest_argument`"
+        );
+        let both = SPEC.replace(
+            "curve_argument = 0",
+            "digest_argument = 0\ndefault_digest = \"SHA-1\"",
+        );
+        let rules = parse(&both).unwrap();
+        assert_eq!(rules[0].default_digest.as_deref(), Some("SHA-1"));
+    }
+
+    #[test]
+    fn what_a_digest_argument_may_be_instead_is_a_simple_type_name() {
+        let with = |lines: &str| SPEC.replace("curve_argument = 0", lines);
+        assert_eq!(
+            reason(&with("digest_unless = \"Mode\"")),
+            "`digest_unless` goes with `digest_argument`"
+        );
+        assert_eq!(
+            reason(&with("digest_argument = 0\ndigest_unless = \"A.Mode\"")),
+            "`A.Mode` is not a type's simple name"
+        );
+        let rules = parse(&with("digest_argument = 0\ndigest_unless = \"Mode\"")).unwrap();
+        assert_eq!(rules[0].digest_unless.as_deref(), Some("Mode"));
     }
 
     #[test]

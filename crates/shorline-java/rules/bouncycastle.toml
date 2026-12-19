@@ -109,12 +109,14 @@ classes = ["org.bouncycastle.crypto.engines.ChaCha7539Engine"]
 algorithm = "ChaCha20"
 functions = ["encrypt", "decrypt"]
 
-# SM2 encryption hashes with SM3 unless argument 0 is another digest.
+# SM2 encryption hashes with SM3 unless argument 0 is another digest. It
+# may also be an `SM2Engine.Mode`, the order of the parts of the output.
 [[new]]
 id = "java/bc/sm2-engine"
 classes = ["org.bouncycastle.crypto.engines.SM2Engine"]
 algorithm = "SM2withSM3"
 digest_argument = 0
+digest_unless = "Mode"
 primitive = "pke"
 functions = ["encrypt", "decrypt"]
 
@@ -652,11 +654,164 @@ classes = ["org.bouncycastle.crypto.params.RSAKeyGenerationParameters"]
 algorithm = "RSA"
 key_size_argument = 2
 
+# Key derivation over a shared secret. Argument 0 is the digest.
+
+[[new]]
+id = "java/bc/kdf1-bytes-generator"
+classes = ["org.bouncycastle.crypto.generators.KDF1BytesGenerator"]
+algorithm = "KDF1"
+digest_argument = 0
+primitive = "kdf"
+functions = ["keyderive"]
+
+[[new]]
+id = "java/bc/kdf2-bytes-generator"
+classes = ["org.bouncycastle.crypto.generators.KDF2BytesGenerator"]
+algorithm = "KDF2"
+digest_argument = 0
+primitive = "kdf"
+functions = ["keyderive"]
+
+[[new]]
+id = "java/bc/hkdf-bytes-generator"
+classes = ["org.bouncycastle.crypto.generators.HKDFBytesGenerator"]
+algorithm = "HKDF"
+digest_argument = 0
+primitive = "kdf"
+functions = ["keyderive"]
+
+[[new]]
+id = "java/bc/concatenation-kdf-generator"
+classes = ["org.bouncycastle.crypto.agreement.kdf.ConcatenationKDFGenerator"]
+algorithm = "ConcatKDF"
+digest_argument = 0
+primitive = "kdf"
+functions = ["keyderive"]
+
+# The key derivation of RFC 2631.
+[[new]]
+id = "java/bc/dh-kek-generator"
+classes = ["org.bouncycastle.crypto.agreement.kdf.DHKEKGenerator"]
+algorithm = "X942KDF"
+digest_argument = 0
+primitive = "kdf"
+functions = ["keyderive"]
+
+# Runs KDF2 over the key's algorithm and size.
+[[new]]
+id = "java/bc/ecdh-kek-generator"
+classes = ["org.bouncycastle.crypto.agreement.kdf.ECDHKEKGenerator"]
+algorithm = "KDF2"
+digest_argument = 0
+primitive = "kdf"
+functions = ["keyderive"]
+
+# Key derivation from a password, and password hashing.
+
+[[new]]
+id = "java/bc/pkcs5s2-parameters-generator"
+classes = ["org.bouncycastle.crypto.generators.PKCS5S2ParametersGenerator"]
+algorithm = "PBKDF2"
+digest_argument = 0
+default_digest = "SHA-1"
+primitive = "kdf"
+functions = ["keyderive"]
+
+[[new]]
+id = "java/bc/pkcs5s1-parameters-generator"
+classes = ["org.bouncycastle.crypto.generators.PKCS5S1ParametersGenerator"]
+algorithm = "PBKDF1"
+digest_argument = 0
+primitive = "kdf"
+functions = ["keyderive"]
+
+[[new]]
+id = "java/bc/pkcs12-parameters-generator"
+classes = ["org.bouncycastle.crypto.generators.PKCS12ParametersGenerator"]
+algorithm = "PKCS12KDF"
+digest_argument = 0
+primitive = "kdf"
+functions = ["keyderive"]
+
+[[new]]
+id = "java/bc/openssl-pbe-parameters-generator"
+classes = ["org.bouncycastle.crypto.generators.OpenSSLPBEParametersGenerator"]
+algorithm = "EVP_BytesToKey"
+digest_argument = 0
+default_digest = "MD5"
+primitive = "kdf"
+functions = ["keyderive"]
+
+[[new]]
+id = "java/bc/argon2-bytes-generator"
+classes = ["org.bouncycastle.crypto.generators.Argon2BytesGenerator"]
+algorithm = "Argon2"
+primitive = "kdf"
+functions = ["keyderive"]
+
+[[call]]
+id = "java/bc/scrypt"
+classes = ["org.bouncycastle.crypto.generators.SCrypt"]
+method = "generate"
+algorithm = "SCRYPT"
+primitive = "kdf"
+functions = ["keyderive"]
+
+[[call]]
+id = "java/bc/bcrypt"
+classes = ["org.bouncycastle.crypto.generators.BCrypt"]
+method = "generate"
+algorithm = "bcrypt"
+primitive = "kdf"
+functions = ["keyderive"]
+
+# bcrypt stretched to a key of any length, as OpenSSH's private keys use it.
+[[call]]
+id = "java/bc/bcrypt-pbkdf-generate"
+classes = ["org.bouncycastle.crypto.generators.BCrypt"]
+method = "pbkdfGenerate"
+algorithm = "bcrypt"
+primitive = "kdf"
+functions = ["keyderive"]
+
+[[call]]
+id = "java/bc/openbsd-bcrypt-generate"
+classes = ["org.bouncycastle.crypto.generators.OpenBSDBCrypt"]
+method = "generate"
+algorithm = "bcrypt"
+primitive = "kdf"
+functions = ["keyderive"]
+
+[[call]]
+id = "java/bc/openbsd-bcrypt-check-password"
+classes = ["org.bouncycastle.crypto.generators.OpenBSDBCrypt"]
+method = "checkPassword"
+algorithm = "bcrypt"
+primitive = "kdf"
+functions = ["keyderive"]
+
+# Mask generation, as in PSS and OAEP.
+[[new]]
+id = "java/bc/mgf1-bytes-generator"
+classes = ["org.bouncycastle.crypto.generators.MGF1BytesGenerator"]
+algorithm = "MGF1"
+digest_argument = 0
+primitive = "other"
+
 # MACs.
 
 [[new]]
 id = "java/bc/hmac"
 classes = ["org.bouncycastle.crypto.macs.HMac"]
+algorithm = "HMAC"
+digest_argument = 0
+primitive = "mac"
+functions = ["tag"]
+
+# Picks the nonce of a DSA or ECDSA signature with an HMAC over the digest.
+[[new]]
+id = "java/bc/hmac-dsa-k-calculator"
+classes = ["org.bouncycastle.crypto.signers.HMacDSAKCalculator"]
 algorithm = "HMAC"
 digest_argument = 0
 primitive = "mac"
@@ -750,5 +905,123 @@ functions = ["digest"]
 id = "java/bc/ripemd160-digest"
 classes = ["org.bouncycastle.crypto.digests.RIPEMD160Digest"]
 unrated = "RIPEMD160"
+primitive = "hash"
+functions = ["digest"]
+
+# Digests from BouncyCastle's factory, each read as the digest class it
+# returns. Its methods whose names end in `PRF`, such as `createSHA1PRF`,
+# have no rule: they make a digest for an HMAC or a KDF, where SHA-1 is not
+# weak, and one held in a variable would alert as a plain hash does.
+
+[[call]]
+id = "java/bc/digest-factory-md5"
+classes = ["org.bouncycastle.crypto.util.DigestFactory"]
+method = "createMD5"
+algorithm = "MD5"
+primitive = "hash"
+functions = ["digest"]
+
+[[call]]
+id = "java/bc/digest-factory-sha1"
+classes = ["org.bouncycastle.crypto.util.DigestFactory"]
+method = "createSHA1"
+algorithm = "SHA-1"
+primitive = "hash"
+functions = ["digest"]
+
+[[call]]
+id = "java/bc/digest-factory-sha224"
+classes = ["org.bouncycastle.crypto.util.DigestFactory"]
+method = "createSHA224"
+algorithm = "SHA-224"
+primitive = "hash"
+functions = ["digest"]
+
+[[call]]
+id = "java/bc/digest-factory-sha256"
+classes = ["org.bouncycastle.crypto.util.DigestFactory"]
+method = "createSHA256"
+algorithm = "SHA-256"
+primitive = "hash"
+functions = ["digest"]
+
+[[call]]
+id = "java/bc/digest-factory-sha384"
+classes = ["org.bouncycastle.crypto.util.DigestFactory"]
+method = "createSHA384"
+algorithm = "SHA-384"
+primitive = "hash"
+functions = ["digest"]
+
+[[call]]
+id = "java/bc/digest-factory-sha512"
+classes = ["org.bouncycastle.crypto.util.DigestFactory"]
+method = "createSHA512"
+algorithm = "SHA-512"
+primitive = "hash"
+functions = ["digest"]
+
+[[call]]
+id = "java/bc/digest-factory-sha512-224"
+classes = ["org.bouncycastle.crypto.util.DigestFactory"]
+method = "createSHA512_224"
+algorithm = "SHA-512/224"
+primitive = "hash"
+functions = ["digest"]
+
+[[call]]
+id = "java/bc/digest-factory-sha512-256"
+classes = ["org.bouncycastle.crypto.util.DigestFactory"]
+method = "createSHA512_256"
+algorithm = "SHA-512/256"
+primitive = "hash"
+functions = ["digest"]
+
+[[call]]
+id = "java/bc/digest-factory-sha3-224"
+classes = ["org.bouncycastle.crypto.util.DigestFactory"]
+method = "createSHA3_224"
+algorithm = "SHA3-224"
+primitive = "hash"
+functions = ["digest"]
+
+[[call]]
+id = "java/bc/digest-factory-sha3-256"
+classes = ["org.bouncycastle.crypto.util.DigestFactory"]
+method = "createSHA3_256"
+algorithm = "SHA3-256"
+primitive = "hash"
+functions = ["digest"]
+
+[[call]]
+id = "java/bc/digest-factory-sha3-384"
+classes = ["org.bouncycastle.crypto.util.DigestFactory"]
+method = "createSHA3_384"
+algorithm = "SHA3-384"
+primitive = "hash"
+functions = ["digest"]
+
+[[call]]
+id = "java/bc/digest-factory-sha3-512"
+classes = ["org.bouncycastle.crypto.util.DigestFactory"]
+method = "createSHA3_512"
+algorithm = "SHA3-512"
+primitive = "hash"
+functions = ["digest"]
+
+# SHAKE has no family in names.toml, so it has no verdict.
+[[call]]
+id = "java/bc/digest-factory-shake128"
+classes = ["org.bouncycastle.crypto.util.DigestFactory"]
+method = "createSHAKE128"
+unrated = "SHAKE128"
+primitive = "hash"
+functions = ["digest"]
+
+[[call]]
+id = "java/bc/digest-factory-shake256"
+classes = ["org.bouncycastle.crypto.util.DigestFactory"]
+method = "createSHAKE256"
+unrated = "SHAKE256"
 primitive = "hash"
 functions = ["digest"]

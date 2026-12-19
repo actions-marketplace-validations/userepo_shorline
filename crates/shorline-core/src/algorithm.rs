@@ -82,6 +82,35 @@ pub enum Algorithm {
     Hmac,
     /// The Poly1305 one-time authenticator, alone or keyed through a block cipher.
     Poly1305,
+    /// The HKDF key-derivation function (RFC 5869), which uses its hash
+    /// through HMAC.
+    Hkdf,
+    /// The KDF1 key-derivation function of ISO/IEC 18033-2.
+    Kdf1,
+    /// The KDF2 key-derivation function of ISO/IEC 18033-2, which is also
+    /// the KDF of ANSI X9.63.
+    Kdf2,
+    /// The concatenation KDF of NIST SP 800-56A.
+    ConcatKdf,
+    /// The KDF of ANSI X9.42, which RFC 2631 uses with Diffie-Hellman.
+    X942Kdf,
+    /// PBKDF1 from PKCS #5 v1.5, a plain hash applied to a password over
+    /// and over.
+    Pbkdf1,
+    /// PBKDF2 from PKCS #5 v2, which uses its hash through HMAC.
+    Pbkdf2,
+    /// The password-based key derivation of PKCS #12, over a plain hash.
+    Pkcs12Kdf,
+    /// OpenSSL's own password-based key derivation, over a plain hash.
+    EvpBytesToKey,
+    /// The Argon2 password hash (RFC 9106).
+    Argon2,
+    /// The scrypt password-based key-derivation function (RFC 7914).
+    Scrypt,
+    /// The bcrypt password hash.
+    Bcrypt,
+    /// The MGF1 mask generation function of PKCS #1.
+    Mgf1,
     /// The Module-Lattice-Based Key-Encapsulation Mechanism (FIPS 203).
     MlKem,
     /// The Module-Lattice-Based Digital Signature Algorithm (FIPS 204).
@@ -124,6 +153,19 @@ impl Algorithm {
             Self::ChaCha20,
             Self::Hmac,
             Self::Poly1305,
+            Self::Hkdf,
+            Self::Kdf1,
+            Self::Kdf2,
+            Self::ConcatKdf,
+            Self::X942Kdf,
+            Self::Pbkdf1,
+            Self::Pbkdf2,
+            Self::Pkcs12Kdf,
+            Self::EvpBytesToKey,
+            Self::Argon2,
+            Self::Scrypt,
+            Self::Bcrypt,
+            Self::Mgf1,
             Self::MlKem,
             Self::MlDsa,
             Self::SlhDsa,
@@ -142,6 +184,9 @@ impl Algorithm {
     ///   down to 256 bits.
     /// - A signature scheme with a digest is named digest first, as Java
     ///   does: `SHA256withECDSA`. An HMAC is named `HMAC-SHA256`.
+    /// - A key-derivation function and MGF1 are named with their hash last,
+    ///   `HKDF-SHA256`, and PBKDF2 says that it uses HMAC:
+    ///   `PBKDF2-HMAC-SHA256`.
     /// - A padding of none is a part like any other: `RSA-NoPadding`.
     /// - A cipher keyed from a password takes Java's name for the scheme,
     ///   key size included: `PBEWithHmacSHA256AndAES_256`.
@@ -190,7 +235,10 @@ impl Algorithm {
                 };
                 format!("{family}with{}{kdf}", hash.unwrap_or_default())
             }
-            (None, None, Some(digest), Self::Hmac) => {
+            (None, None, Some(digest), Self::Pbkdf2) => {
+                format!("{family}-HMAC-{}", digest.compact_name())
+            }
+            (None, None, Some(digest), _) if self.is_named_before_its_hash() => {
                 format!("{family}-{}", digest.compact_name())
             }
             (None, None, Some(digest), _) => format!("{}with{family}", digest.compact_name()),
@@ -232,6 +280,15 @@ impl Algorithm {
         name
     }
 
+    /// Whether a name puts the hash after the family, as `HMAC-SHA256`
+    /// does, and not before it as `SHA256withRSA` does.
+    fn is_named_before_its_hash(&self) -> bool {
+        matches!(
+            self.default_primitive(&Parameters::default()),
+            Some(Primitive::Kdf | Primitive::Other)
+        ) || *self == Self::Hmac
+    }
+
     /// Java's name for this cipher keyed from a password: `PBEWith<digest>And<cipher>`.
     ///
     /// The digest is written as Java writes it, `Hmac` first when PBKDF2
@@ -266,6 +323,8 @@ impl Algorithm {
     /// - A block cipher in an authenticated mode, such as GCM, is
     ///   authenticated encryption. So is ChaCha20 with Poly1305.
     /// - A block cipher in CMAC or GMAC is a MAC.
+    /// - A password hash, such as bcrypt, is a key-derivation function.
+    /// - MGF1 is [`Primitive::Other`]: it makes a mask, not a key.
     #[must_use]
     pub fn default_primitive(&self, parameters: &Parameters) -> Option<Primitive> {
         let mode = parameters.mode.as_ref();
@@ -299,6 +358,19 @@ impl Algorithm {
             Self::Aes | Self::TripleDes | Self::Des | Self::Rc2 => Some(Primitive::BlockCipher),
             Self::Rc4 | Self::ChaCha20 => Some(Primitive::StreamCipher),
             Self::Hmac | Self::Poly1305 => Some(Primitive::Mac),
+            Self::Hkdf
+            | Self::Kdf1
+            | Self::Kdf2
+            | Self::ConcatKdf
+            | Self::X942Kdf
+            | Self::Pbkdf1
+            | Self::Pbkdf2
+            | Self::Pkcs12Kdf
+            | Self::EvpBytesToKey
+            | Self::Argon2
+            | Self::Scrypt
+            | Self::Bcrypt => Some(Primitive::Kdf),
+            Self::Mgf1 => Some(Primitive::Other),
             Self::MlKem => Some(Primitive::Kem),
             Self::Ec | Self::Sm2 | Self::Other(_) => None,
         }
@@ -336,6 +408,19 @@ impl fmt::Display for Algorithm {
             Self::ChaCha20 => "ChaCha20",
             Self::Hmac => "HMAC",
             Self::Poly1305 => "Poly1305",
+            Self::Hkdf => "HKDF",
+            Self::Kdf1 => "KDF1",
+            Self::Kdf2 => "KDF2",
+            Self::ConcatKdf => "ConcatKDF",
+            Self::X942Kdf => "X942KDF",
+            Self::Pbkdf1 => "PBKDF1",
+            Self::Pbkdf2 => "PBKDF2",
+            Self::Pkcs12Kdf => "PKCS12KDF",
+            Self::EvpBytesToKey => "EVP_BytesToKey",
+            Self::Argon2 => "Argon2",
+            Self::Scrypt => "scrypt",
+            Self::Bcrypt => "bcrypt",
+            Self::Mgf1 => "MGF1",
             Self::MlKem => "ML-KEM",
             Self::MlDsa => "ML-DSA",
             Self::SlhDsa => "SLH-DSA",
@@ -496,6 +581,10 @@ impl fmt::Display for Mode {
 }
 
 /// How a cipher's key is derived from a password.
+///
+/// This is for a cipher whose name says so, such as `PBEWithMD5AndDES`. A
+/// derivation that code runs by itself is an [`Algorithm`], such as
+/// [`Algorithm::Pbkdf2`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum KeyDerivation {
@@ -524,6 +613,9 @@ impl fmt::Display for KeyDerivation {
 ///
 /// Each displays as the end of BouncyCastle's key-agreement names, such as
 /// `ECDHwithSHA256KDF`: `KDF`, `CKDF` or `HKDF`.
+///
+/// This is for a KDF inside another scheme. One that code runs by itself is
+/// an [`Algorithm`], such as [`Algorithm::Hkdf`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Kdf {
@@ -707,11 +799,16 @@ pub enum Primitive {
     Kem,
     /// Authenticated encryption.
     Ae,
+    /// A key-derivation function, password hashing included.
+    Kdf,
+    /// Something CycloneDX has no primitive for, such as a mask generation
+    /// function.
+    Other,
 }
 
 impl Primitive {
     /// Every primitive.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Signature,
         Self::Pke,
         Self::KeyAgree,
@@ -721,6 +818,8 @@ impl Primitive {
         Self::StreamCipher,
         Self::Kem,
         Self::Ae,
+        Self::Kdf,
+        Self::Other,
     ];
 
     /// The name CycloneDX gives the primitive, such as `key-agree`.
@@ -736,6 +835,8 @@ impl Primitive {
             Self::StreamCipher => "stream-cipher",
             Self::Kem => "kem",
             Self::Ae => "ae",
+            Self::Kdf => "kdf",
+            Self::Other => "other",
         }
     }
 }
@@ -771,6 +872,8 @@ pub enum Function {
     Digest,
     /// Computes an authentication tag.
     Tag,
+    /// Derives a key, or hashes a password.
+    KeyDerive,
     /// Signs.
     Sign,
     /// Verifies a signature.
@@ -783,12 +886,13 @@ pub enum Function {
 
 impl Function {
     /// Every function.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Keygen,
         Self::Encrypt,
         Self::Decrypt,
         Self::Digest,
         Self::Tag,
+        Self::KeyDerive,
         Self::Sign,
         Self::Verify,
         Self::Encapsulate,
@@ -804,6 +908,7 @@ impl Function {
             Self::Decrypt => "decrypt",
             Self::Digest => "digest",
             Self::Tag => "tag",
+            Self::KeyDerive => "keyderive",
             Self::Sign => "sign",
             Self::Verify => "verify",
             Self::Encapsulate => "encapsulate",
@@ -1038,6 +1143,47 @@ mod tests {
                 Some(Primitive::KeyAgree)
             );
         }
+    }
+
+    #[test]
+    fn a_kdf_of_its_own_is_named_with_its_hash_last() {
+        let sha256 = Parameters::default().with_digest(Digest::new(Algorithm::Sha2).with_bits(256));
+        let sha1 = Parameters::default().with_digest(Digest::new(Algorithm::Sha1));
+        let cases = [
+            (Algorithm::Hkdf, &sha256, "HKDF-SHA256"),
+            (Algorithm::Kdf1, &sha1, "KDF1-SHA1"),
+            (Algorithm::Kdf2, &sha1, "KDF2-SHA1"),
+            (Algorithm::ConcatKdf, &sha256, "ConcatKDF-SHA256"),
+            (Algorithm::X942Kdf, &sha1, "X942KDF-SHA1"),
+            (Algorithm::Pbkdf1, &sha1, "PBKDF1-SHA1"),
+            // The one whose name says how it uses the hash.
+            (Algorithm::Pbkdf2, &sha256, "PBKDF2-HMAC-SHA256"),
+            (Algorithm::Pkcs12Kdf, &sha1, "PKCS12KDF-SHA1"),
+            (Algorithm::EvpBytesToKey, &sha256, "EVP_BytesToKey-SHA256"),
+        ];
+        let plain = Parameters::default();
+        for (algorithm, parameters, name) in cases {
+            assert_eq!(algorithm.variant_name(parameters), name);
+            assert_eq!(algorithm.variant_name(&plain), algorithm.to_string());
+            assert_eq!(
+                algorithm.default_primitive(parameters),
+                Some(Primitive::Kdf),
+                "{name}"
+            );
+        }
+        for (algorithm, name) in [
+            (Algorithm::Argon2, "Argon2"),
+            (Algorithm::Scrypt, "scrypt"),
+            (Algorithm::Bcrypt, "bcrypt"),
+        ] {
+            assert_eq!(algorithm.variant_name(&plain), name);
+            assert_eq!(algorithm.default_primitive(&plain), Some(Primitive::Kdf));
+        }
+        assert_eq!(Algorithm::Mgf1.variant_name(&sha1), "MGF1-SHA1");
+        assert_eq!(
+            Algorithm::Mgf1.default_primitive(&sha1),
+            Some(Primitive::Other)
+        );
     }
 
     #[test]

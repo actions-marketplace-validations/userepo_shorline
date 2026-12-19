@@ -274,6 +274,8 @@ pub(crate) struct Method<'tree> {
     /// which a call with arguments can mean instead. So may a type from an
     /// interface, which is not looked at.
     has_superclass: bool,
+    /// The type it is declared to return.
+    returned: Option<Node<'tree>>,
     /// `None` for a method with no body, such as a `native` one.
     body: Option<Node<'tree>>,
 }
@@ -882,6 +884,7 @@ impl<'tree> Names<'tree> {
             owner,
             members: members.node.byte_range(),
             has_superclass,
+            returned: node.child_by_field_name("type"),
             body: node.child_by_field_name("body"),
         });
         self.method_keys
@@ -1287,6 +1290,12 @@ impl<'tree> Resolved<'tree> {
         self.meanings.get(&used.id()).copied()
     }
 
+    /// Whether the identifier `used` names a type this file declares, where
+    /// it is written.
+    pub(crate) fn names_own_type(&self, used: Node<'_>) -> bool {
+        self.type_meanings.contains_key(&used.id())
+    }
+
     /// What the file declares as `variable`.
     pub(crate) fn declared(&self, variable: VariableIndex) -> Option<&Variable<'tree>> {
         self.names.variables.get(variable.0)
@@ -1571,6 +1580,22 @@ impl<'tree> Resolved<'tree> {
     /// a variable number of arguments, or when the call passes arguments
     /// and the method's type extends a class.
     pub(crate) fn own_method(&self, call: Node<'_>, source: &[u8]) -> Option<&Method<'tree>> {
+        // What a method with no body returns is not written here.
+        self.called_method(call, source)
+            .filter(|method| method.is_fixed && method.body.is_some())
+    }
+
+    /// The type that the method of this file `call` names is declared to
+    /// return, when one method is sure to be meant. A subclass may replace
+    /// that method, but only with one that returns the same type or one
+    /// that extends it.
+    pub(crate) fn returned_type(&self, call: Node<'_>, source: &[u8]) -> Option<Node<'tree>> {
+        self.called_method(call, source)?.returned
+    }
+
+    /// The method of this file that `call` names, as [`Self::own_method`]
+    /// has it, but also one with no body or one a subclass can replace.
+    fn called_method(&self, call: Node<'_>, source: &[u8]) -> Option<&Method<'tree>> {
         let name = text(call.child_by_field_name("name")?, source);
         if self.names.variadic.contains(&name) {
             return None;
@@ -1603,8 +1628,7 @@ impl<'tree> Resolved<'tree> {
             }
             Some(_) => false,
         };
-        // What a method with no body returns is not written here.
-        (method.is_fixed && method.body.is_some() && reaches).then_some(method)
+        reaches.then_some(method)
     }
 
     /// The field `access`, written `this.name`, refers to: one of that name

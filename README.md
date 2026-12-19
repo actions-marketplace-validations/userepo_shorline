@@ -221,7 +221,7 @@ A rule names the problem, so that filtering alerts by rule answers a question su
 
 ## Reading the CBOM
 
-Each algorithm is a component of type `cryptographic-asset`. Its `evidence` lists the file, line, symbol and source text of every place it was seen. The symbol is the API a call went through, or the constant's name. Its `properties` carry what Shorline concluded:
+Each algorithm is a component of type `cryptographic-asset`. Its `evidence` lists the file, line, symbol and source text of every place it was seen. The symbol is the API a call went through, or the constant's name. Its `primitive` is CycloneDX's word for what the algorithm does, such as `signature`, `hash` or `kdf`: a key-derivation function, password hashing included. The mask generation function MGF1 is `other`. Its `properties` carry what Shorline concluded:
 
 | Property | Meaning |
 | --- | --- |
@@ -250,16 +250,24 @@ This is not a promise that a CBOM holds no secret. One given straight to a call 
 - The hashes MD2, MD4, MD5 and SHA-1.
 - The ciphers DES, 3DES, RC2 and RC4, key wraps built on them included, and integrated encryption that encrypts with one, such as `ECIESwithSHA256andDESEDE-CBC`.
 - RSA, DSA, DH, MQV, DHIES and ElGamal keys under 2048 bits, where Shorline can read the size. Longer keys, and those of unknown size, are `quantum-vulnerable`.
-- Signatures and password-based keys built on one of those hashes, and HMAC over MD2 or MD4.
+- Signatures and password-based keys built on one of those hashes.
+- PBKDF1, the key derivation of PKCS #12 and OpenSSL's own (`EVP_BytesToKey`) over one of those hashes.
+- Any other key-derivation function, HMAC and MGF1 over MD2 or MD4.
 - SSL 2.0, SSL 3.0, TLS 1.0, TLS 1.1 and DTLS 1.0, which RFC 6176, RFC 7568 and RFC 8996 retire.
 
-HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBKDF2 over either, since it uses HMAC, nor a key-derivation function that turns a shared secret into a key, such as the one in `ECDHwithSHA1KDF`, in SM2 encryption or in `ECIES`, which BouncyCastle runs with SHA-1 unless the name gives another hash.
+HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. The same goes for:
+
+- PBKDF2, which uses HMAC, by name or as BouncyCastle's `PKCS5S2ParametersGenerator`.
+- A key-derivation function that turns a shared secret into a key: HKDF, KDF1, KDF2, the concatenation KDF and BouncyCastle's `DHKEKGenerator` and `ECDHKEKGenerator`, or the one inside `ECDHwithSHA1KDF`, SM2 encryption or `ECIES`, which BouncyCastle runs with SHA-1 unless the name gives another hash.
+- The mask generator `MGF1BytesGenerator`, and `HMacDSAKCalculator`, which runs an HMAC.
+
+Argon2, scrypt and bcrypt are `fine`. PBKDF1, the derivation of PKCS #12 and OpenSSL's are `unknown` where Shorline cannot read their hash.
 
 ## What it finds
 
 - `shorline scan` walks a directory, skipping hidden files and what `.gitignore` excludes. It prints a table, writes a CycloneDX 1.6 CBOM in JSON and a SARIF file for GitHub code scanning, and can fail a build.
-- In Java source, it finds the calls that pick an algorithm by name: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`, `KeyFactory`, `SecretKeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator` and `KEM`, and curves chosen with `new ECGenParameterSpec(...)`.
-- It finds BouncyCastle's own classes: engines, key wraps, integrated encryption, modes, paddings, signers, key agreement, KEMs, key pair generators, MACs, digests and named curves, and the `JcaContentSignerBuilder` that builds the signer of a certificate, a CRL or a CMS message. An engine, signer, digest or MAC built inline as an argument of the class that uses it counts as one use: `new GCMBlockCipher(new AESEngine())` is AES in GCM.
+- In Java source, it finds the calls that pick an algorithm by name: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`, `KeyFactory`, `SecretKeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator`, `KEM` and `KDF`, and curves chosen with `new ECGenParameterSpec(...)`.
+- It finds BouncyCastle's own classes: engines, key wraps, integrated encryption, modes, paddings, signers, key agreement, KEMs, key pair generators, key derivation and password hashing, MACs, digests, those of `DigestFactory` included, and named curves, and the `JcaContentSignerBuilder` that builds the signer of a certificate, a CRL or a CMS message. An engine, signer, digest or MAC built inline as an argument of the class that uses it counts as one use: `new GCMBlockCipher(new AESEngine())` is AES in GCM, and `new PKCS5S2ParametersGenerator(new SHA256Digest())` is `PBKDF2-HMAC-SHA256`.
 - A class counts when the file writes its full name or imports it: by name, with its package, as in `import javax.crypto.*;`, or with its module, as in `import module java.base;` or `import module java.se;`. A Java 25 file with no class around its methods has `java.base` without an import. Where a `Mac.java` in the same directory and package declares a `Mac`, that is the class meant, unless the file imports the JDK's by name.
 - It reads a name written as a literal, or held in a constant, a local variable, a parameter or a field of the same file.
 - When the code can pass one of several names, each name it can pass gives a finding of its own at that call, with its own verdict: a local set in several branches, the two sides of `?:`, or a method of the same file that returns one of several names. `MessageDigest.getInstance(old ? "MD5" : "SHA-256")` is a `weak-now` alert for MD5 and a `fine` entry for SHA-256. A method counts when it is `static`, `private` or `final` and has a body, no other method of the file has its name with the same number of parameters or a variable number, and the call is on its class's name or sits in that class outside any class nested there. In a class that extends another, only a call with no arguments counts, since the class may inherit a method that fits the arguments better.
@@ -287,21 +295,29 @@ HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBK
 - Telling that a class of the project hides a JDK class that comes with its package or module, when the class is in a file of another name or another directory. After `import javax.crypto.*;`, a call to the project's own `Mac` in such a file is reported as the JDK's. So is a test's call to a `Mac` of the package it tests, when tests sit in a directory of their own.
 - Fields of a Java 25 file with no class around its methods, when they are declared below the method that uses them or read as `this.name`. The call is reported, with the algorithm as `unknown`.
 - Calls through a static import. After `import static javax.crypto.Cipher.getInstance;`, `getInstance("DES")` is not reported. A call that names its class, as `Cipher.getInstance("DES")` does, is.
+- Calls written as a method reference, such as `SHA1Digest::new` or `DigestFactory::createSHA1`. They are not reported.
 - Telling that a call with arguments runs a method inherited from an interface, and not the method of the same name and number of parameters in its own class. The call is read from its own class's method.
 - A BouncyCastle mode, padding, `CMac`, `GMac` or `DSADigestSigner` given an engine or signer built elsewhere: the engine is reported where it is built, without the class that uses it.
+- A BouncyCastle class given a digest that is not built directly as its argument: one held in a variable or a field, as in `Digest d = new SHA1Digest(); new HMac(d);`, picked with `?:`, or passed through a method, such as `DigestFactory.cloneDigest(...)`. The digest is reported where it is built, as a plain hash, and the class without it. So an HMAC or a key-derivation function over SHA-1 gets a `weak-now` alert it should not, and a signature over SHA-1 is reported without its hash.
+- The hash of `new SM2Engine(mode)` where the file does not show that the argument is an `SM2Engine.Mode`, as for a constant imported by its own name, a `var` or a field of another object. SM3 runs there, but the use is reported without a hash, since the argument could be a digest.
+- BouncyCastle classes that take a digest and have no rule, such as `HashSP800DRBG`, `OldHMac` or `X931Signer`. The digest is reported as a plain hash, so SHA-1 there is `weak-now`, even in the first two, where collisions do no harm.
 - BouncyCastle engines other than RSA, ElGamal, AES, DES, Triple DES, RC4 and ChaCha20. A mode, padding or MAC given one inline is reported with the algorithm as `unknown`. Given one built elsewhere, nothing is reported.
-- The parts of integrated encryption built from BouncyCastle's classes. `new IESEngine(...)` is reported as ECIES or DHIES, by the key agreement it is given. Given an agreement built elsewhere, only the agreement is reported, where it is built. The KDF, the MAC and the cipher it is given are reported on their own, and a hash given to a KDF class is reported as a plain hash, so SHA-1 there is `weak-now`.
+- The parts of integrated encryption built from BouncyCastle's classes. `new IESEngine(...)` is reported as ECIES or DHIES, by the key agreement it is given. Given an agreement built elsewhere, only the agreement is reported, where it is built. The KDF, the MAC and the cipher it is given are reported on their own.
+- BouncyCastle's key-derivation classes that take a MAC: `KDFCounterBytesGenerator`, `KDFFeedbackBytesGenerator` and `KDFDoublePipelineIterationBytesGenerator`. Only the MAC is reported.
 - Algorithms named by an OID, such as `1.2.840.113549.1.1.11`, and some names that only BouncyCastle gives, such as the GOST algorithms. The call is reported, with the verdict `unknown`.
 - The curve of a BouncyCastle EC key: the curve lookup is reported on its own, and the key pair generator as EC with no curve.
 - A key size that the file does not settle: one that a caller passes in, one carried by a parameter spec built elsewhere, or that of a key decoded from bytes. The call is reported as `quantum-vulnerable` with no size, even when the key is under 2048 bits.
 - BouncyCastle curve tables other than `CustomNamedCurves`, `SECNamedCurves`, `NISTNamedCurves` and the two `ECNamedCurveTable` classes. A lookup in another table is not reported.
 - BouncyCastle digest classes other than those of MD2, MD4, MD5, SHA-1, SHA-256, SHA-512, SHA-3 and RIPEMD-160. One built on its own is not reported, and a class given one inline is reported without its digest.
+- A digest from one of `DigestFactory`'s methods whose names end in `PRF`, such as `createSHA256PRF()`. It is not reported, and a class given one is reported without its digest.
+- A verdict for SHAKE. `DigestFactory.createSHAKE128()` and `createSHAKE256()` are reported as `unknown`, and a class given one is reported without its digest. Given inline as OAEP's hash or a mask hash, they are not reported at all.
 - A verdict for RIPEMD-160. `new RIPEMD160Digest()` and the name `RIPEMD160` are reported as `unknown`. A BouncyCastle class given that digest inline as the digest it hashes with is reported without it, and the digest beside it. Given inline as OAEP's hash or a mask hash, it is not reported at all.
 - A verdict for Streamlined NTRU Prime, a post-quantum KEM that is not a NIST standard. BouncyCastle's `SNTRUPrimeKeyPairGenerator`, `SNTRUPrimeKEMGenerator` and `SNTRUPrimeKEMExtractor`, and the name `SNTRUPRIME`, are reported as `unknown`.
 - BouncyCastle KEM classes other than those of ML-KEM, Streamlined NTRU Prime, ECIES and RSA. Another, such as `NTRULPRimeKEMGenerator` or `FrodoKEMGenerator`, is not reported, and neither is its key pair generator.
 - Keys built with a class other than `SecretKeySpec`, such as `DESKeySpec` or `PBEKeySpec`, and the size of a key whose bytes come from a parameter, a method or another file, or whose length is written other than as a decimal number or a name of one, such as `new byte[128 / 8]` or `new byte[0x10]`. A key's size changes no verdict, and nothing links a key to the calls that use it.
 - The rest of a TLS setup: cipher suites, named groups, signature schemes, and the versions turned on with `setEnabledProtocols` or `setProtocols`. `SSLContext.getDefault()` is not listed either, and neither is a version set in another library, such as Netty or Apache HttpClient.
-- PBKDF2 names given to a `SecretKeyFactory`, such as `PBKDF2WithHmacSHA256`, and the bare name `PBE`, which SunJCE takes as `PBEWithMD5AndDES`. The call is reported, with the verdict `unknown`.
+- The bare name `PBE`, which SunJCE takes as `PBEWithMD5AndDES`. The call is reported, with the verdict `unknown`.
+- The hash of a bare `PBKDF2`, which BouncyCastle runs with SHA-1. The call is reported as PBKDF2 with no hash. One over a hash Shorline has no family for, such as `PBKDF2WithHmacGOST3411`, is `unknown`.
 - One report for a password-based key named twice: to a `SecretKeyFactory`, then to the `Cipher` that uses the key. Each call is reported, so one use of `PBEWithMD5AndDES` can give two alerts.
 - A library version set by an imported BOM, by a parent POM outside the scanned tree, or by a profile's properties. The library is reported without a version.
 - A Gradle version set by a `platform(...)` BOM, by a property path such as `$versions.bc`, or by any other expression. The library is reported without a version. So is one with a rich version: `{ strictly = "1.78" }` in a catalog, or a block such as `{ version { strictly("1.78") } }` in a script. A `version { … }` block on a catalog library, or on a dependency created in another statement, is not read: the version first written is reported.

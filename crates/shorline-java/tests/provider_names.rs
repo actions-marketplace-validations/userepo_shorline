@@ -12,7 +12,7 @@ use shorline_java::{Analyzer, ClassFiles};
 
 /// The API, the name as the provider registers it, the name a report
 /// gives it, and its verdict.
-const NAMES: [(&str, &str, &str, &str); 186] = [
+const NAMES: [(&str, &str, &str, &str); 206] = [
     (
         "KeyAgreement",
         "DHUWITHSHA1CKDF",
@@ -778,9 +778,8 @@ const NAMES: [(&str, &str, &str, &str); 186] = [
     ("KEM", "ML-KEM-768", "ML-KEM-768", "fine"),
     ("KEM", "ML-KEM-1024", "ML-KEM-1024", "fine"),
     // The names SunJCE registers for a `SecretKeyFactory`, with its aliases
-    // `TripleDES` and `PBE` but not its OID aliases. The name table has no
-    // entry for PBKDF2 on its own, so those names get no verdict. Nor does
-    // `PBE`: it means `PBEWithMD5AndDES` only to SunJCE.
+    // `TripleDES` and `PBE` but not its OID aliases. `PBE` gets no verdict:
+    // it means `PBEWithMD5AndDES` only to SunJCE.
     ("SecretKeyFactory", "DES", "DES", "weak-now"),
     ("SecretKeyFactory", "DESede", "3DES", "weak-now"),
     ("SecretKeyFactory", "TripleDES", "3DES", "weak-now"),
@@ -914,45 +913,122 @@ const NAMES: [(&str, &str, &str, &str); 186] = [
     (
         "SecretKeyFactory",
         "PBKDF2WithHmacSHA1",
-        "PBKDF2WITHHMACSHA1",
-        "unknown",
+        "PBKDF2-HMAC-SHA1",
+        "fine",
     ),
     (
         "SecretKeyFactory",
         "PBKDF2WithHmacSHA224",
-        "PBKDF2WITHHMACSHA224",
-        "unknown",
+        "PBKDF2-HMAC-SHA224",
+        "fine",
     ),
     (
         "SecretKeyFactory",
         "PBKDF2WithHmacSHA256",
-        "PBKDF2WITHHMACSHA256",
-        "unknown",
+        "PBKDF2-HMAC-SHA256",
+        "fine",
     ),
     (
         "SecretKeyFactory",
         "PBKDF2WithHmacSHA384",
-        "PBKDF2WITHHMACSHA384",
-        "unknown",
+        "PBKDF2-HMAC-SHA384",
+        "fine",
     ),
     (
         "SecretKeyFactory",
         "PBKDF2WithHmacSHA512/224",
-        "PBKDF2WITHHMACSHA512/224",
-        "unknown",
+        "PBKDF2-HMAC-SHA512/224",
+        "fine",
     ),
     (
         "SecretKeyFactory",
         "PBKDF2WithHmacSHA512/256",
-        "PBKDF2WITHHMACSHA512/256",
-        "unknown",
+        "PBKDF2-HMAC-SHA512/256",
+        "fine",
     ),
     (
         "SecretKeyFactory",
         "PBKDF2WithHmacSHA512",
-        "PBKDF2WITHHMACSHA512",
+        "PBKDF2-HMAC-SHA512",
+        "fine",
+    ),
+    // The other names BouncyCastle registers for one.
+    ("SecretKeyFactory", "PBKDF2", "PBKDF2", "fine"),
+    ("SecretKeyFactory", "PBKDF2WITHASCII", "PBKDF2", "fine"),
+    ("SecretKeyFactory", "PBKDF2WITH8BIT", "PBKDF2", "fine"),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WITHHMACSHA1ANDUTF8",
+        "PBKDF2-HMAC-SHA1",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WITHHMACSHA1AND8BIT",
+        "PBKDF2-HMAC-SHA1",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WITHHMACSHA512-224",
+        "PBKDF2-HMAC-SHA512/224",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WITHHMACSHA512-256",
+        "PBKDF2-HMAC-SHA512/256",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WITHHMACSHA3-224",
+        "PBKDF2-HMAC-SHA3-224",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WITHHMACSHA3-256",
+        "PBKDF2-HMAC-SHA3-256",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WITHHMACSHA3-384",
+        "PBKDF2-HMAC-SHA3-384",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WITHHMACSHA3-512",
+        "PBKDF2-HMAC-SHA3-512",
+        "fine",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WITHHMACGOST3411",
+        "PBKDF2WITHHMACGOST3411",
         "unknown",
     ),
+    (
+        "SecretKeyFactory",
+        "PBKDF2WITHHMACSM3",
+        "PBKDF2WITHHMACSM3",
+        "unknown",
+    ),
+    (
+        "SecretKeyFactory",
+        "PBKDF-OPENSSL",
+        "PBKDF-OPENSSL",
+        "unknown",
+    ),
+    ("SecretKeyFactory", "SCRYPT", "scrypt", "fine"),
+    ("SecretKeyFactory", "ARGON2", "Argon2", "fine"),
+    ("SecretKeyFactory", "HKDF-SHA256", "HKDF-SHA256", "fine"),
+    // SunJCE's names for a `KDF`.
+    ("KDF", "HKDF-SHA256", "HKDF-SHA256", "fine"),
+    ("KDF", "HKDF-SHA384", "HKDF-SHA384", "fine"),
+    ("KDF", "HKDF-SHA512", "HKDF-SHA512", "fine"),
 ];
 
 #[test]
@@ -964,6 +1040,7 @@ fn each_provider_name_gets_its_name_and_verdict_in_a_call() {
          import java.security.KeyPairGenerator;
          import java.security.Signature;
          import javax.crypto.Cipher;
+         import javax.crypto.KDF;
          import javax.crypto.KEM;
          import javax.crypto.KeyAgreement;
          import javax.crypto.SecretKeyFactory;
@@ -1010,6 +1087,10 @@ fn each_provider_name_gets_its_name_and_verdict_in_a_call() {
             "KeyAgreement" => Some(Primitive::KeyAgree),
             "Signature" => Some(Primitive::Signature),
             "KEM" => Some(Primitive::Kem),
+            "KDF" => Some(Primitive::Kdf),
+            "SecretKeyFactory" if verdict == "fine" && !name.starts_with("PBEWith") => {
+                Some(Primitive::Kdf)
+            }
             "Cipher" if name.contains("KEM") => Some(Primitive::Kem),
             "Cipher" if reported.starts_with("SM2") || reported.contains("IES") => {
                 Some(Primitive::Pke)

@@ -20,6 +20,8 @@
 #   <cipher>CMAC, <cipher>GMAC AESCMAC, DESEDECMAC, AES-GMAC
 #   POLY1305-<cipher>          POLY1305-AES
 #   PBEWith<hash>And<cipher>   PBEWithMD5AndDES, PBEWithHmacSHA256AndAES_256
+#   PBKDF2WithHmac<hash>       PBKDF2WithHmacSHA256
+#   HKDF-<hash>                HKDF-SHA256
 #   <hash>with<algorithm>      SHA256withRSA
 #   <agreement>with<hash><KDF> ECDHwithSHA256KDF, ECCDHUwithSHA384CKDF,
 #                              X25519withSHA256HKDF; names.rs lists the
@@ -394,6 +396,81 @@ family = "Poly1305"
 names = ["HMAC"]
 family = "HMAC"
 ambiguous = ["HMAC"]
+
+# Key derivation.
+#
+# Each of these is marked ambiguous: code also uses the bare name as a
+# setting's value, such as the `bcrypt` of a password encoder. With its
+# hash, as in HKDF-SHA256, a name is read from its parts and is not.
+
+# BouncyCastle's PBKDF2WITHASCII and PBKDF2WITH8BIT say how the password
+# becomes bytes. Each of the three names leaves its hash out.
+[[algorithm]]
+names = ["PBKDF2", "PBKDF2WITHASCII", "PBKDF2WITH8BIT"]
+family = "PBKDF2"
+ambiguous = ["PBKDF2"]
+
+[[algorithm]]
+names = ["HKDF"]
+family = "HKDF"
+ambiguous = ["HKDF"]
+
+[[algorithm]]
+names = ["SCRYPT"]
+family = "scrypt"
+ambiguous = ["SCRYPT"]
+
+[[algorithm]]
+names = ["Argon2"]
+family = "Argon2"
+ambiguous = ["Argon2"]
+
+# The rest are for BouncyCastle's classes, not for names in calls.
+
+[[algorithm]]
+names = ["bcrypt"]
+family = "bcrypt"
+ambiguous = ["bcrypt"]
+
+[[algorithm]]
+names = ["KDF1"]
+family = "KDF1"
+ambiguous = ["KDF1"]
+
+[[algorithm]]
+names = ["KDF2"]
+family = "KDF2"
+ambiguous = ["KDF2"]
+
+[[algorithm]]
+names = ["ConcatKDF"]
+family = "ConcatKDF"
+ambiguous = ["ConcatKDF"]
+
+[[algorithm]]
+names = ["X942KDF"]
+family = "X942KDF"
+ambiguous = ["X942KDF"]
+
+[[algorithm]]
+names = ["PBKDF1"]
+family = "PBKDF1"
+ambiguous = ["PBKDF1"]
+
+[[algorithm]]
+names = ["PKCS12KDF"]
+family = "PKCS12KDF"
+ambiguous = ["PKCS12KDF"]
+
+[[algorithm]]
+names = ["EVP_BytesToKey"]
+family = "EVP_BytesToKey"
+ambiguous = ["EVP_BytesToKey"]
+
+[[algorithm]]
+names = ["MGF1"]
+family = "MGF1"
+ambiguous = ["MGF1"]
 
 # Curves.
 #
