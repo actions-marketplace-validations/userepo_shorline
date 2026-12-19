@@ -6,6 +6,10 @@
 //! API than the baseline lists. Line numbers do not count, so code that
 //! moves within its file is not new.
 //!
+//! A use counts as listed only where the baseline gave it the verdict it
+//! has now, or a worse one. One that a later version of Shorline rates
+//! worse is new, though the code did not change.
+//!
 //! Only calls are uses. A key built from bytes is listed in a CBOM as a
 //! component of its own, which a baseline leaves out: the gate does not
 //! count keys, so none is new and none is gone. A call that selects a
@@ -15,6 +19,7 @@
 //! again, and lets a new one at its place pass. Those leftover uses are
 //! counted, so a report can say how many there are.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
@@ -49,23 +54,21 @@ pub(crate) struct Place {
     pub(crate) symbol: Option<String>,
 }
 
-/// What an earlier CBOM lists at one place.
-#[derive(Debug, Default)]
+/// An occurrence an earlier CBOM lists at one place.
+#[derive(Debug)]
 struct Listed {
-    /// Its occurrences there.
-    count: usize,
-    /// Those of them in an asset a call was seen for. Each of the others
-    /// is a name constant, whose place no call has.
-    calls: usize,
-    /// The most urgent verdict among the assets they belong to; `None`
-    /// when the CBOM gives none this version knows.
+    /// The verdict of the asset it belongs to; `None`, which is under every
+    /// verdict, when the CBOM gives none this version knows.
     verdict: Option<Verdict>,
+    /// Whether a call was seen for that asset. If not, the occurrence is a
+    /// name constant, whose place no call has.
+    has_calls: bool,
 }
 
 /// The uses an earlier CBOM lists.
 #[derive(Debug)]
 pub(crate) struct Baseline {
-    uses: BTreeMap<Place, Listed>,
+    uses: BTreeMap<Place, Vec<Listed>>,
     /// The version of Shorline that wrote it, if it says.
     pub(crate) version: Option<String>,
 }
@@ -83,14 +86,21 @@ type Occurrence<'a> = (
     Option<&'a str>,
 );
 
-/// A place with more uses than the baseline lists.
+/// A place with more uses than the baseline lists with their verdict or a
+/// worse one.
 #[derive(Debug)]
 pub(crate) struct NewUse {
     pub(crate) place: Place,
     /// The uses this scan found there.
     pub(crate) now: usize,
-    /// The uses the baseline lists there.
+    /// Those of them the baseline lists, with their verdict or a worse one.
     pub(crate) before: usize,
+    /// The other uses the baseline lists there with a verdict this version
+    /// knows. Each has a milder verdict than every new one.
+    pub(crate) milder: usize,
+    /// The uses the baseline lists there with no verdict this version
+    /// knows. None of them counts as listed.
+    pub(crate) unrated: usize,
     /// The lines of this scan's uses there.
     pub(crate) lines: Vec<u32>,
 }
@@ -153,7 +163,7 @@ impl Baseline {
             bail!("it is not a CBOM Shorline wrote: no tool in it is named shorline");
         };
 
-        let mut uses: BTreeMap<Place, Listed> = BTreeMap::new();
+        let mut uses: BTreeMap<Place, Vec<Listed>> = BTreeMap::new();
         for component in document.components {
             if component.kind != "cryptographic-asset" {
                 continue;
@@ -185,11 +195,13 @@ impl Baseline {
                     algorithm: component.name.clone(),
                     symbol: occurrence.symbol,
                 };
-                let listed = uses.entry(place).or_default();
-                listed.count = listed.count.saturating_add(1);
-                listed.calls = listed.calls.saturating_add(usize::from(has_calls));
-                listed.verdict = listed.verdict.max(verdict);
+                uses.entry(place)
+                    .or_default()
+                    .push(Listed { verdict, has_calls });
             }
+        }
+        for listed in uses.values_mut() {
+            listed.sort_by_key(|listed| Reverse(listed.verdict));
         }
         Ok(Self {
             uses,
@@ -198,39 +210,51 @@ impl Baseline {
     }
 
     /// The places where `findings` have more calls with the verdict
-    /// `threshold`, or a more urgent one, than the baseline lists.
+    /// `threshold`, or a more urgent one, than the baseline lists with the
+    /// same verdict or a more urgent one.
     ///
     /// Calls are counted as a CBOM lists them: two of one algorithm and
-    /// API on the same line, with the same text, are one.
+    /// API on the same line, with the same text, are one. It has the more
+    /// urgent of their verdicts.
     pub(crate) fn new_uses(
         &self,
         findings: &[Finding],
         policy: &Policy,
         threshold: Verdict,
     ) -> Vec<NewUse> {
-        let mut found: BTreeMap<Place, BTreeSet<Call<'_>>> = BTreeMap::new();
+        let mut found: BTreeMap<Place, BTreeMap<Call<'_>, Verdict>> = BTreeMap::new();
         for finding in findings {
+            let verdict = policy.verdict_of(finding);
             if !matches!(
                 finding.kind,
                 FindingKind::SourceCall | FindingKind::Protocol
-            ) || policy.verdict_of(finding) < threshold
+            ) || verdict < threshold
             {
                 continue;
             }
             found
                 .entry(place_of(finding))
                 .or_default()
-                .insert((line_of(finding), finding.snippet.as_deref()));
+                .entry((line_of(finding), finding.snippet.as_deref()))
+                .and_modify(|worst| *worst = verdict.max(*worst))
+                .or_insert(verdict);
         }
         found
             .into_iter()
             .filter_map(|(place, calls)| {
-                let before = self.uses.get(&place).map_or(0, |listed| listed.count);
-                let lines: BTreeSet<u32> = calls.iter().filter_map(|&(line, _)| line).collect();
+                let listed = self.uses.get(&place).map_or(&[][..], Vec::as_slice);
+                let before = count_listed(calls.values().copied(), listed);
+                let unrated = listed
+                    .iter()
+                    .filter(|listed| listed.verdict.is_none())
+                    .count();
+                let lines: BTreeSet<u32> = calls.keys().filter_map(|&(line, _)| line).collect();
                 (calls.len() > before).then(|| NewUse {
                     place,
                     now: calls.len(),
                     before,
+                    milder: listed.len().saturating_sub(before).saturating_sub(unrated),
+                    unrated,
                     lines: lines.into_iter().collect(),
                 })
             })
@@ -247,14 +271,18 @@ impl Baseline {
     /// does not say which of its occurrences is which.
     ///
     /// Occurrences are counted as the CBOM lists them, name constants
-    /// too, so that a place the code still has adds nothing.
+    /// too, so that a place the code still has adds nothing, whatever its
+    /// verdict is now.
     pub(crate) fn headroom(
         &self,
         findings: &[Finding],
+        policy: &Policy,
         threshold: Verdict,
         exclude: &Exclude,
     ) -> usize {
-        let mut now: BTreeMap<Place, BTreeSet<Occurrence<'_>>> = BTreeMap::new();
+        // At each place, the occurrences at the threshold or worse, and the
+        // others.
+        let mut now: BTreeMap<Place, [BTreeSet<Occurrence<'_>>; 2]> = BTreeMap::new();
         for finding in findings {
             if !matches!(
                 finding.kind,
@@ -262,7 +290,13 @@ impl Baseline {
             ) {
                 continue;
             }
-            now.entry(place_of(finding)).or_default().insert((
+            let [at_threshold, under] = now.entry(place_of(finding)).or_default();
+            let occurrences = if policy.verdict_of(finding) >= threshold {
+                at_threshold
+            } else {
+                under
+            };
+            occurrences.insert((
                 finding.algorithm.as_ref(),
                 &finding.parameters,
                 finding.resolved_primitive(),
@@ -272,16 +306,44 @@ impl Baseline {
         }
         self.uses
             .iter()
-            .filter(|(place, listed)| {
-                listed.verdict.is_some_and(|verdict| verdict >= threshold)
-                    && !exclude.matches_file(Path::new(&place.path))
-            })
+            .filter(|(place, _)| !exclude.matches_file(Path::new(&place.path)))
             .map(|(place, listed)| {
-                let found = now.get(place).map_or(0, BTreeSet::len);
-                listed.calls.saturating_sub(found)
+                let (at_threshold, under): (Vec<&Listed>, Vec<&Listed>) = listed
+                    .iter()
+                    .partition(|listed| listed.verdict >= Some(threshold));
+                let calls = at_threshold.iter().filter(|listed| listed.has_calls);
+                let [still_at_threshold, now_under] = now
+                    .get(place)
+                    .map_or([0, 0], |found| found.each_ref().map(BTreeSet::len));
+                // More uses under the threshold than were listed there: the
+                // code still has them, with a milder verdict than before.
+                let got_milder = now_under.saturating_sub(under.len());
+                calls
+                    .count()
+                    .saturating_sub(still_at_threshold)
+                    .saturating_sub(got_milder)
             })
             .fold(0, usize::saturating_add)
     }
+}
+
+/// How many calls with `verdicts` are among the uses `listed`, the most
+/// urgent first, each with the call's verdict or a more urgent one.
+fn count_listed(verdicts: impl Iterator<Item = Verdict>, listed: &[Listed]) -> usize {
+    let mut verdicts: Vec<Verdict> = verdicts.collect();
+    verdicts.sort_by_key(|&verdict| Reverse(verdict));
+    // Each call, the most urgent first, takes the most urgent use left, if
+    // that covers it. If not, no use does, and the use stays for a milder
+    // call.
+    let mut listed = listed.iter().peekable();
+    verdicts
+        .into_iter()
+        .filter(|&verdict| {
+            listed
+                .next_if(|listed| listed.verdict >= Some(verdict))
+                .is_some()
+        })
+        .count()
 }
 
 /// The place where a CBOM lists `finding`.
@@ -378,7 +440,7 @@ struct OccurrenceIn {
 #[cfg(test)]
 mod tests {
     use shorline_cbom::{BomOptions, write_cyclonedx_json};
-    use shorline_core::{Confidence, Location, Protocol, RuleId};
+    use shorline_core::{Confidence, Digest, Location, Protocol, RuleId};
 
     use super::*;
 
@@ -405,7 +467,7 @@ mod tests {
 
     /// How many occurrences the baseline lists, at every place.
     fn listed(baseline: &Baseline) -> usize {
-        baseline.uses.values().map(|listed| listed.count).sum()
+        baseline.uses.values().map(Vec::len).sum()
     }
 
     fn new_counts(baseline: &Baseline, findings: &[Finding]) -> Vec<(String, usize)> {
@@ -623,8 +685,9 @@ mod tests {
         ]);
         let baseline = baseline_of(&all);
         let none = Exclude::new(&[] as &[String]).unwrap();
-        let headroom =
-            |findings: &[Finding], threshold| baseline.headroom(findings, threshold, &none);
+        let headroom = |findings: &[Finding], threshold| {
+            baseline.headroom(findings, &Policy::default(), threshold, &none)
+        };
 
         // The same code, moved or not, has none; a name constant the code
         // still has adds nothing.
@@ -651,7 +714,7 @@ mod tests {
         // Files the scan leaves out are not counted.
         let tests = Exclude::new(&["/a/Keys.java".to_owned(), "Sums.java".to_owned()]).unwrap();
         assert_eq!(
-            baseline.headroom(&[], Verdict::QuantumVulnerable, &tests),
+            baseline.headroom(&[], &Policy::default(), Verdict::QuantumVulnerable, &tests),
             1
         );
     }
@@ -667,45 +730,192 @@ mod tests {
         assert_eq!(listed(&baseline), 2);
         let none = Exclude::new(&[] as &[String]).unwrap();
         assert_eq!(
-            baseline.headroom(&findings, Verdict::QuantumVulnerable, &none),
+            baseline.headroom(
+                &findings,
+                &Policy::default(),
+                Verdict::QuantumVulnerable,
+                &none
+            ),
             0
         );
         assert_eq!(
-            baseline.headroom(&findings[..1], Verdict::QuantumVulnerable, &none),
+            baseline.headroom(
+                &findings[..1],
+                &Policy::default(),
+                Verdict::QuantumVulnerable,
+                &none
+            ),
             1
         );
     }
 
-    #[test]
-    fn a_place_in_two_assets_takes_the_more_urgent_verdict() {
-        let component = |verdict: &str| {
-            format!(
-                r#"{{"type": "cryptographic-asset", "name": "RSA",
-                    "properties": [{{"name": "shorline:rule", "value": "java/jca/test"}},
-                                   {{"name": "shorline:verdict", "value": "{verdict}"}}],
-                    "evidence": {{"occurrences": [
-                        {{"location": "a/Keys.java", "symbol": "Cipher.getInstance"}}]}}}}"#
-            )
+    /// A baseline that lists `MD5withRSA` at one place, in an asset for each
+    /// of `verdicts`.
+    fn baseline_listing(verdicts: &[&str]) -> Baseline {
+        let assets: Vec<String> = verdicts
+            .iter()
+            .map(|verdict| {
+                format!(
+                    r#"{{"type": "cryptographic-asset", "name": "MD5withRSA",
+                        "properties": [{{"name": "shorline:rule", "value": "java/jca/test"}},
+                                       {{"name": "shorline:verdict", "value": "{verdict}"}}],
+                        "evidence": {{"occurrences": [
+                            {{"location": "a/Keys.java", "symbol": "Signature.getInstance"}}]}}}}"#
+                )
+            })
+            .collect();
+        let text = format!(
+            r#"{{"bomFormat": "CycloneDX",
+                "metadata": {{"tools": {{"components": [{{"name": "shorline"}}]}}}},
+                "components": [{}]}}"#,
+            assets.join(", ")
+        );
+        Baseline::parse(text.as_bytes()).unwrap()
+    }
+
+    /// A call at the place of [`baseline_listing`], of an algorithm with the
+    /// same name and the verdict `verdict`.
+    fn call_rated(verdict: Verdict, line: u32) -> Finding {
+        let name = "MD5withRSA".to_owned();
+        let over = |hash| Parameters::default().with_digest(Digest::new(hash));
+        let (algorithm, parameters) = match verdict {
+            Verdict::WeakNow => (Algorithm::Rsa, over(Algorithm::Md5)),
+            Verdict::QuantumVulnerable => {
+                (Algorithm::Rsa, over(Algorithm::Other("MD5".to_owned())))
+            }
+            _ => (Algorithm::Other(name.clone()), Parameters::default()),
         };
+        let finding = call(algorithm, "a/Keys.java", line, "Signature.getInstance")
+            .with_parameters(parameters);
+        assert_eq!(asset_name(&finding), name);
+        assert_eq!(Policy::default().verdict_of(&finding), verdict);
+        finding
+    }
+
+    #[test]
+    fn a_use_counts_as_listed_with_its_verdict_or_a_worse_one() {
+        const UNKNOWN: Verdict = Verdict::Unknown;
+        const QUANTUM: Verdict = Verdict::QuantumVulnerable;
+        const WEAK: Verdict = Verdict::WeakNow;
         let none = Exclude::new(&[] as &[String]).unwrap();
-        for (first, second) in [
-            ("quantum-vulnerable", "fine"),
-            ("fine", "quantum-vulnerable"),
+        // The verdicts listed, those of the calls now, the gate's level,
+        // the numbers of a new use (now, before, milder, unrated), and the
+        // headroom.
+        for (listed, now, threshold, new, headroom) in [
+            // The same verdict, and a milder one than is listed.
+            (
+                &["quantum-vulnerable"][..],
+                &[QUANTUM][..],
+                QUANTUM,
+                None,
+                0,
+            ),
+            (&["weak-now"], &[QUANTUM], QUANTUM, None, 0),
+            (&["weak-now"], &[UNKNOWN], QUANTUM, None, 0),
+            // A worse one, at either level.
+            (&["fine"], &[WEAK], QUANTUM, Some((1, 0, 1, 0)), 0),
+            (&["unknown"], &[QUANTUM], QUANTUM, Some((1, 0, 1, 0)), 0),
+            (
+                &["quantum-vulnerable"],
+                &[WEAK],
+                QUANTUM,
+                Some((1, 0, 1, 0)),
+                0,
+            ),
+            (
+                &["quantum-vulnerable"],
+                &[WEAK],
+                WEAK,
+                Some((1, 0, 1, 0)),
+                0,
+            ),
+            // Worse, but under the gate's level.
+            (&["unknown"], &[QUANTUM], WEAK, None, 0),
+            // A verdict this version does not know covers no use.
+            (&["broken"], &[QUANTUM], QUANTUM, Some((1, 0, 0, 1)), 0),
+            (
+                &["weak-now", "broken", "unknown"],
+                &[WEAK, WEAK, WEAK],
+                QUANTUM,
+                Some((3, 1, 1, 1)),
+                0,
+            ),
+            (&[], &[QUANTUM], QUANTUM, Some((1, 0, 0, 0)), 0),
+            // Several: each listed use covers one call, in any order.
+            (
+                &["quantum-vulnerable", "weak-now"],
+                &[QUANTUM, WEAK],
+                QUANTUM,
+                None,
+                0,
+            ),
+            (
+                &["weak-now", "quantum-vulnerable"],
+                &[WEAK, WEAK],
+                QUANTUM,
+                Some((2, 1, 1, 0)),
+                0,
+            ),
+            (
+                &["quantum-vulnerable", "quantum-vulnerable"],
+                &[WEAK, QUANTUM],
+                QUANTUM,
+                Some((2, 1, 1, 0)),
+                0,
+            ),
+            (
+                &["fine", "weak-now", "unknown"],
+                &[QUANTUM, QUANTUM],
+                QUANTUM,
+                Some((2, 1, 2, 0)),
+                0,
+            ),
+            // Uses removed: only one listed at the level lets another pass.
+            (&["quantum-vulnerable", "fine"], &[], QUANTUM, None, 1),
+            (&["quantum-vulnerable", "weak-now"], &[], QUANTUM, None, 2),
+            (&["quantum-vulnerable", "weak-now"], &[], WEAK, None, 1),
+            (&["broken"], &[], QUANTUM, None, 0),
+            // The one left is the one listed under the level.
+            (&["weak-now", "unknown"], &[UNKNOWN], QUANTUM, None, 1),
+            (&["weak-now", "unknown"], &[WEAK], QUANTUM, None, 0),
+            // The one left has a milder verdict now.
+            (&["weak-now", "weak-now"], &[UNKNOWN], QUANTUM, None, 1),
         ] {
-            let text = format!(
-                r#"{{"bomFormat": "CycloneDX",
-                    "metadata": {{"tools": {{"components": [{{"name": "shorline"}}]}}}},
-                    "components": [{}, {}]}}"#,
-                component(first),
-                component(second)
-            );
-            let baseline = Baseline::parse(text.as_bytes()).unwrap();
+            let baseline = baseline_listing(listed);
+            let findings: Vec<Finding> = (1_u32..)
+                .zip(now)
+                .map(|(line, &verdict)| call_rated(verdict, line))
+                .collect();
+            let policy = Policy::default();
+            let numbers: Vec<(usize, usize, usize, usize)> = baseline
+                .new_uses(&findings, &policy, threshold)
+                .iter()
+                .map(|new| (new.now, new.before, new.milder, new.unrated))
+                .collect();
+            let case = format!("{listed:?}, then {now:?}, at {threshold}");
+            assert_eq!(numbers, Vec::from_iter(new), "{case}");
             assert_eq!(
-                baseline.headroom(&[], Verdict::QuantumVulnerable, &none),
-                2,
-                "{first}, {second}"
+                baseline.headroom(&findings, &policy, threshold, &none),
+                headroom,
+                "{case}"
             );
         }
+    }
+
+    #[test]
+    fn one_call_with_two_verdicts_has_the_worse() {
+        // As two findings of one call, on one line, with the same text.
+        let both = [
+            call_rated(Verdict::WeakNow, 7),
+            call_rated(Verdict::QuantumVulnerable, 7),
+        ];
+        let new = |listed: &[Finding], now: &[Finding]| new_counts(&baseline_of(listed), now);
+        let one_new = [("a/Keys.java".to_owned(), 1)];
+        assert_eq!(new(&both, &both), []);
+        assert_eq!(new(&both[..1], &both), []);
+        assert_eq!(new(&both[1..], &both), one_new);
+        let reversed = [both[1].clone(), both[0].clone()];
+        assert_eq!(new(&both[1..], &reversed), one_new);
     }
 
     #[test]
@@ -864,7 +1074,9 @@ mod tests {
         );
         // A retired version the code no longer has is left over.
         let none = Exclude::new(&[] as &[String]).unwrap();
-        let gone = |findings: &[Finding]| baseline.headroom(findings, Verdict::WeakNow, &none);
+        let gone = |findings: &[Finding]| {
+            baseline.headroom(findings, &Policy::default(), Verdict::WeakNow, &none)
+        };
         assert_eq!(gone(&before), 0);
         assert_eq!(gone(&before[1..]), 1);
         assert_eq!(gone(&before[..2]), 0);
@@ -891,6 +1103,9 @@ mod tests {
         );
         // And keys removed leave no room for a new use.
         let none = Exclude::new(&[] as &[String]).unwrap();
-        assert_eq!(baseline.headroom(&keys(), Verdict::Fine, &none), 0);
+        assert_eq!(
+            baseline.headroom(&keys(), &Policy::default(), Verdict::Fine, &none),
+            0
+        );
     }
 }

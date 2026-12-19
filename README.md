@@ -78,7 +78,7 @@ shorline scan path/to/project --cbom cbom.cdx.json
 | `--fail-on weak-now` | Fails the scan if a call uses an algorithm that is weak now, or a retired version of TLS. |
 | `--fail-on quantum-vulnerable` | Fails the scan if a call uses one that is quantum-vulnerable or weak now. |
 | `--fail-on-skipped` | Fails the scan if a file or directory was skipped, or a Java file has syntax errors. |
-| `--baseline <file>` | With `--fail-on`, fails only on uses that this earlier CBOM does not list. Without `--fail-on` it is an error. See below. |
+| `--baseline <file>` | With `--fail-on`, fails only on uses that this earlier CBOM does not list, or lists with a milder verdict. Without `--fail-on` it is an error. See below. |
 
 `--cbom`, `--sarif` and `--markdown` each replace their file, and each needs a file of its own. One of them may be `-`, which writes to standard output in place of the table. Use that to add the table to a GitHub job summary:
 
@@ -119,9 +119,10 @@ shorline scan --fail-on quantum-vulnerable --baseline shorline-baseline.cdx.json
 ```
 
 - **New:** a file has more calls of an algorithm through one API, such as RSA through `KeyPairGenerator.getInstance`, than the baseline lists for it. A retired version of TLS counts as an algorithm does. Lines do not count, so code that moves within its file is not new. Calls are counted as the CBOM lists them, so two calls on one line are one when their source text there reads the same, where the table counts two. That text leaves out what can hold a secret, so `load("a")` and `load("b")` read the same.
+- **Verdicts:** a use counts as listed only when the baseline gave it the verdict it has now, or a worse one. One listed with a milder verdict is new, though the code is the same. So the gate reports a use that an update of Shorline rates worse, as `1 use where the baseline has 1 with a milder verdict`. A use listed with no verdict this version knows, as a baseline from a later Shorline may hold, is new too.
 - **Reported:** each place with new uses, a file, an algorithm and an API, goes to standard error and to the `--markdown` summary with its lines. Both name the first 100 places, and the summary stops sooner if they are long. When nothing is new, both say so. The table and the other outputs still list every use.
 - **Keys:** a key built from bytes is not a use. The baseline does not count it, so a key is never new.
-- **Limits:** a renamed or moved file counts as new. A Shorline update that finds calls it did not read before, or names an algorithm more exactly, can make old uses look new, so Shorline warns when another version wrote the baseline. In either case, write the baseline again.
+- **Limits:** a renamed or moved file counts as new. A Shorline update that finds calls it did not read before, names an algorithm more exactly or rates one worse makes old uses new, so Shorline warns when another version wrote the baseline. In either case, look at what is new, then write the baseline again.
 - **Removed uses:** a use removed from the code stays in the baseline, and a new use at its place passes until the baseline is written again. Standard error and the summary say how many such uses the baseline lists at the gate's verdict or worse, leaving out files that `--exclude` matches. A removed name constant counts too when calls use its algorithm, as the CBOM lists them together.
 - **Updating:** `--baseline` and `--cbom` may name the same file. The run is gated by the old baseline, then writes the new one over it, even when the gate fails. That accepts every use it found, so do it on purpose, not in every run.
 - **The file:** a CBOM that Shorline wrote, of at most 64 MiB. Anything else is an error. `--sarif` and `--markdown` may not name it.

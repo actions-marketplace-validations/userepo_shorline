@@ -71,7 +71,8 @@ pub(crate) struct Run<'a> {
     pub(crate) skipped: usize,
     /// Why the build gate fails; empty when it passes or is off.
     pub(crate) failures: &'a [String],
-    /// The places with uses the baseline does not list.
+    /// The places with uses the baseline does not list, or lists with a
+    /// milder verdict.
     pub(crate) new_uses: &'a [NewUse],
     /// When the gate has a baseline, how many uses it lists at the gate's
     /// verdict or worse that the code no longer has.
@@ -404,9 +405,28 @@ pub(crate) fn describe_new_use(new_use: &NewUse, code: impl Fn(&str) -> String) 
         line.push_str(" through ");
         line.push_str(&code(&shown_algorithm(symbol)));
     }
-    let before = match new_use.before {
-        0 => "none".to_owned(),
-        before => before.to_string(),
+    // What the baseline lists there: the uses that count as listed, then
+    // those that do not, by why.
+    let mut listed = Vec::new();
+    if new_use.before > 0 {
+        listed.push(new_use.before.to_string());
+    }
+    for (count, why) in [
+        (new_use.milder, "with a milder verdict"),
+        (
+            new_use.unrated,
+            "with no verdict this version of Shorline knows",
+        ),
+    ] {
+        if count > 0 {
+            let more = if listed.is_empty() { "" } else { " more" };
+            listed.push(format!("{count}{more} {why}"));
+        }
+    }
+    let before = if listed.is_empty() {
+        "none".to_owned()
+    } else {
+        listed.join(", and ")
     };
     // Writing to a `String` does not fail.
     let _ = write!(
@@ -780,6 +800,8 @@ Files scanned: 5, skipped: 2.
             },
             now: lines.len().max(1),
             before,
+            milder: 0,
+            unrated: 0,
             lines,
         }
     }
@@ -802,6 +824,36 @@ Files scanned: 5, skipped: 2.
             describe_new_use(&new_use("a/Keys.java", None, Vec::new(), 0), plain),
             "a/Keys.java: RSA, 1 use where the baseline has none"
         );
+        for (before, milder, unrated, text) in [
+            (0, 1, 0, "1 with a milder verdict"),
+            (2, 1, 0, "2, and 1 more with a milder verdict"),
+            (0, 0, 3, "3 with no verdict this version of Shorline knows"),
+            (
+                1,
+                0,
+                2,
+                "1, and 2 more with no verdict this version of Shorline knows",
+            ),
+            (
+                0,
+                1,
+                1,
+                "1 with a milder verdict, and 1 more with no verdict this version of Shorline \
+                 knows",
+            ),
+        ] {
+            let new_use = NewUse {
+                milder,
+                unrated,
+                ..new_use("a/Keys.java", None, vec![3, 5, 8], before)
+            };
+            assert_eq!(
+                describe_new_use(&new_use, plain),
+                format!(
+                    "a/Keys.java: RSA, 3 uses where the baseline has {text}, on lines 3, 5 and 8"
+                )
+            );
+        }
         assert_eq!(
             describe_new_use(
                 &new_use("a\n##[error]/K.java", api, vec![1], 0),
@@ -887,6 +939,8 @@ Files scanned: 5, skipped: 2.
                 },
                 now: 2000,
                 before: 0,
+                milder: 0,
+                unrated: 0,
                 lines: (1..=2000).collect(),
             })
             .collect();
