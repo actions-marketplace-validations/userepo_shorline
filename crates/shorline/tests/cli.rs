@@ -1359,6 +1359,41 @@ fn a_file_name_starts_no_line_of_the_log() {
 }
 
 #[test]
+fn an_hmac_over_sha1_is_noted_and_fails_no_gate() {
+    let root = fresh_tree("cli-sha1-note");
+    fs::write(
+        root.join("Macs.java"),
+        "class Macs { void a() throws Exception { javax.crypto.Mac.getInstance(\"HmacSHA1\"); } }\n",
+    )
+    .unwrap();
+    let baseline = baseline_of(&root, "cli-sha1-note");
+    let bom = fs::read_to_string(&baseline).unwrap();
+    assert!(bom.contains("\"shorline:nist-note\""), "{bom}");
+
+    let gate = ["--fail-on", "quantum-vulnerable"];
+    let (code, stdout, stderr) = run(&root, &gate);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+Found no call to a quantum-vulnerable, weak or unknown algorithm.
+
+Also found: 1 algorithm with no known problem.
+Of the algorithms with no known problem, 1 uses SHA-1, which NIST retires by the end of 2030.
+"
+    );
+    // A baseline that holds the note is read as any other.
+    let (code, _, stderr) = run(
+        &root,
+        &[&gate[..], &["--baseline", baseline.to_str().unwrap()]].concat(),
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    let (code, stdout, stderr) = run(&root, &["--sarif", "-"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(sarif_results(&stdout), []);
+}
+
+#[test]
 fn a_key_built_from_bytes_is_listed_and_fails_no_gate() {
     let root = fresh_tree("cli-key-material");
     let keys = |count: usize| {

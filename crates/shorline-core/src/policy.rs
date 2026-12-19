@@ -26,6 +26,10 @@ pub enum Verdict {
 /// The dates NIST IR 8547 gives the quantum-vulnerable algorithms it lists.
 const TRANSITION_DATES: &str = "deprecated after 2030, disallowed after 2035 (NIST IR 8547)";
 
+/// What NIST's notice of December 2022 says of SHA-1, in all applications.
+/// It leaves one use open after that: handling data protected before.
+const SHA1_RETIREMENT: &str = "NIST retires SHA-1 by the end of 2030.";
+
 impl Verdict {
     /// The NIST IR 8547 transition dates for most algorithms with this verdict.
     ///
@@ -165,6 +169,42 @@ impl Policy {
             return Some(Concern::Weak(cipher.clone()));
         }
         own
+    }
+
+    /// What NIST says about the hash of a use that is [`Verdict::Fine`].
+    ///
+    /// Collisions do not break an HMAC, PBKDF2, a KDF over a shared secret
+    /// or MGF1 over SHA-1, so such a use is fine. NIST retires SHA-1 there
+    /// too, and this says when. It is a note and changes no verdict. A use
+    /// with any other verdict has none, such as PBKDF1 over SHA-1, and
+    /// neither has one over another hash.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shorline_core::{Algorithm, Digest, Parameters, Policy};
+    ///
+    /// let policy = Policy::default();
+    /// let over_sha1 = Parameters::default().with_digest(Digest::new(Algorithm::Sha1));
+    /// assert_eq!(
+    ///     policy.nist_note(&Algorithm::Hmac, &over_sha1),
+    ///     Some("NIST retires SHA-1 by the end of 2030.")
+    /// );
+    /// // A signature over SHA-1 is weak now, which says more.
+    /// assert_eq!(policy.nist_note(&Algorithm::Rsa, &over_sha1), None);
+    /// ```
+    #[must_use]
+    pub fn nist_note(
+        &self,
+        algorithm: &Algorithm,
+        parameters: &Parameters,
+    ) -> Option<&'static str> {
+        let uses_sha1 = parameters
+            .digest
+            .as_ref()
+            .is_some_and(|digest| digest.algorithm == Algorithm::Sha1);
+        (uses_sha1 && self.verdict(Some(algorithm), parameters) == Verdict::Fine)
+            .then_some(SHA1_RETIREMENT)
     }
 
     /// Classifies the protocol a call selects; `None` when its name could
@@ -569,6 +609,60 @@ mod tests {
         assert_eq!(concern(other(), plain()), None);
         assert_eq!(policy.verdict(Some(&other()), &md5()), Verdict::WeakNow);
         assert_eq!(policy.verdict(Some(&other()), &plain()), Verdict::Unknown);
+    }
+
+    #[test]
+    fn only_a_fine_use_of_sha1_has_a_note() {
+        let policy = Policy::default();
+        let over = |hash: Algorithm| Parameters::default().with_digest(Digest::new(hash));
+        let sha1 = || over(Algorithm::Sha1);
+        let keyed_by = |derivation| sha1().with_derivation(derivation);
+        for (algorithm, parameters) in [
+            (Algorithm::Hmac, sha1()),
+            (Algorithm::Hkdf, sha1()),
+            (Algorithm::Kdf1, sha1()),
+            (Algorithm::Kdf2, sha1()),
+            (Algorithm::ConcatKdf, sha1()),
+            (Algorithm::X942Kdf, sha1()),
+            (Algorithm::Pbkdf2, sha1()),
+            (Algorithm::Mgf1, sha1()),
+            (Algorithm::Aes, keyed_by(KeyDerivation::Pbkdf2)),
+        ] {
+            assert_eq!(
+                policy.nist_note(&algorithm, &parameters),
+                Some(SHA1_RETIREMENT),
+                "{algorithm}"
+            );
+        }
+        for (algorithm, parameters) in [
+            // These alert: for the hash, the cipher, or a quantum computer.
+            (Algorithm::Sha1, Parameters::default()),
+            (Algorithm::Hmac, over(Algorithm::Md4)),
+            (Algorithm::Rsa, sha1()),
+            (Algorithm::Pbkdf1, sha1()),
+            (Algorithm::Pkcs12Kdf, sha1()),
+            (Algorithm::EvpBytesToKey, sha1()),
+            (Algorithm::Des, keyed_by(KeyDerivation::Pbkdf2)),
+            (Algorithm::Ecdh, sha1().with_kdf(Kdf::X963)),
+            // Nothing is known of the algorithm.
+            (
+                Algorithm::Other("X".to_owned()),
+                keyed_by(KeyDerivation::Pbkdf2),
+            ),
+            // No hash is named, or none is used.
+            (Algorithm::Pbkdf2, Parameters::default()),
+            (Algorithm::Aes, Parameters::default()),
+            // NIST never approved MD5, so it has no date for it.
+            (Algorithm::Hmac, over(Algorithm::Md5)),
+            // The note is on SHA-1 alone.
+            (Algorithm::Hmac, over(Algorithm::Sha2)),
+        ] {
+            assert_eq!(
+                policy.nist_note(&algorithm, &parameters),
+                None,
+                "{algorithm} {parameters:?}"
+            );
+        }
     }
 
     #[test]

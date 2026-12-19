@@ -227,11 +227,12 @@ Each algorithm is a component of type `cryptographic-asset`. Its `evidence` list
 | --- | --- |
 | `shorline:verdict` | `fine`, `quantum-vulnerable`, `weak-now` or `unknown` |
 | `shorline:nist-transition` | on quantum-vulnerable assets, what NIST says about the end of the algorithm's use: its transition dates; for DSA, that NIST no longer approves it for new signatures; for ElGamal, DHIES, ECIES, ECNR and SM2, that NIST does not approve them |
+| `shorline:nist-note` | on `fine` algorithms that use SHA-1, such as an HMAC: when NIST retires SHA-1. Not on keys |
 | `shorline:confidence` | `high` when a call, or the code that builds a key, names the algorithm, `default` when it names it as a default that other code can change, `medium` when it names none, `low` when only a constant or a library declaration was seen; the highest across every place |
 | `shorline:rule` | the rule that matched, once per rule |
 | `shorline:scope` | on libraries: each Maven scope or Gradle configuration the library is declared in, such as `compile`, `implementation` or `runtimeClasspath`; in a Gradle script, other calls given coordinates count too, such as `force` |
 
-Keys built from bytes are components of type `cryptographic-asset` too, with the asset type `related-crypto-material` in place of `algorithm`: one for each algorithm the keys are for, at each size. Such a component is named `AES key`, or `AES key, 128 bits` where the code shows the size. Its `relatedCryptoMaterialProperties` give the type `secret-key` and, when known, the `size` in bits. It has the same properties, with the verdict of the algorithm the key is for, and does not refer to that algorithm's component. In the source text, the bytes of a key stay only when they are a plain name, as in `new SecretKeySpec(keyBytes, "AES")`.
+Keys built from bytes are components of type `cryptographic-asset` too, with the asset type `related-crypto-material` in place of `algorithm`: one for each algorithm the keys are for, at each size. Such a component is named `AES key`, or `AES key, 128 bits` where the code shows the size. Its `relatedCryptoMaterialProperties` give the type `secret-key` and, when known, the `size` in bits. It has the same properties, except `shorline:nist-note`, with the verdict of the algorithm the key is for, and does not refer to that algorithm's component. In the source text, the bytes of a key stay only when they are a plain name, as in `new SecretKeySpec(keyBytes, "AES")`.
 
 Protocols are components of type `cryptographic-asset` with the asset type `protocol`: one for each version, such as `TLS 1.2`, or `TLS` where the name gives none. A call whose name Shorline cannot read is listed under `unknown protocol`. Their `protocolProperties` give the `version` when known, and the type: `tls` for TLS and for `SSL` with no version, `other` for SSL 2.0, SSL 3.0, DTLS and any name Shorline does not know, and `unknown` for a name it cannot read. They have the same properties, with the verdict `weak-now` for a retired version and `unknown` for any other.
 
@@ -260,6 +261,8 @@ HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. The same g
 - PBKDF2, which uses HMAC, by name or as BouncyCastle's `PKCS5S2ParametersGenerator`.
 - A key-derivation function that turns a shared secret into a key: HKDF, KDF1, KDF2, the concatenation KDF and BouncyCastle's `DHKEKGenerator` and `ECDHKEKGenerator`, or the one inside `ECDHwithSHA1KDF`, SM2 encryption or `ECIES`, which BouncyCastle runs with SHA-1 unless the name gives another hash.
 - The mask generator `MGF1BytesGenerator`, and `HMacDSAKCalculator`, which runs an HMAC.
+
+NIST retires SHA-1 for these uses too, by the end of 2030. An algorithm that uses SHA-1 and is `fine` carries that as a note, not an alert: in the CBOM as `shorline:nist-note`, and in a line under the table that counts the ones calls use. One seen only in a name constant has the note in the CBOM alone. One over MD5 gets no note, since NIST never approved MD5.
 
 Argon2, scrypt and bcrypt are `fine`. PBKDF1, the derivation of PKCS #12 and OpenSSL's are `unknown` where Shorline cannot read their hash.
 
@@ -305,6 +308,7 @@ Argon2, scrypt and bcrypt are `fine`. PBKDF1, the derivation of PKCS #12 and Ope
 - The parts of integrated encryption built from BouncyCastle's classes. `new IESEngine(...)` is reported as ECIES or DHIES, by the key agreement it is given. Given an agreement built elsewhere, only the agreement is reported, where it is built. The KDF, the MAC and the cipher it is given are reported on their own.
 - BouncyCastle's key-derivation classes that take a MAC: `KDFCounterBytesGenerator`, `KDFFeedbackBytesGenerator` and `KDFDoublePipelineIterationBytesGenerator`. Only the MAC is reported.
 - Algorithms named by an OID, such as `1.2.840.113549.1.1.11`, and some names that only BouncyCastle gives, such as the GOST algorithms. The call is reported, with the verdict `unknown`.
+- The JDK's names for a MAC keyed from a password, such as `HmacPBESHA1` and `PBEWithHmacSHA1`, and its `SslMacMD5` and `SslMacSHA1`. The call is reported, with the verdict `unknown`.
 - The curve of a BouncyCastle EC key: the curve lookup is reported on its own, and the key pair generator as EC with no curve.
 - A key size that the file does not settle: one that a caller passes in, one carried by a parameter spec built elsewhere, or that of a key decoded from bytes. The call is reported as `quantum-vulnerable` with no size, even when the key is under 2048 bits.
 - BouncyCastle curve tables other than `CustomNamedCurves`, `SECNamedCurves`, `NISTNamedCurves` and the two `ECNamedCurveTable` classes. A lookup in another table is not reported.
@@ -317,7 +321,7 @@ Argon2, scrypt and bcrypt are `fine`. PBKDF1, the derivation of PKCS #12 and Ope
 - Keys built with a class other than `SecretKeySpec`, such as `DESKeySpec` or `PBEKeySpec`, and the size of a key whose bytes come from a parameter, a method or another file, or whose length is written other than as a decimal number or a name of one, such as `new byte[128 / 8]` or `new byte[0x10]`. A key's size changes no verdict, and nothing links a key to the calls that use it.
 - The rest of a TLS setup: cipher suites, named groups, signature schemes, and the versions turned on with `setEnabledProtocols` or `setProtocols`. `SSLContext.getDefault()` is not listed either, and neither is a version set in another library, such as Netty or Apache HttpClient.
 - The bare name `PBE`, which SunJCE takes as `PBEWithMD5AndDES`. The call is reported, with the verdict `unknown`.
-- The hash of a bare `PBKDF2`, which BouncyCastle runs with SHA-1. The call is reported as PBKDF2 with no hash. One over a hash Shorline has no family for, such as `PBKDF2WithHmacGOST3411`, is `unknown`.
+- The hash of a bare `PBKDF2`, which BouncyCastle runs with SHA-1. The call is reported as PBKDF2 with no hash, and so without the note on SHA-1. One over a hash Shorline has no family for, such as `PBKDF2WithHmacGOST3411`, is `unknown`.
 - One report for a password-based key named twice: to a `SecretKeyFactory`, then to the `Cipher` that uses the key. Each call is reported, so one use of `PBEWithMD5AndDES` can give two alerts.
 - A library version set by an imported BOM, by a parent POM outside the scanned tree, or by a profile's properties. The library is reported without a version.
 - A Gradle version set by a `platform(...)` BOM, by a property path such as `$versions.bc`, or by any other expression. The library is reported without a version. So is one with a rich version: `{ strictly = "1.78" }` in a catalog, or a block such as `{ version { strictly("1.78") } }` in a script. A `version { … }` block on a catalog library, or on a dependency created in another statement, is not read: the version first written is reported.

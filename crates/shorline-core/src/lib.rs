@@ -4,6 +4,8 @@
 //! cryptography as a [`Finding`]: an algorithm or a [`Protocol`] seen in
 //! source, or a [`Library`] a build file declares. A [`Policy`] gives each
 //! algorithm and protocol a [`Verdict`], and says why as a [`Concern`].
+//! [`Policy::nist_note`] says when NIST retires SHA-1, for a use of it that
+//! is fine.
 //! Writers (the CBOM crate, and the SARIF writer of the command line) take
 //! findings and never look at source files themselves.
 //!
