@@ -17,12 +17,13 @@
 //!
 //! The rules cover the factory methods of the Java Cryptography
 //! Architecture: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`,
-//! `KeyFactory`, `SecretKeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator`
-//! and `KEM`, and the `ECGenParameterSpec` constructor. They also cover
+//! `KeyFactory`, `SecretKeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator`,
+//! `KEM` and `KDF`, and the `ECGenParameterSpec` constructor. They also cover
 //! BouncyCastle's own API: its engines, integrated encryption, modes,
 //! paddings, signers, agreements, key encapsulation, key pair generators,
-//! MACs, digests and curve lookups, built with `new` or with a static
-//! `newInstance()`, and the `JcaContentSignerBuilder` of its PKIX library.
+//! key derivation, MACs, digests and curve lookups, built with `new` or with
+//! a static `newInstance()`, the static methods of its password hashes and
+//! of `DigestFactory`, and the `JcaContentSignerBuilder` of its PKIX library.
 //!
 //! An argument is read when it is a string literal, or a constant, local,
 //! parameter or field the file declares, with the values it can hold

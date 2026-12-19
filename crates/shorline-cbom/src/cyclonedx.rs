@@ -193,6 +193,8 @@ pub enum WriteError {
 ///   transition dates; for DSA, that NIST no longer approves it for new
 ///   signatures; for ElGamal, DHIES, ECIES, ECNR and SM2, that NIST does
 ///   not approve them.
+/// - `shorline:nist-note`: when NIST retires SHA-1, on an algorithm that
+///   uses it and is fine, such as an HMAC. A key carries none.
 /// - `shorline:confidence`: the highest confidence among the findings. A
 ///   component is as certain as its best evidence: one call that names the
 ///   algorithm shows it is in use, whatever weaker sightings join it. So
@@ -204,9 +206,10 @@ pub enum WriteError {
 /// type `secret-key`: one for each algorithm the keys are for, at each
 /// size. Such a component is named after its algorithm, as `AES key`, or
 /// `AES key, 128 bits` where the code shows the size, which is also its
-/// `size`. It carries the same properties as an algorithm, with the
-/// verdict of the algorithm the key is for, and names no component of the
-/// algorithm: the calls that use the key are listed on their own.
+/// `size`. It carries the same properties as an algorithm, except
+/// `shorline:nist-note`, with the verdict of the algorithm the key is for.
+/// It names no component of the algorithm: the calls that use the key are
+/// listed on their own.
 ///
 /// Protocol findings become one component for each protocol and version,
 /// with the asset type `protocol`: `TLS 1.2`, with `1.2` as its `version`.
@@ -470,7 +473,8 @@ fn algorithm_component(
     };
     let bom_ref = unique_ref(ALGORITHM_REFS, &ref_name, used_refs);
     let verdict = policy.verdict(algorithm, parameters);
-    let transition = transition(policy, algorithm, parameters);
+    let nist =
+        transition(policy, algorithm, parameters).or_else(|| note(policy, algorithm, parameters));
     let mut component = Component::new(
         Classification::CryptographicAsset,
         &name,
@@ -484,7 +488,7 @@ fn algorithm_component(
         primitive,
         &sightings.functions,
     ));
-    component.properties = Some(properties(Some(verdict), transition, &sightings));
+    component.properties = Some(properties(Some(verdict), nist, &sightings));
     component.evidence = Some(evidence(sightings.occurrences));
     (bom_ref, component)
 }
@@ -547,7 +551,8 @@ fn protocol_component(
     let verdict = policy.protocol_verdict(protocol);
     let transition = protocol
         .and_then(|protocol| policy.protocol_concern(protocol))
-        .and_then(|concern| concern.nist_transition());
+        .and_then(|concern| concern.nist_transition())
+        .map(transition_property);
     component.properties = Some(properties(Some(verdict), transition, &sightings));
     component.evidence = Some(evidence(sightings.occurrences));
     (bom_ref, component)
@@ -611,24 +616,39 @@ fn transition(
     policy: &Policy,
     algorithm: Option<&Algorithm>,
     parameters: &Parameters,
-) -> Option<&'static str> {
-    policy.concern(algorithm?, parameters)?.nist_transition()
+) -> Option<Property> {
+    let concern = policy.concern(algorithm?, parameters)?;
+    concern.nist_transition().map(transition_property)
+}
+
+fn transition_property(text: &str) -> Property {
+    Property::new("shorline:nist-transition", text)
+}
+
+/// What NIST says about the hash `algorithm` uses, where `policy` rates it
+/// fine.
+fn note(
+    policy: &Policy,
+    algorithm: Option<&Algorithm>,
+    parameters: &Parameters,
+) -> Option<Property> {
+    policy
+        .nist_note(algorithm?, parameters)
+        .map(|text| Property::new("shorline:nist-note", text))
 }
 
 /// What Shorline concluded about an asset or a library, as name and value
-/// pairs.
+/// pairs. `nist` is the property with what NIST says of it.
 fn properties(
     verdict: Option<Verdict>,
-    transition: Option<&str>,
+    nist: Option<Property>,
     sightings: &Sightings<'_>,
 ) -> Properties {
     let mut properties = Vec::new();
     if let Some(verdict) = verdict {
         properties.push(Property::new("shorline:verdict", &verdict.to_string()));
     }
-    if let Some(transition) = transition {
-        properties.push(Property::new("shorline:nist-transition", transition));
-    }
+    properties.extend(nist);
     if let Some(confidence) = sightings.confidence {
         properties.push(Property::new(
             "shorline:confidence",

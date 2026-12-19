@@ -865,6 +865,69 @@ fn with_a_baseline_the_gate_fails_only_on_new_uses() {
 }
 
 #[test]
+fn a_use_the_baseline_lists_with_a_milder_verdict_fails_the_gate() {
+    let root = fresh_tree("cli-baseline-milder");
+    fs::write(root.join("Keys.java"), rsa_calls(2)).unwrap();
+    let baseline = baseline_of(&root, "cli-baseline-milder");
+    let path = baseline.to_str().unwrap();
+    let listed = fs::read_to_string(&baseline).unwrap();
+    let gate = ["--fail-on", "quantum-vulnerable", "--baseline", path];
+
+    // As an earlier version would have listed it, had it not known that a
+    // quantum computer breaks RSA.
+    let verdict = |name: &str| format!("\"value\": \"{name}\"");
+    assert_eq!(
+        listed.matches(&verdict("quantum-vulnerable")).count(),
+        1,
+        "{listed}"
+    );
+    let milder = listed.replace(&verdict("quantum-vulnerable"), &verdict("unknown"));
+    fs::write(&baseline, milder).unwrap();
+    let (code, stdout, stderr) = run(&root, &[&gate[..], &["--markdown", "-"]].concat());
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.ends_with(
+            "\nnew since the baseline: Keys.java: RSA through KeyFactory.getInstance, 2 uses \
+             where the baseline has 2 with a milder verdict, on lines 2 and 3\n\
+             failed: 2 new quantum-vulnerable or weak-now uses (--fail-on quantum-vulnerable, \
+             --baseline)\n"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stdout
+            .contains("2 uses where the baseline has 2 with a milder verdict, on lines 2 and 3\n"),
+        "{stdout}"
+    );
+    // A gate at a level the use is under passes it.
+    let (code, _, stderr) = run(&root, &["--fail-on", "weak-now", "--baseline", path]);
+    assert_eq!(code, Some(0), "{stderr}");
+
+    // One listed with a verdict this version does not know is new too.
+    let unrated = listed.replace(&verdict("quantum-vulnerable"), &verdict("critical"));
+    fs::write(&baseline, unrated).unwrap();
+    let (code, _, stderr) = run(&root, &gate);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "2 uses where the baseline has 2 with no verdict this version of Shorline knows, on \
+             lines 2 and 3\n"
+        ),
+        "{stderr}"
+    );
+
+    // One listed with a worse verdict passes.
+    let worse = listed.replace(&verdict("quantum-vulnerable"), &verdict("weak-now"));
+    fs::write(&baseline, worse).unwrap();
+    let (code, _, stderr) = run(&root, &gate);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.ends_with("\nnothing is new since the baseline\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn standard_error_names_the_first_places_with_new_uses() {
     let root = gated_tree("cli-baseline-many");
     let baseline = baseline_of(&root, "cli-baseline-many");
@@ -1050,7 +1113,9 @@ fn a_baseline_of_another_version_warns_and_can_be_written_again_in_one_run() {
     assert_eq!(code, Some(0), "{stderr}");
     assert!(
         stderr.starts_with(&format!(
-            "warning: the baseline is from Shorline 0.0.1, not {}:",
+            "warning: the baseline is from Shorline 0.0.1, not {}: a call read only now, a name \
+             that changed or a verdict that got worse makes an old use new, so look at what is \
+             new, then write the baseline again",
             env!("CARGO_PKG_VERSION")
         )),
         "{stderr}"
@@ -1356,6 +1421,41 @@ fn a_file_name_starts_no_line_of_the_log() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn an_hmac_over_sha1_is_noted_and_fails_no_gate() {
+    let root = fresh_tree("cli-sha1-note");
+    fs::write(
+        root.join("Macs.java"),
+        "class Macs { void a() throws Exception { javax.crypto.Mac.getInstance(\"HmacSHA1\"); } }\n",
+    )
+    .unwrap();
+    let baseline = baseline_of(&root, "cli-sha1-note");
+    let bom = fs::read_to_string(&baseline).unwrap();
+    assert!(bom.contains("\"shorline:nist-note\""), "{bom}");
+
+    let gate = ["--fail-on", "quantum-vulnerable"];
+    let (code, stdout, stderr) = run(&root, &gate);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+Found no call to a quantum-vulnerable, weak or unknown algorithm.
+
+Also found: 1 algorithm with no known problem.
+Of the algorithms with no known problem, 1 uses SHA-1, which NIST retires by the end of 2030.
+"
+    );
+    // A baseline that holds the note is read as any other.
+    let (code, _, stderr) = run(
+        &root,
+        &[&gate[..], &["--baseline", baseline.to_str().unwrap()]].concat(),
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    let (code, stdout, stderr) = run(&root, &["--sarif", "-"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(sarif_results(&stdout), []);
 }
 
 #[test]

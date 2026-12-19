@@ -26,6 +26,10 @@ pub enum Verdict {
 /// The dates NIST IR 8547 gives the quantum-vulnerable algorithms it lists.
 const TRANSITION_DATES: &str = "deprecated after 2030, disallowed after 2035 (NIST IR 8547)";
 
+/// What NIST's notice of December 2022 says of SHA-1, in all applications.
+/// It leaves one use open after that: handling data protected before.
+const SHA1_RETIREMENT: &str = "NIST retires SHA-1 by the end of 2030.";
+
 impl Verdict {
     /// The NIST IR 8547 transition dates for most algorithms with this verdict.
     ///
@@ -101,8 +105,13 @@ impl Policy {
     /// over a SHA-1 digest or a key derived from a password with PBKDF1, is
     /// [`Verdict::WeakNow`] whatever the algorithm. A scheme that uses MD5
     /// or SHA-1 where collisions do not break it is not: an HMAC, PBKDF2,
-    /// which uses HMAC, or a KDF over a shared secret. Over MD2 or MD4 it
-    /// is: both have preimage attacks, and HMAC-MD4 itself has been attacked.
+    /// which uses HMAC, a KDF over a shared secret, or the mask generation
+    /// function MGF1. Over MD2 or MD4 it is: both have preimage attacks, and
+    /// HMAC-MD4 itself has been attacked.
+    ///
+    /// PBKDF1, the derivation of PKCS #12 and OpenSSL's apply their hash
+    /// plainly, so each is as weak as its hash. One whose hash is not known
+    /// is [`Verdict::Unknown`].
     ///
     /// Integrated encryption that encrypts with a cipher that is
     /// [`Verdict::WeakNow`] alone, such as 3DES, is too.
@@ -114,6 +123,11 @@ impl Policy {
         match (self.concern(algorithm, parameters), algorithm) {
             (Some(concern), _) => concern.verdict(),
             (None, Algorithm::Other(_)) => Verdict::Unknown,
+            (None, Algorithm::Pbkdf1 | Algorithm::Pkcs12Kdf | Algorithm::EvpBytesToKey)
+                if !has_known_hash(parameters) =>
+            {
+                Verdict::Unknown
+            }
             (None, _) => Verdict::Fine,
         }
     }
@@ -135,7 +149,7 @@ impl Policy {
         if parameters.derivation.is_some() && matches!(own, Some(Concern::Weak(_))) {
             return own;
         }
-        let collisions_harmless = *algorithm == Algorithm::Hmac
+        let collisions_harmless = survives_collisions(algorithm)
             || parameters.derivation == Some(KeyDerivation::Pbkdf2)
             || parameters.kdf.is_some();
         let hash = parameters.digest.as_ref().map(|digest| &digest.algorithm);
@@ -155,6 +169,42 @@ impl Policy {
             return Some(Concern::Weak(cipher.clone()));
         }
         own
+    }
+
+    /// What NIST says about the hash of a use that is [`Verdict::Fine`].
+    ///
+    /// Collisions do not break an HMAC, PBKDF2, a KDF over a shared secret
+    /// or MGF1 over SHA-1, so such a use is fine. NIST retires SHA-1 there
+    /// too, and this says when. It is a note and changes no verdict. A use
+    /// with any other verdict has none, such as PBKDF1 over SHA-1, and
+    /// neither has one over another hash.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shorline_core::{Algorithm, Digest, Parameters, Policy};
+    ///
+    /// let policy = Policy::default();
+    /// let over_sha1 = Parameters::default().with_digest(Digest::new(Algorithm::Sha1));
+    /// assert_eq!(
+    ///     policy.nist_note(&Algorithm::Hmac, &over_sha1),
+    ///     Some("NIST retires SHA-1 by the end of 2030.")
+    /// );
+    /// // A signature over SHA-1 is weak now, which says more.
+    /// assert_eq!(policy.nist_note(&Algorithm::Rsa, &over_sha1), None);
+    /// ```
+    #[must_use]
+    pub fn nist_note(
+        &self,
+        algorithm: &Algorithm,
+        parameters: &Parameters,
+    ) -> Option<&'static str> {
+        let uses_sha1 = parameters
+            .digest
+            .as_ref()
+            .is_some_and(|digest| digest.algorithm == Algorithm::Sha1);
+        (uses_sha1 && self.verdict(Some(algorithm), parameters) == Verdict::Fine)
+            .then_some(SHA1_RETIREMENT)
     }
 
     /// Classifies the protocol a call selects; `None` when its name could
@@ -236,12 +286,53 @@ impl Policy {
             | Algorithm::ChaCha20
             | Algorithm::Hmac
             | Algorithm::Poly1305
+            | Algorithm::Hkdf
+            | Algorithm::Kdf1
+            | Algorithm::Kdf2
+            | Algorithm::ConcatKdf
+            | Algorithm::X942Kdf
+            | Algorithm::Pbkdf1
+            | Algorithm::Pbkdf2
+            | Algorithm::Pkcs12Kdf
+            | Algorithm::EvpBytesToKey
+            | Algorithm::Argon2
+            | Algorithm::Scrypt
+            | Algorithm::Bcrypt
+            | Algorithm::Mgf1
             | Algorithm::MlKem
             | Algorithm::MlDsa
             | Algorithm::SlhDsa
             | Algorithm::Other(_) => None,
         }
     }
+}
+
+/// Whether `parameters` name a hash this model has a family for.
+fn has_known_hash(parameters: &Parameters) -> bool {
+    parameters
+        .digest
+        .as_ref()
+        .is_some_and(|digest| !matches!(digest.algorithm, Algorithm::Other(_)))
+}
+
+/// Whether collisions in its hash do `algorithm` no harm.
+///
+/// They do none in an HMAC or in what is built on it, where the hash input
+/// holds a secret, or where it makes a mask. PBKDF1 and the derivations of
+/// PKCS #12 and OpenSSL are left out: they apply the hash to a password
+/// plainly.
+fn survives_collisions(algorithm: &Algorithm) -> bool {
+    matches!(
+        algorithm,
+        Algorithm::Hmac
+            | Algorithm::Hkdf
+            | Algorithm::Kdf1
+            | Algorithm::Kdf2
+            | Algorithm::ConcatKdf
+            | Algorithm::X942Kdf
+            | Algorithm::Pbkdf2
+            | Algorithm::Mgf1
+    )
 }
 
 /// Whether a standard forbids this version of a protocol: RFC 6176, RFC
@@ -360,6 +451,19 @@ impl Concern {
             | Algorithm::ChaCha20
             | Algorithm::Hmac
             | Algorithm::Poly1305
+            | Algorithm::Hkdf
+            | Algorithm::Kdf1
+            | Algorithm::Kdf2
+            | Algorithm::ConcatKdf
+            | Algorithm::X942Kdf
+            | Algorithm::Pbkdf1
+            | Algorithm::Pbkdf2
+            | Algorithm::Pkcs12Kdf
+            | Algorithm::EvpBytesToKey
+            | Algorithm::Argon2
+            | Algorithm::Scrypt
+            | Algorithm::Bcrypt
+            | Algorithm::Mgf1
             | Algorithm::MlKem
             | Algorithm::MlDsa
             | Algorithm::SlhDsa
@@ -508,6 +612,60 @@ mod tests {
     }
 
     #[test]
+    fn only_a_fine_use_of_sha1_has_a_note() {
+        let policy = Policy::default();
+        let over = |hash: Algorithm| Parameters::default().with_digest(Digest::new(hash));
+        let sha1 = || over(Algorithm::Sha1);
+        let keyed_by = |derivation| sha1().with_derivation(derivation);
+        for (algorithm, parameters) in [
+            (Algorithm::Hmac, sha1()),
+            (Algorithm::Hkdf, sha1()),
+            (Algorithm::Kdf1, sha1()),
+            (Algorithm::Kdf2, sha1()),
+            (Algorithm::ConcatKdf, sha1()),
+            (Algorithm::X942Kdf, sha1()),
+            (Algorithm::Pbkdf2, sha1()),
+            (Algorithm::Mgf1, sha1()),
+            (Algorithm::Aes, keyed_by(KeyDerivation::Pbkdf2)),
+        ] {
+            assert_eq!(
+                policy.nist_note(&algorithm, &parameters),
+                Some(SHA1_RETIREMENT),
+                "{algorithm}"
+            );
+        }
+        for (algorithm, parameters) in [
+            // These alert: for the hash, the cipher, or a quantum computer.
+            (Algorithm::Sha1, Parameters::default()),
+            (Algorithm::Hmac, over(Algorithm::Md4)),
+            (Algorithm::Rsa, sha1()),
+            (Algorithm::Pbkdf1, sha1()),
+            (Algorithm::Pkcs12Kdf, sha1()),
+            (Algorithm::EvpBytesToKey, sha1()),
+            (Algorithm::Des, keyed_by(KeyDerivation::Pbkdf2)),
+            (Algorithm::Ecdh, sha1().with_kdf(Kdf::X963)),
+            // Nothing is known of the algorithm.
+            (
+                Algorithm::Other("X".to_owned()),
+                keyed_by(KeyDerivation::Pbkdf2),
+            ),
+            // No hash is named, or none is used.
+            (Algorithm::Pbkdf2, Parameters::default()),
+            (Algorithm::Aes, Parameters::default()),
+            // NIST never approved MD5, so it has no date for it.
+            (Algorithm::Hmac, over(Algorithm::Md5)),
+            // The note is on SHA-1 alone.
+            (Algorithm::Hmac, over(Algorithm::Sha2)),
+        ] {
+            assert_eq!(
+                policy.nist_note(&algorithm, &parameters),
+                None,
+                "{algorithm} {parameters:?}"
+            );
+        }
+    }
+
+    #[test]
     fn only_a_retired_version_of_a_protocol_is_weak_now() {
         let policy = Policy::default();
         let retired: Vec<Protocol> = Protocol::known()
@@ -653,6 +811,82 @@ mod tests {
             policy.verdict(Some(&Algorithm::Ecnr), &signed),
             Verdict::WeakNow
         );
+    }
+
+    #[test]
+    fn a_kdf_of_its_own_is_as_weak_as_its_hash_only_where_it_applies_it_plainly() {
+        let policy = Policy::default();
+        let over = |hash: Algorithm| Parameters::default().with_digest(Digest::new(hash));
+        let unknown_hash = over(Algorithm::Other("SM3".to_owned()));
+        for algorithm in [
+            Algorithm::Hkdf,
+            Algorithm::Kdf1,
+            Algorithm::Kdf2,
+            Algorithm::ConcatKdf,
+            Algorithm::X942Kdf,
+            Algorithm::Pbkdf2,
+            Algorithm::Mgf1,
+        ] {
+            for fine in [
+                Parameters::default(),
+                unknown_hash.clone(),
+                over(Algorithm::Md5),
+                over(Algorithm::Sha1),
+                over(Algorithm::Sha2),
+            ] {
+                assert_eq!(
+                    policy.verdict(Some(&algorithm), &fine),
+                    Verdict::Fine,
+                    "{algorithm} {fine:?}"
+                );
+            }
+            for hash in [Algorithm::Md2, Algorithm::Md4] {
+                assert_eq!(
+                    policy.concern(&algorithm, &over(hash.clone())),
+                    Some(Concern::Weak(hash)),
+                    "{algorithm}"
+                );
+            }
+        }
+        for algorithm in [
+            Algorithm::Pbkdf1,
+            Algorithm::Pkcs12Kdf,
+            Algorithm::EvpBytesToKey,
+        ] {
+            for hash in [
+                Algorithm::Md2,
+                Algorithm::Md4,
+                Algorithm::Md5,
+                Algorithm::Sha1,
+            ] {
+                assert_eq!(
+                    policy.concern(&algorithm, &over(hash.clone())),
+                    Some(Concern::Weak(hash)),
+                    "{algorithm}"
+                );
+            }
+            assert_eq!(
+                policy.verdict(Some(&algorithm), &over(Algorithm::Sha2)),
+                Verdict::Fine,
+                "{algorithm}"
+            );
+            // Nothing says whether the hash is a broken one.
+            for unknown in [&Parameters::default(), &unknown_hash] {
+                assert_eq!(
+                    policy.verdict(Some(&algorithm), unknown),
+                    Verdict::Unknown,
+                    "{algorithm}"
+                );
+                assert_eq!(policy.concern(&algorithm, unknown), None);
+            }
+        }
+        for algorithm in [Algorithm::Argon2, Algorithm::Scrypt, Algorithm::Bcrypt] {
+            assert_eq!(
+                policy.verdict(Some(&algorithm), &Parameters::default()),
+                Verdict::Fine,
+                "{algorithm}"
+            );
+        }
     }
 
     #[test]

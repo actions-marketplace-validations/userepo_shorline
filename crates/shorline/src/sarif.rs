@@ -847,6 +847,16 @@ mod tests {
     }
 
     #[test]
+    fn the_sha1_rule_says_of_nist_what_the_note_says() {
+        let sha1 = Parameters::default().with_digest(Digest::new(Algorithm::Sha1));
+        let note = Policy::default()
+            .nist_note(&Algorithm::Hmac, &sha1)
+            .unwrap();
+        let rule = &RULES[rule_index(&Concern::Weak(Algorithm::Sha1)).unwrap()];
+        assert!(rule.background()[0].ends_with(note), "{note}");
+    }
+
+    #[test]
     fn each_family_reports_under_its_own_name() {
         let policy = Policy::default();
         for (family, id) in [

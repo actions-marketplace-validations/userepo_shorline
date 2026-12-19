@@ -37,6 +37,8 @@ pub(crate) struct Report {
     rows: Vec<Row>,
     /// How many algorithms in use are fine.
     fine: usize,
+    /// How many of those use SHA-1, which NIST retires.
+    fine_over_sha1: usize,
     /// How many constants hold an algorithm's name.
     constants: usize,
     /// How many places build a key from bytes. A place whose key can
@@ -69,7 +71,8 @@ pub(crate) struct Run<'a> {
     pub(crate) skipped: usize,
     /// Why the build gate fails; empty when it passes or is off.
     pub(crate) failures: &'a [String],
-    /// The places with uses the baseline does not list.
+    /// The places with uses the baseline does not list, or lists with a
+    /// milder verdict.
     pub(crate) new_uses: &'a [NewUse],
     /// When the gate has a baseline, how many uses it lists at the gate's
     /// verdict or worse that the code no longer has.
@@ -112,6 +115,7 @@ impl Report {
     pub(crate) fn new(findings: &[Finding], policy: &Policy) -> Self {
         let mut rows: BTreeMap<(Verdict, String), Row> = BTreeMap::new();
         let mut fine = BTreeSet::new();
+        let mut fine_over_sha1 = BTreeSet::new();
         let mut constants = 0_usize;
         let mut keys = Places::default();
         let mut protocols = Places::default();
@@ -157,6 +161,12 @@ impl Report {
             let algorithm = finding.variant_name();
             let verdict = policy.verdict_of(finding);
             if verdict == Verdict::Fine {
+                let has_note = finding.algorithm.as_ref().is_some_and(|algorithm| {
+                    policy.nist_note(algorithm, &finding.parameters).is_some()
+                });
+                if has_note {
+                    fine_over_sha1.insert(algorithm.clone());
+                }
                 fine.insert(algorithm);
                 continue;
             }
@@ -189,6 +199,7 @@ impl Report {
         Self {
             rows,
             fine: fine.len(),
+            fine_over_sha1: fine_over_sha1.len(),
             constants,
             keys: keys.count(),
             protocols: protocols.count(),
@@ -243,6 +254,9 @@ impl Report {
         }
         if let Some(rest) = self.also_found() {
             push_line(&mut table, format_args!("\n{rest}"));
+        }
+        if let Some(note) = self.sha1_note() {
+            push_line(&mut table, format_args!("{note}"));
         }
         table
     }
@@ -305,6 +319,9 @@ impl Report {
         if let Some(rest) = self.also_found() {
             push_line(&mut page, format_args!("{rest}\n"));
         }
+        if let Some(note) = self.sha1_note() {
+            push_line(&mut page, format_args!("{note}\n"));
+        }
         push_line(
             &mut page,
             format_args!("Files scanned: {}, skipped: {}.", run.scanned, run.skipped),
@@ -335,6 +352,18 @@ impl Report {
         .map(|(count, one, many)| counted(count, one, many))
         .collect();
         (!rest.is_empty()).then(|| format!("Also found: {}.", rest.join(", ")))
+    }
+
+    /// How many of the algorithms with no known problem NIST will retire
+    /// with SHA-1, in one sentence; `None` when that is none.
+    fn sha1_note(&self) -> Option<String> {
+        (self.fine_over_sha1 > 0).then(|| {
+            format!(
+                "Of the algorithms with no known problem, {} SHA-1, which NIST retires by the \
+                 end of 2030.",
+                counted(self.fine_over_sha1, "uses", "use")
+            )
+        })
     }
 }
 
@@ -376,9 +405,28 @@ pub(crate) fn describe_new_use(new_use: &NewUse, code: impl Fn(&str) -> String) 
         line.push_str(" through ");
         line.push_str(&code(&shown_algorithm(symbol)));
     }
-    let before = match new_use.before {
-        0 => "none".to_owned(),
-        before => before.to_string(),
+    // What the baseline lists there: the uses that count as listed, then
+    // those that do not, by why.
+    let mut listed = Vec::new();
+    if new_use.before > 0 {
+        listed.push(new_use.before.to_string());
+    }
+    for (count, why) in [
+        (new_use.milder, "with a milder verdict"),
+        (
+            new_use.unrated,
+            "with no verdict this version of Shorline knows",
+        ),
+    ] {
+        if count > 0 {
+            let more = if listed.is_empty() { "" } else { " more" };
+            listed.push(format!("{count}{more} {why}"));
+        }
+    }
+    let before = if listed.is_empty() {
+        "none".to_owned()
+    } else {
+        listed.join(", and ")
     };
     // Writing to a `String` does not fail.
     let _ = write!(
@@ -458,7 +506,9 @@ fn push_line(text: &mut String, line: std::fmt::Arguments<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use shorline_core::{Algorithm, Confidence, Library, Location, Parameters, Protocol, RuleId};
+    use shorline_core::{
+        Algorithm, Confidence, Digest, Library, Location, Parameters, Protocol, RuleId,
+    };
 
     use super::*;
     use crate::baseline::Place;
@@ -533,6 +583,54 @@ unknown             unknown       1  b/Box.java:6
 
 Also found: 1 algorithm with no known problem, 1 name constant, 2 crypto libraries.
 "
+        );
+    }
+
+    #[test]
+    fn fine_algorithms_over_sha1_are_counted_under_both_tables() {
+        let over = |algorithm, hash, line| {
+            call(algorithm, "b/Macs.java", line)
+                .with_parameters(Parameters::default().with_digest(Digest::new(hash)))
+        };
+        let mut constant = over(Algorithm::Hkdf, Algorithm::Sha1, 9);
+        constant.kind = FindingKind::NameConstant;
+        let mut key = over(Algorithm::Pbkdf2, Algorithm::Sha1, 10);
+        key.kind = FindingKind::KeyMaterial;
+        let mut findings = vec![
+            over(Algorithm::Hmac, Algorithm::Sha1, 1),
+            // The same algorithm again, and one over another hash.
+            over(Algorithm::Hmac, Algorithm::Sha1, 2),
+            over(Algorithm::Hmac, Algorithm::Md5, 3),
+            // These are not counted as fine: one alerts, and the others are
+            // a constant and a key.
+            over(Algorithm::Rsa, Algorithm::Sha1, 4),
+            constant,
+            key,
+        ];
+        let one = "\n\nAlso found: 2 algorithms with no known problem, 1 name constant, \
+                   1 key built from bytes.\n\
+                   Of the algorithms with no known problem, 1 uses SHA-1, which NIST retires by \
+                   the end of 2030.\n";
+        let table = report(&findings).table(&passed(1));
+        assert!(table.ends_with(one), "{table}");
+        // The line gives the date the CBOM's note gives.
+        let sha1 = Parameters::default().with_digest(Digest::new(Algorithm::Sha1));
+        let note = Policy::default().nist_note(&Algorithm::Hmac, &sha1);
+        let (_, date) = note.unwrap().split_once(" by ").unwrap();
+        assert!(table.trim_end().ends_with(date), "{date}: {table}");
+
+        findings.push(over(Algorithm::Pbkdf2, Algorithm::Sha1, 5));
+        let report = report(&findings);
+        assert_eq!(report.uses_at_least(Verdict::QuantumVulnerable), 1);
+        let page = report.markdown(&passed(1));
+        assert!(
+            page.ends_with(
+                "\n\nAlso found: 3 algorithms with no known problem, 1 name constant, \
+                 1 key built from bytes.\n\n\
+                 Of the algorithms with no known problem, 2 use SHA-1, which NIST retires by the \
+                 end of 2030.\n\nFiles scanned: 1, skipped: 0.\n"
+            ),
+            "{page}"
         );
     }
 
@@ -702,6 +800,8 @@ Files scanned: 5, skipped: 2.
             },
             now: lines.len().max(1),
             before,
+            milder: 0,
+            unrated: 0,
             lines,
         }
     }
@@ -724,6 +824,36 @@ Files scanned: 5, skipped: 2.
             describe_new_use(&new_use("a/Keys.java", None, Vec::new(), 0), plain),
             "a/Keys.java: RSA, 1 use where the baseline has none"
         );
+        for (before, milder, unrated, text) in [
+            (0, 1, 0, "1 with a milder verdict"),
+            (2, 1, 0, "2, and 1 more with a milder verdict"),
+            (0, 0, 3, "3 with no verdict this version of Shorline knows"),
+            (
+                1,
+                0,
+                2,
+                "1, and 2 more with no verdict this version of Shorline knows",
+            ),
+            (
+                0,
+                1,
+                1,
+                "1 with a milder verdict, and 1 more with no verdict this version of Shorline \
+                 knows",
+            ),
+        ] {
+            let new_use = NewUse {
+                milder,
+                unrated,
+                ..new_use("a/Keys.java", None, vec![3, 5, 8], before)
+            };
+            assert_eq!(
+                describe_new_use(&new_use, plain),
+                format!(
+                    "a/Keys.java: RSA, 3 uses where the baseline has {text}, on lines 3, 5 and 8"
+                )
+            );
+        }
         assert_eq!(
             describe_new_use(
                 &new_use("a\n##[error]/K.java", api, vec![1], 0),
@@ -809,6 +939,8 @@ Files scanned: 5, skipped: 2.
                 },
                 now: 2000,
                 before: 0,
+                milder: 0,
+                unrated: 0,
                 lines: (1..=2000).collect(),
             })
             .collect();

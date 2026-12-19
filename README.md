@@ -78,7 +78,7 @@ shorline scan path/to/project --cbom cbom.cdx.json
 | `--fail-on weak-now` | Fails the scan if a call uses an algorithm that is weak now, or a retired version of TLS. |
 | `--fail-on quantum-vulnerable` | Fails the scan if a call uses one that is quantum-vulnerable or weak now. |
 | `--fail-on-skipped` | Fails the scan if a file or directory was skipped, or a Java file has syntax errors. |
-| `--baseline <file>` | With `--fail-on`, fails only on uses that this earlier CBOM does not list. Without `--fail-on` it is an error. See below. |
+| `--baseline <file>` | With `--fail-on`, fails only on uses that this earlier CBOM does not list, or lists with a milder verdict. Without `--fail-on` it is an error. See below. |
 
 `--cbom`, `--sarif` and `--markdown` each replace their file, and each needs a file of its own. One of them may be `-`, which writes to standard output in place of the table. Use that to add the table to a GitHub job summary:
 
@@ -119,9 +119,10 @@ shorline scan --fail-on quantum-vulnerable --baseline shorline-baseline.cdx.json
 ```
 
 - **New:** a file has more calls of an algorithm through one API, such as RSA through `KeyPairGenerator.getInstance`, than the baseline lists for it. A retired version of TLS counts as an algorithm does. Lines do not count, so code that moves within its file is not new. Calls are counted as the CBOM lists them, so two calls on one line are one when their source text there reads the same, where the table counts two. That text leaves out what can hold a secret, so `load("a")` and `load("b")` read the same.
+- **Verdicts:** a use counts as listed only when the baseline gave it the verdict it has now, or a worse one. One listed with a milder verdict is new, though the code is the same. So the gate reports a use that an update of Shorline rates worse, as `1 use where the baseline has 1 with a milder verdict`. A use listed with no verdict this version knows, as a baseline from a later Shorline may hold, is new too.
 - **Reported:** each place with new uses, a file, an algorithm and an API, goes to standard error and to the `--markdown` summary with its lines. Both name the first 100 places, and the summary stops sooner if they are long. When nothing is new, both say so. The table and the other outputs still list every use.
 - **Keys:** a key built from bytes is not a use. The baseline does not count it, so a key is never new.
-- **Limits:** a renamed or moved file counts as new. A Shorline update that finds calls it did not read before, or names an algorithm more exactly, can make old uses look new, so Shorline warns when another version wrote the baseline. In either case, write the baseline again.
+- **Limits:** a renamed or moved file counts as new. A Shorline update that finds calls it did not read before, names an algorithm more exactly or rates one worse makes old uses new, so Shorline warns when another version wrote the baseline. In either case, look at what is new, then write the baseline again.
 - **Removed uses:** a use removed from the code stays in the baseline, and a new use at its place passes until the baseline is written again. Standard error and the summary say how many such uses the baseline lists at the gate's verdict or worse, leaving out files that `--exclude` matches. A removed name constant counts too when calls use its algorithm, as the CBOM lists them together.
 - **Updating:** `--baseline` and `--cbom` may name the same file. The run is gated by the old baseline, then writes the new one over it, even when the gate fails. That accepts every use it found, so do it on purpose, not in every run.
 - **The file:** a CBOM that Shorline wrote, of at most 64 MiB. Anything else is an error. `--sarif` and `--markdown` may not name it.
@@ -221,17 +222,18 @@ A rule names the problem, so that filtering alerts by rule answers a question su
 
 ## Reading the CBOM
 
-Each algorithm is a component of type `cryptographic-asset`. Its `evidence` lists the file, line, symbol and source text of every place it was seen. The symbol is the API a call went through, or the constant's name. Its `properties` carry what Shorline concluded:
+Each algorithm is a component of type `cryptographic-asset`. Its `evidence` lists the file, line, symbol and source text of every place it was seen. The symbol is the API a call went through, or the constant's name. Its `primitive` is CycloneDX's word for what the algorithm does, such as `signature`, `hash` or `kdf`: a key-derivation function, password hashing included. The mask generation function MGF1 is `other`. Its `properties` carry what Shorline concluded:
 
 | Property | Meaning |
 | --- | --- |
 | `shorline:verdict` | `fine`, `quantum-vulnerable`, `weak-now` or `unknown` |
 | `shorline:nist-transition` | on quantum-vulnerable assets, what NIST says about the end of the algorithm's use: its transition dates; for DSA, that NIST no longer approves it for new signatures; for ElGamal, DHIES, ECIES, ECNR and SM2, that NIST does not approve them |
+| `shorline:nist-note` | on `fine` algorithms that use SHA-1, such as an HMAC: when NIST retires SHA-1. Not on keys |
 | `shorline:confidence` | `high` when a call, or the code that builds a key, names the algorithm, `default` when it names it as a default that other code can change, `medium` when it names none, `low` when only a constant or a library declaration was seen; the highest across every place |
 | `shorline:rule` | the rule that matched, once per rule |
 | `shorline:scope` | on libraries: each Maven scope or Gradle configuration the library is declared in, such as `compile`, `implementation` or `runtimeClasspath`; in a Gradle script, other calls given coordinates count too, such as `force` |
 
-Keys built from bytes are components of type `cryptographic-asset` too, with the asset type `related-crypto-material` in place of `algorithm`: one for each algorithm the keys are for, at each size. Such a component is named `AES key`, or `AES key, 128 bits` where the code shows the size. Its `relatedCryptoMaterialProperties` give the type `secret-key` and, when known, the `size` in bits. It has the same properties, with the verdict of the algorithm the key is for, and does not refer to that algorithm's component. In the source text, the bytes of a key stay only when they are a plain name, as in `new SecretKeySpec(keyBytes, "AES")`.
+Keys built from bytes are components of type `cryptographic-asset` too, with the asset type `related-crypto-material` in place of `algorithm`: one for each algorithm the keys are for, at each size. Such a component is named `AES key`, or `AES key, 128 bits` where the code shows the size. Its `relatedCryptoMaterialProperties` give the type `secret-key` and, when known, the `size` in bits. It has the same properties, except `shorline:nist-note`, with the verdict of the algorithm the key is for, and does not refer to that algorithm's component. In the source text, the bytes of a key stay only when they are a plain name, as in `new SecretKeySpec(keyBytes, "AES")`.
 
 Protocols are components of type `cryptographic-asset` with the asset type `protocol`: one for each version, such as `TLS 1.2`, or `TLS` where the name gives none. A call whose name Shorline cannot read is listed under `unknown protocol`. Their `protocolProperties` give the `version` when known, and the type: `tls` for TLS and for `SSL` with no version, `other` for SSL 2.0, SSL 3.0, DTLS and any name Shorline does not know, and `unknown` for a name it cannot read. They have the same properties, with the verdict `weak-now` for a retired version and `unknown` for any other.
 
@@ -250,16 +252,26 @@ This is not a promise that a CBOM holds no secret. One given straight to a call 
 - The hashes MD2, MD4, MD5 and SHA-1.
 - The ciphers DES, 3DES, RC2 and RC4, key wraps built on them included, and integrated encryption that encrypts with one, such as `ECIESwithSHA256andDESEDE-CBC`.
 - RSA, DSA, DH, MQV, DHIES and ElGamal keys under 2048 bits, where Shorline can read the size. Longer keys, and those of unknown size, are `quantum-vulnerable`.
-- Signatures and password-based keys built on one of those hashes, and HMAC over MD2 or MD4.
+- Signatures and password-based keys built on one of those hashes.
+- PBKDF1, the key derivation of PKCS #12 and OpenSSL's own (`EVP_BytesToKey`) over one of those hashes.
+- Any other key-derivation function, HMAC and MGF1 over MD2 or MD4.
 - SSL 2.0, SSL 3.0, TLS 1.0, TLS 1.1 and DTLS 1.0, which RFC 6176, RFC 7568 and RFC 8996 retire.
 
-HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBKDF2 over either, since it uses HMAC, nor a key-derivation function that turns a shared secret into a key, such as the one in `ECDHwithSHA1KDF`, in SM2 encryption or in `ECIES`, which BouncyCastle runs with SHA-1 unless the name gives another hash.
+HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. The same goes for:
+
+- PBKDF2, which uses HMAC, by name or as BouncyCastle's `PKCS5S2ParametersGenerator`.
+- A key-derivation function that turns a shared secret into a key: HKDF, KDF1, KDF2, the concatenation KDF and BouncyCastle's `DHKEKGenerator` and `ECDHKEKGenerator`, or the one inside `ECDHwithSHA1KDF`, SM2 encryption or `ECIES`, which BouncyCastle runs with SHA-1 unless the name gives another hash.
+- The mask generator `MGF1BytesGenerator`, and `HMacDSAKCalculator`, which runs an HMAC.
+
+NIST retires SHA-1 for these uses too, by the end of 2030. An algorithm that uses SHA-1 and is `fine` carries that as a note, not an alert: in the CBOM as `shorline:nist-note`, and in a line under the table that counts the ones calls use. One seen only in a name constant has the note in the CBOM alone. One over MD5 gets no note, since NIST never approved MD5.
+
+Argon2, scrypt and bcrypt are `fine`. PBKDF1, the derivation of PKCS #12 and OpenSSL's are `unknown` where Shorline cannot read their hash.
 
 ## What it finds
 
 - `shorline scan` walks a directory, skipping hidden files and what `.gitignore` excludes. It prints a table, writes a CycloneDX 1.6 CBOM in JSON and a SARIF file for GitHub code scanning, and can fail a build.
-- In Java source, it finds the calls that pick an algorithm by name: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`, `KeyFactory`, `SecretKeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator` and `KEM`, and curves chosen with `new ECGenParameterSpec(...)`.
-- It finds BouncyCastle's own classes: engines, key wraps, integrated encryption, modes, paddings, signers, key agreement, KEMs, key pair generators, MACs, digests and named curves, and the `JcaContentSignerBuilder` that builds the signer of a certificate, a CRL or a CMS message. An engine, signer, digest or MAC built inline as an argument of the class that uses it counts as one use: `new GCMBlockCipher(new AESEngine())` is AES in GCM.
+- In Java source, it finds the calls that pick an algorithm by name: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`, `KeyFactory`, `SecretKeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator`, `KEM` and `KDF`, and curves chosen with `new ECGenParameterSpec(...)`.
+- It finds BouncyCastle's own classes: engines, key wraps, integrated encryption, modes, paddings, signers, key agreement, KEMs, key pair generators, key derivation and password hashing, MACs, digests, those of `DigestFactory` included, and named curves, and the `JcaContentSignerBuilder` that builds the signer of a certificate, a CRL or a CMS message. An engine, signer, digest or MAC built inline as an argument of the class that uses it counts as one use: `new GCMBlockCipher(new AESEngine())` is AES in GCM, and `new PKCS5S2ParametersGenerator(new SHA256Digest())` is `PBKDF2-HMAC-SHA256`.
 - A class counts when the file writes its full name or imports it: by name, with its package, as in `import javax.crypto.*;`, or with its module, as in `import module java.base;` or `import module java.se;`. A Java 25 file with no class around its methods has `java.base` without an import. Where a `Mac.java` in the same directory and package declares a `Mac`, that is the class meant, unless the file imports the JDK's by name.
 - It reads a name written as a literal, or held in a constant, a local variable, a parameter or a field of the same file.
 - When the code can pass one of several names, each name it can pass gives a finding of its own at that call, with its own verdict: a local set in several branches, the two sides of `?:`, or a method of the same file that returns one of several names. `MessageDigest.getInstance(old ? "MD5" : "SHA-256")` is a `weak-now` alert for MD5 and a `fine` entry for SHA-256. A method counts when it is `static`, `private` or `final` and has a body, no other method of the file has its name with the same number of parameters or a variable number, and the call is on its class's name or sits in that class outside any class nested there. In a class that extends another, only a call with no arguments counts, since the class may inherit a method that fits the arguments better.
@@ -287,21 +299,30 @@ HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBK
 - Telling that a class of the project hides a JDK class that comes with its package or module, when the class is in a file of another name or another directory. After `import javax.crypto.*;`, a call to the project's own `Mac` in such a file is reported as the JDK's. So is a test's call to a `Mac` of the package it tests, when tests sit in a directory of their own.
 - Fields of a Java 25 file with no class around its methods, when they are declared below the method that uses them or read as `this.name`. The call is reported, with the algorithm as `unknown`.
 - Calls through a static import. After `import static javax.crypto.Cipher.getInstance;`, `getInstance("DES")` is not reported. A call that names its class, as `Cipher.getInstance("DES")` does, is.
+- Calls written as a method reference, such as `SHA1Digest::new` or `DigestFactory::createSHA1`. They are not reported.
 - Telling that a call with arguments runs a method inherited from an interface, and not the method of the same name and number of parameters in its own class. The call is read from its own class's method.
 - A BouncyCastle mode, padding, `CMac`, `GMac` or `DSADigestSigner` given an engine or signer built elsewhere: the engine is reported where it is built, without the class that uses it.
+- A BouncyCastle class given a digest that is not built directly as its argument: one held in a variable or a field, as in `Digest d = new SHA1Digest(); new HMac(d);`, picked with `?:`, or passed through a method, such as `DigestFactory.cloneDigest(...)`. The digest is reported where it is built, as a plain hash, and the class without it. So an HMAC or a key-derivation function over SHA-1 gets a `weak-now` alert it should not, and a signature over SHA-1 is reported without its hash.
+- The hash of `new SM2Engine(mode)` where the file does not show that the argument is an `SM2Engine.Mode`, as for a constant imported by its own name, a `var` or a field of another object. SM3 runs there, but the use is reported without a hash, since the argument could be a digest.
+- BouncyCastle classes that take a digest and have no rule, such as `HashSP800DRBG`, `OldHMac` or `X931Signer`. The digest is reported as a plain hash, so SHA-1 there is `weak-now`, even in the first two, where collisions do no harm.
 - BouncyCastle engines other than RSA, ElGamal, AES, DES, Triple DES, RC4 and ChaCha20. A mode, padding or MAC given one inline is reported with the algorithm as `unknown`. Given one built elsewhere, nothing is reported.
-- The parts of integrated encryption built from BouncyCastle's classes. `new IESEngine(...)` is reported as ECIES or DHIES, by the key agreement it is given. Given an agreement built elsewhere, only the agreement is reported, where it is built. The KDF, the MAC and the cipher it is given are reported on their own, and a hash given to a KDF class is reported as a plain hash, so SHA-1 there is `weak-now`.
+- The parts of integrated encryption built from BouncyCastle's classes. `new IESEngine(...)` is reported as ECIES or DHIES, by the key agreement it is given. Given an agreement built elsewhere, only the agreement is reported, where it is built. The KDF, the MAC and the cipher it is given are reported on their own.
+- BouncyCastle's key-derivation classes that take a MAC: `KDFCounterBytesGenerator`, `KDFFeedbackBytesGenerator` and `KDFDoublePipelineIterationBytesGenerator`. Only the MAC is reported.
 - Algorithms named by an OID, such as `1.2.840.113549.1.1.11`, and some names that only BouncyCastle gives, such as the GOST algorithms. The call is reported, with the verdict `unknown`.
+- The JDK's names for a MAC keyed from a password, such as `HmacPBESHA1` and `PBEWithHmacSHA1`, and its `SslMacMD5` and `SslMacSHA1`. The call is reported, with the verdict `unknown`.
 - The curve of a BouncyCastle EC key: the curve lookup is reported on its own, and the key pair generator as EC with no curve.
 - A key size that the file does not settle: one that a caller passes in, one carried by a parameter spec built elsewhere, or that of a key decoded from bytes. The call is reported as `quantum-vulnerable` with no size, even when the key is under 2048 bits.
 - BouncyCastle curve tables other than `CustomNamedCurves`, `SECNamedCurves`, `NISTNamedCurves` and the two `ECNamedCurveTable` classes. A lookup in another table is not reported.
 - BouncyCastle digest classes other than those of MD2, MD4, MD5, SHA-1, SHA-256, SHA-512, SHA-3 and RIPEMD-160. One built on its own is not reported, and a class given one inline is reported without its digest.
+- A digest from one of `DigestFactory`'s methods whose names end in `PRF`, such as `createSHA256PRF()`. It is not reported, and a class given one is reported without its digest.
+- A verdict for SHAKE. `DigestFactory.createSHAKE128()` and `createSHAKE256()` are reported as `unknown`, and a class given one is reported without its digest. Given inline as OAEP's hash or a mask hash, they are not reported at all.
 - A verdict for RIPEMD-160. `new RIPEMD160Digest()` and the name `RIPEMD160` are reported as `unknown`. A BouncyCastle class given that digest inline as the digest it hashes with is reported without it, and the digest beside it. Given inline as OAEP's hash or a mask hash, it is not reported at all.
 - A verdict for Streamlined NTRU Prime, a post-quantum KEM that is not a NIST standard. BouncyCastle's `SNTRUPrimeKeyPairGenerator`, `SNTRUPrimeKEMGenerator` and `SNTRUPrimeKEMExtractor`, and the name `SNTRUPRIME`, are reported as `unknown`.
 - BouncyCastle KEM classes other than those of ML-KEM, Streamlined NTRU Prime, ECIES and RSA. Another, such as `NTRULPRimeKEMGenerator` or `FrodoKEMGenerator`, is not reported, and neither is its key pair generator.
 - Keys built with a class other than `SecretKeySpec`, such as `DESKeySpec` or `PBEKeySpec`, and the size of a key whose bytes come from a parameter, a method or another file, or whose length is written other than as a decimal number or a name of one, such as `new byte[128 / 8]` or `new byte[0x10]`. A key's size changes no verdict, and nothing links a key to the calls that use it.
 - The rest of a TLS setup: cipher suites, named groups, signature schemes, and the versions turned on with `setEnabledProtocols` or `setProtocols`. `SSLContext.getDefault()` is not listed either, and neither is a version set in another library, such as Netty or Apache HttpClient.
-- PBKDF2 names given to a `SecretKeyFactory`, such as `PBKDF2WithHmacSHA256`, and the bare name `PBE`, which SunJCE takes as `PBEWithMD5AndDES`. The call is reported, with the verdict `unknown`.
+- The bare name `PBE`, which SunJCE takes as `PBEWithMD5AndDES`. The call is reported, with the verdict `unknown`.
+- The hash of a bare `PBKDF2`, which BouncyCastle runs with SHA-1. The call is reported as PBKDF2 with no hash, and so without the note on SHA-1. One over a hash Shorline has no family for, such as `PBKDF2WithHmacGOST3411`, is `unknown`.
 - One report for a password-based key named twice: to a `SecretKeyFactory`, then to the `Cipher` that uses the key. Each call is reported, so one use of `PBEWithMD5AndDES` can give two alerts.
 - A library version set by an imported BOM, by a parent POM outside the scanned tree, or by a profile's properties. The library is reported without a version.
 - A Gradle version set by a `platform(...)` BOM, by a property path such as `$versions.bc`, or by any other expression. The library is reported without a version. So is one with a rich version: `{ strictly = "1.78" }` in a catalog, or a block such as `{ version { strictly("1.78") } }` in a script. A `version { … }` block on a catalog library, or on a dependency created in another statement, is not read: the version first written is reported.

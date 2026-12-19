@@ -1,8 +1,7 @@
 package org.harborline.wallet;
 
-import org.bouncycastle.crypto.Digest;
+import org.bouncycastle.crypto.signers.DSAKCalculator;
 import org.bouncycastle.crypto.signers.ECDSASigner;
-import org.bouncycastle.crypto.signers.HMacDSAKCalculator;
 
 /** Transaction signatures. */
 final class TransactionSigner {
@@ -10,7 +9,7 @@ final class TransactionSigner {
         return new ECDSASigner();
     }
 
-    Object deterministic(Digest digest) {
-        return new ECDSASigner(new HMacDSAKCalculator(digest));
+    Object deterministic(DSAKCalculator nonces) {
+        return new ECDSASigner(nonces);
     }
 }

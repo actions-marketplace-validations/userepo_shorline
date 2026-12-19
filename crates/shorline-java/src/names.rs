@@ -268,6 +268,7 @@ impl NameTable {
             .or_else(|| self.cipher_mac(&lower))
             .or_else(|| self.poly1305(&lower))
             .or_else(|| self.password_based(&lower))
+            .or_else(|| self.key_derivation(&lower))
             .or_else(|| self.key_agreement(&lower, hashes))
             .or_else(|| self.sm2_encryption(&lower, hashes))
             .or_else(|| self.integrated_encryption(&lower, hashes))
@@ -455,6 +456,34 @@ impl NameTable {
         Some(named)
     }
 
+    /// A key-derivation function and its hash: `PBKDF2WithHmac<hash>` or
+    /// `HKDF-<hash>`, such as `PBKDF2WithHmacSHA256`.
+    ///
+    /// BouncyCastle ends two PBKDF2 names with how the password becomes
+    /// bytes, as in `PBKDF2WithHmacSHA1AndUTF8`, which changes no
+    /// algorithm. It writes a truncated SHA-512 there as `SHA512-256`, with
+    /// a hyphen. Over a hash the table lacks, the name is not read.
+    fn key_derivation(&self, lower: &str) -> Option<Named> {
+        let (algorithm, hash) = if let Some(hash) = lower.strip_prefix("pbkdf2withhmac") {
+            let hash = hash
+                .strip_suffix("andutf8")
+                .or_else(|| hash.strip_suffix("and8bit"))
+                .unwrap_or(hash);
+            (Algorithm::Pbkdf2, hash)
+        } else {
+            (Algorithm::Hkdf, lower.strip_prefix("hkdf-")?)
+        };
+        let digest = match hash.strip_prefix("sha512-") {
+            Some(bits) => self.digest(&format!("sha512/{bits}")),
+            None => self.digest(hash),
+        }?;
+        Some(Named {
+            algorithm,
+            parameters: Parameters::default().with_digest(digest),
+            primitive: None,
+        })
+    }
+
     /// The cipher of a password-based name: a table name with no mode of
     /// its own, or RC2 or RC4 with a key size. Which family fits which
     /// digest is for the caller to check.
@@ -505,7 +534,7 @@ impl NameTable {
             return Named::other(written);
         };
         let mut named = self.plain(name, hashes);
-        if matches!(named.algorithm, Algorithm::Other(_)) {
+        if !encrypts(&named.algorithm) {
             // The whole transformation and not only its first part, so
             // the report shows the mode and padding the code asks for too.
             return Named::other(written);
@@ -746,6 +775,18 @@ fn ends_in_mode(lower: &str) -> bool {
         .is_some_and(|(_, mode)| known_mode(mode).is_some())
 }
 
+/// Whether `algorithm` can encrypt, and so can be the first part of a
+/// transformation. A text that starts with another name and a slash, such
+/// as `md5/files` or `bcrypt/test`, is a path or a label.
+fn encrypts(algorithm: &Algorithm) -> bool {
+    // SM2 has no primitive of its own, since it also signs.
+    *algorithm == Algorithm::Sm2
+        || matches!(
+            algorithm.default_primitive(&Parameters::default()),
+            Some(Primitive::BlockCipher | Primitive::StreamCipher | Primitive::Ae | Primitive::Pke)
+        )
+}
+
 /// Whether `algorithm` is integrated encryption.
 fn is_integrated_encryption(algorithm: &Algorithm) -> bool {
     matches!(algorithm, Algorithm::Ecies | Algorithm::Dhies)
@@ -885,6 +926,101 @@ mod tests {
     fn reported(syntax: NameSyntax, written: &str) -> String {
         let named = table().resolve(syntax, written);
         named.algorithm.variant_name(&named.parameters)
+    }
+
+    #[test]
+    fn a_key_derivation_name_gives_its_hash() {
+        for (written, name) in [
+            ("PBKDF2WithHmacSHA1", "PBKDF2-HMAC-SHA1"),
+            ("pbkdf2withhmacsha256", "PBKDF2-HMAC-SHA256"),
+            ("PBKDF2WithHmacSHA512/224", "PBKDF2-HMAC-SHA512/224"),
+            // As BouncyCastle writes them.
+            ("PBKDF2WITHHMACSHA512-256", "PBKDF2-HMAC-SHA512/256"),
+            ("PBKDF2WITHHMACSHA3-384", "PBKDF2-HMAC-SHA3-384"),
+            ("PBKDF2WITHHMACSHA1ANDUTF8", "PBKDF2-HMAC-SHA1"),
+            ("PBKDF2WithHmacSHA1And8BIT", "PBKDF2-HMAC-SHA1"),
+            ("PBKDF2", "PBKDF2"),
+            ("PBKDF2WITHASCII", "PBKDF2"),
+            ("PBKDF2WITH8BIT", "PBKDF2"),
+            ("HKDF-SHA256", "HKDF-SHA256"),
+            ("HKDF", "HKDF"),
+            ("SCRYPT", "scrypt"),
+            ("ARGON2", "Argon2"),
+        ] {
+            assert_eq!(reported(NameSyntax::Plain, written), name, "{written}");
+        }
+        // A hash with no family, or none, and text around a name.
+        for written in [
+            "PBKDF2WithHmacGOST3411",
+            "PBKDF2WITHHMACSM3",
+            "PBKDF2WithHmac",
+            "PBKDF2WithHmacAES",
+            "PBKDF2WithHmacSHA512-384",
+            "PBKDF2WithSHA256",
+            "HKDF-",
+            "HKDF-AES",
+            "HKDFSHA256",
+            "PBKDF-OPENSSL",
+        ] {
+            let named = table().resolve(NameSyntax::Plain, written);
+            assert_eq!(named, Named::other(written));
+        }
+        // With its hash, a constant is one of these names and nothing else.
+        let table = table();
+        for (written, ambiguous) in [
+            ("PBKDF2WithHmacSHA1", false),
+            ("HKDF-SHA256", false),
+            ("PBKDF2", true),
+            ("HKDF", true),
+            ("SCRYPT", true),
+            ("Argon2", true),
+            ("bcrypt", true),
+            ("KDF1", true),
+            ("KDF2", true),
+            ("ConcatKDF", true),
+            ("X942KDF", true),
+            ("PBKDF1", true),
+            ("PKCS12KDF", true),
+            ("EVP_BytesToKey", true),
+            ("MGF1", true),
+        ] {
+            let constant = table.resolve_any(written);
+            assert!(
+                !matches!(constant.algorithm, Algorithm::Other(_)),
+                "{written}"
+            );
+            assert_eq!(table.is_ambiguous(written), ambiguous, "{written}");
+        }
+    }
+
+    #[test]
+    fn only_what_encrypts_starts_a_transformation() {
+        let table = table();
+        for path in [
+            "bcrypt/test",
+            "bcrypt/",
+            "scrypt/n/r",
+            "argon2/config.json",
+            "HKDF-SHA256/AES-GCM",
+            "pbkdf2withhmacsha256/1000/salt",
+            "mgf1/x",
+            "md5/files",
+            "sha1/objects",
+            "ecdsa/keys",
+            "ec/keys",
+            "dh/params",
+        ] {
+            assert_eq!(table.resolve_any(path), Named::other(path), "{path}");
+        }
+        for (written, name) in [
+            ("AES/CBC/PKCS5Padding", "AES-CBC-PKCS5"),
+            ("RSA/ECB/PKCS1Padding", "RSA-PKCS1"),
+            ("RC4/ECB/NoPadding", "RC4"),
+            ("SM2/None/NoPadding", "SM2"),
+        ] {
+            let named = table.resolve_any(written);
+            assert_eq!(named.algorithm.variant_name(&named.parameters), name);
+        }
     }
 
     #[test]

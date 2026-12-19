@@ -37,7 +37,14 @@
 #                       engine, cipher or signer the object runs; with no
 #                       `algorithm`, the engine names it, and code given
 #                       an engine not built in the call is not reported
-#   digest_argument     the argument that holds the digest it hashes with
+#   digest_argument     the argument that holds the digest it hashes with;
+#                       one given there but not read leaves the finding
+#                       with no digest, even one the algorithm's name has
+#   digest_unless       a type, such as `Mode`, that argument may have in
+#                       place of a digest: a value known to be one leaves
+#                       the digest of the algorithm's name
+#   default_digest      the digest it hashes with when the code passes no
+#                       argument at all; a name from names.toml
 #   part_argument       an argument, or a list, whose match folds in and
 #                       changes nothing, such as OAEP's hash
 #   default_engine      the algorithm run when the code passes no engine;
@@ -148,6 +155,16 @@ algorithm_argument = 0
 names = "plain"
 primitive = "kem"
 functions = ["encapsulate", "decapsulate"]
+
+# Key derivation, in the JDK since version 25.
+[[call]]
+id = "java/jca/kdf"
+classes = ["javax.crypto.KDF"]
+method = "getInstance"
+algorithm_argument = 0
+names = "plain"
+primitive = "kdf"
+functions = ["keyderive"]
 
 # The version of TLS a connection may run. It names no algorithm: those are
 # agreed when the connection opens.

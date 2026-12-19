@@ -73,11 +73,12 @@ fn finding(line: u32, algorithm: Algorithm, parameters: Parameters) -> Finding {
 
 /// One finding for every algorithm family, at parameters that exercise each field the writer sets.
 ///
-/// 31 assets: 29 families, a free-form name, and a call with no algorithm.
+/// 44 assets: 42 families, a free-form name, and a call with no algorithm.
 fn every_family() -> Vec<Finding> {
     let plain = Parameters::default;
     let bits = |bits| Parameters::default().with_key_size(bits);
     let curve = |name: &str| Parameters::default().with_curve(name);
+    let over = |hash| Parameters::default().with_digest(Digest::new(hash));
     let mut findings = vec![
         finding(1, Algorithm::Rsa, bits(2048)),
         finding(2, Algorithm::Dsa, bits(1024)),
@@ -109,6 +110,19 @@ fn every_family() -> Vec<Finding> {
         finding(28, Algorithm::Ecmqv, curve("secp256r1")),
         finding(29, Algorithm::Ecies, curve("secp256r1")),
         finding(30, Algorithm::Dhies, bits(2048)),
+        finding(31, Algorithm::Hkdf, over(Algorithm::Sha2)),
+        finding(32, Algorithm::Kdf1, over(Algorithm::Sha1)),
+        finding(33, Algorithm::Kdf2, over(Algorithm::Sha1)),
+        finding(34, Algorithm::ConcatKdf, over(Algorithm::Sha2)),
+        finding(35, Algorithm::X942Kdf, over(Algorithm::Sha1)),
+        finding(36, Algorithm::Pbkdf1, over(Algorithm::Md5)),
+        finding(37, Algorithm::Pbkdf2, over(Algorithm::Sha1)),
+        finding(38, Algorithm::Pkcs12Kdf, over(Algorithm::Sha1)),
+        finding(39, Algorithm::EvpBytesToKey, plain()),
+        finding(40, Algorithm::Argon2, plain()),
+        finding(41, Algorithm::Scrypt, plain()),
+        finding(42, Algorithm::Bcrypt, plain()),
+        finding(43, Algorithm::Mgf1, over(Algorithm::Sha1)),
     ];
     let unresolved = Finding::new(
         RuleId::new("java/jca/get-instance"),
@@ -123,7 +137,7 @@ fn every_family() -> Vec<Finding> {
 
 /// One finding for every value of every enumeration the writer maps to CycloneDX's.
 ///
-/// 35 assets: 9 primitives, 13 modes, 7 paddings, a signature over SHA-1, a
+/// 37 assets: 11 primitives, 13 modes, 7 paddings, a signature over SHA-1, a
 /// key from a password, SHA-512 cut to 224 and to 256 bits, key agreement
 /// through a KDF, and integrated encryption with a block cipher.
 fn every_value() -> Vec<Finding> {
@@ -210,7 +224,7 @@ fn an_empty_document_passes_the_official_schema() {
 fn a_document_with_every_family_passes_the_official_schema() {
     let document = document(&every_family(), &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 31);
+    assert_eq!(document["components"].as_array().unwrap().len(), 44);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 
@@ -218,7 +232,7 @@ fn a_document_with_every_family_passes_the_official_schema() {
 fn a_document_with_every_value_the_writer_maps_passes_the_official_schema() {
     let document = document(&every_value(), &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 35);
+    assert_eq!(document["components"].as_array().unwrap().len(), 37);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 
@@ -287,6 +301,11 @@ fn the_document_for_the_java_fixtures_passes_the_official_schema() {
         "TLS 1.1",
         "SSL",
         "unknown protocol",
+        "PBKDF2-HMAC-SHA1",
+        "EVP_BytesToKey-MD5",
+        "HKDF-SHA256",
+        "bcrypt",
+        "MGF1-SHA1",
     ] {
         assert!(
             components.iter().any(|component| component["name"] == name),
@@ -325,7 +344,7 @@ fn a_document_with_libraries_passes_the_official_schema() {
 
     let document = document(&findings, &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 31 + 4);
+    assert_eq!(document["components"].as_array().unwrap().len(), 44 + 4);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 

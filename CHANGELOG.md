@@ -3,15 +3,31 @@
 <!-- One section per version, newest first, under a heading of the form
 "## 0.1.2". The release workflow copies the section of the version it
 releases into the release notes, and CI fails when the workspace's stable
-version has none. A release candidate, such as 0.2.0-rc.1, uses the section
-of the version it leads to unless it has one of its own. Write each
-paragraph and list item on one line: a release page breaks lines where the
-text does. A section ends at the next "## " heading outside a code block
-fenced with ``` or ~~~, so show examples in such a block, not in <pre>. A
-comment like this one, opened at the start of a line, is not copied, and a
-section with nothing else counts as missing. In the section of the version
-checked, text after a comment, on the line that closes it, fails: put it
-on a line of its own. -->
+version has none. Changes not released yet go under "## Unreleased", which
+the pull request of the next release renames to its version. A release
+candidate, such as 0.2.0-rc.1, uses the section of the version it leads to
+unless it has one of its own. Write each paragraph and list item on one
+line: a release page breaks lines where the text does. A section ends at
+the next "## " heading outside a code block fenced with ``` or ~~~, so show
+examples in such a block, not in <pre>. A comment like this one, opened at
+the start of a line, is not copied, and a section with nothing else counts
+as missing. In the section of the version checked, text after a comment, on
+the line that closes it, fails: put it on a line of its own. -->
+
+## Unreleased
+
+- **Key derivation:** a key-derivation function is now a finding of its own, with its hash: `HKDF-SHA256`, `PBKDF2-HMAC-SHA1`. Shorline finds the JDK's `KDF`, and BouncyCastle's classes for HKDF, KDF1, KDF2, the concatenation KDF, the key-wrapping keys of CMS, PBKDF1, PBKDF2, PKCS #12 and OpenSSL's derivation.
+- **SHA-1 and MD5 in key derivation:** SHA-1 written inside such a class was a `weak-now` alert, though collisions do not break it there. It no longer alerts, and neither does MD5, except in PBKDF1 and in the derivations of PKCS #12 and OpenSSL. The same goes for BouncyCastle's `MGF1BytesGenerator` and `HMacDSAKCalculator`.
+- **New alert:** `new OpenSSLPBEParametersGenerator()` runs over MD5, and is `weak-now`.
+- **Key-derivation names:** names such as `PBKDF2WithHmacSHA256`, `HKDF-SHA256`, `PBKDF2`, `SCRYPT` and `ARGON2`, given to a `SecretKeyFactory`, were `unknown` and are now `fine`. A constant that holds such a name with its hash, such as `PBKDF2WithHmacSHA1`, is now listed as a name constant.
+- **Password hashing:** Argon2, scrypt and bcrypt through BouncyCastle's classes are found, and are `fine`.
+- **`DigestFactory`:** a digest from BouncyCastle's factory, such as `DigestFactory.createSHA1()`, is read as `new SHA1Digest()` is. MD5 and SHA-1 made that way alert, alone or in a signature.
+- **SM2 encryption:** `new SM2Engine(...)` is listed with SM3, its default, only where it is clear that the code gives it no digest. A digest from a method, a `var` or another class was listed as SM3 too. It is now read, as from `DigestFactory.createSHA256()`, or the use is listed without a hash. So is one given a mode that Shorline cannot tell from a digest, such as a `var`, though SM3 runs there.
+- **Baselines:** a use that still alerts inside one of these classes has a new name: PBKDF1, PKCS #12 and OpenSSL's derivation over MD5 or SHA-1, and any key-derivation class, `MGF1BytesGenerator` or `HMacDSAKCalculator` over MD2 or MD4. A baseline from 0.1 reports each as new once, as it does the new alerts. With `--fail-on quantum-vulnerable`, so are two kinds of use that alerted before: a signer given a digest from `DigestFactory`, which gains its hash, as from `RSA` to `SHA256withRSA` or from `ECDSA` to `SHA256withECDSA`, and an `SM2Engine` whose hash changes as above. Write the baseline again after you have looked at what it reports.
+- **Verdicts in a baseline:** with `--baseline`, the gate now reports a use as new when the baseline lists it with a milder verdict than it has now. It passed such a use before, and did not say that a newer Shorline rates it worse. The message says so, as in `1 use where the baseline has 1 with a milder verdict`.
+- **Name constants:** a constant that holds a path or a label starting with a hash's name, such as `"md5/files"`, was listed as that hash. What follows a slash is now taken for a mode only after the name of something that encrypts, as in `AES/GCM/NoPadding`.
+- **SHA-1 note:** an algorithm that uses SHA-1 and is `fine`, such as `HmacSHA1` or PBKDF2 over SHA-1, now carries what NIST says: it retires SHA-1 by the end of 2030. The CBOM has it in the new property `shorline:nist-note`, and a line under the table counts the ones calls use. No verdict, alert or gate changes.
+- **Library:** `shorline-core` adds a family to `Algorithm` for each kind of key derivation and for MGF1, and `Primitive::Kdf`, `Primitive::Other`, `Function::KeyDerive` and `Policy::nist_note`.
 
 ## 0.1.1
 

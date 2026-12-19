@@ -83,8 +83,9 @@ struct ScanArgs {
     fail_on_skipped: bool,
     /// With --fail-on, fail only on uses that this CBOM, from an earlier
     /// scan of the same directory, does not list: more calls of an
-    /// algorithm through one API in one file than it has. Lines do not
-    /// count, so code that moves within its file is not new.
+    /// algorithm through one API in one file than it has, or a call it
+    /// lists with a milder verdict. Lines do not count, so code that moves
+    /// within its file is not new.
     #[arg(long, value_name = "FILE", requires = "fail_on")]
     baseline: Option<PathBuf>,
 }
@@ -185,7 +186,7 @@ fn run_scan(args: &ScanArgs) -> anyhow::Result<Outcome> {
             let threshold = fail_on.words().0;
             (
                 baseline.new_uses(&scan.findings, &options.policy, threshold),
-                Some(baseline.headroom(&scan.findings, threshold, &exclude)),
+                Some(baseline.headroom(&scan.findings, &options.policy, threshold, &exclude)),
             )
         }
         _ => (Vec::new(), None),
@@ -290,8 +291,9 @@ fn read_baseline(path: &Path) -> anyhow::Result<Baseline> {
     let ours = env!("CARGO_PKG_VERSION");
     if baseline.version.as_deref() != Some(ours) {
         warn(&format!(
-            "the baseline is from Shorline {}, not {ours}: a call read only now, or a name \
-             that changed, makes old uses look new, so write the baseline again",
+            "the baseline is from Shorline {}, not {ours}: a call read only now, a name that \
+             changed or a verdict that got worse makes an old use new, so look at what is new, \
+             then write the baseline again",
             baseline
                 .version
                 .as_deref()
@@ -350,8 +352,8 @@ fn one_file(first: &Path, second: &Path) -> bool {
 
 /// Why the build gate fails the scan; empty when it passes or is off.
 ///
-/// With a baseline, `new_uses` holds the uses it does not list, and only
-/// those fail.
+/// With a baseline, `new_uses` holds the uses it does not list, or lists
+/// with a milder verdict, and only those fail.
 fn failures(args: &ScanArgs, report: &Report, scan: &TreeScan, new_uses: &[NewUse]) -> Vec<String> {
     let mut failures = Vec::new();
     if let Some(fail_on) = args.fail_on {

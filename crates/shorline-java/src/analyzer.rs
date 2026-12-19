@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use shorline_core::{
-    Algorithm, Confidence, Finding, FindingKind, LineNumber, Location, Parameters, Protocol, RuleId,
+    Algorithm, Confidence, Digest, Finding, FindingKind, Function, LineNumber, Location,
+    Parameters, Primitive, Protocol, RuleId,
 };
 use tree_sitter::{Language, Node, ParseOptions, ParseState, Parser, Tree};
 
@@ -205,6 +206,8 @@ struct RuleNames {
     fixed: Option<Named>,
     /// The engine its class builds for itself when given none.
     default_engine: Option<Named>,
+    /// The digest its class hashes with when given no argument.
+    default_digest: Option<Digest>,
     /// The scheme it runs over each family its engine may have.
     engine_families: Vec<(Algorithm, Algorithm)>,
 }
@@ -351,6 +354,15 @@ impl Analyzer {
                 })
                 .collect::<Result<_, RuleError>>()?;
             let default_engine = rule.default_engine.as_deref().map(meaning).transpose()?;
+            let default_digest = rule
+                .default_digest
+                .as_deref()
+                .map(|name| {
+                    let read = meaning(name)?;
+                    hash_digest(&read.algorithm, &read.parameters)
+                        .ok_or_else(|| fault(format!("default digest `{name}` is not a hash")))
+                })
+                .transpose()?;
             // With no engine built to report instead, a default engine of
             // a family with no scheme would leave the code unreported.
             if let Some(engine) = &default_engine
@@ -379,6 +391,7 @@ impl Analyzer {
                     | AlgorithmSource::Protocol(_) => None,
                 },
                 default_engine,
+                default_digest,
                 engine_families,
             });
         }
@@ -902,17 +915,40 @@ impl<'tree> File<'_, 'tree> {
                 &mut named.parameters,
                 used_constants,
             );
+            if let Some(digest) = self.default_digest(found) {
+                named.parameters.digest = Some(digest);
+            }
             let mut one = finding.clone();
             // What the API does comes first: `Signature.getInstance` signs
             // with RSA, though RSA on its own would encrypt.
             if let Some(primitive) = rule.primitive.or(named.primitive) {
                 one = one.with_primitive(primitive);
             }
-            one.with_algorithm(named.algorithm)
-                .with_parameters(named.parameters)
+            one = one
+                .with_algorithm(named.algorithm)
+                .with_parameters(named.parameters);
+            // A `SecretKeyFactory` derives a key only where its name is
+            // that of a key-derivation function, so its rule cannot say it.
+            if rule.kind == FindingKind::SourceCall
+                && rule.functions.is_empty()
+                && one.resolved_primitive() == Some(Primitive::Kdf)
+            {
+                one = one.with_functions([Function::KeyDerive]);
+            }
+            one
         });
         let first = findings.next()?;
         Some((node.start_byte(), first, findings.collect()))
+    }
+
+    /// The digest the class of `found` hashes with by default, when the
+    /// code passes no argument at all.
+    fn default_digest(&self, found: &Match<'tree>) -> Option<Digest> {
+        if argument(found.candidate.arguments, 0).is_some() {
+            return None;
+        }
+        let named = self.analyzer.rule_names.get(found.rule)?;
+        named.default_digest.clone()
     }
 
     /// The names the argument `given` of code matching `rule` can hold, and
@@ -1038,14 +1074,7 @@ impl<'tree> File<'_, 'tree> {
                     hash_digest(hash.algorithm.as_ref()?, &hash.parameters)?,
                 ))
             });
-            // A digest passed but not readable here replaces the one the
-            // class uses by default: `new SM2Engine(digest)` does not hash
-            // with SM3. The finding is left with no digest.
-            let unread_digest = digest.is_none()
-                && rule
-                    .digest_argument
-                    .and_then(|position| argument(arguments, position))
-                    .is_some_and(|given| self.is_digest(given));
+            let unread_digest = digest.is_none() && self.may_be_given_digest(found, rule);
 
             if rule.algorithm == AlgorithmSource::Engine {
                 let Some((algorithm, mut parameters, confidence)) =
@@ -1585,61 +1614,110 @@ impl<'tree> File<'_, 'tree> {
         }
     }
 
-    /// Whether `given` is a digest by its type: built as `new SHA1Digest()`,
-    /// cast to one, or a variable or field of this file declared as one,
-    /// such as `Digest digest` or `this.digest`.
+    /// Whether `found` is given what may be the digest it hashes with.
     ///
-    /// Not known to be one: what a method returns, a variable declared
-    /// with `var`, a lambda parameter with no type written, a conditional
-    /// such as `b ? one : other`, and a field read as `Outer.this.digest`,
-    /// or through `this` where it is a record's component or is inherited.
-    fn is_digest(&self, given: Node<'_>) -> bool {
-        let names_digest = |type_node: Node<'_>| {
-            last_type_name(type_node)
-                .is_some_and(|name| text(name, self.source).ends_with("Digest"))
-        };
-        // A loop, not recursion: parentheses can nest as deep as the file
-        // makes them.
-        let mut current = given;
-        loop {
-            let inner = match current.kind() {
+    /// Such a digest replaces the one the class uses by default, read or
+    /// not: `new SM2Engine(digest)` does not hash with SM3. To say nothing
+    /// of the hash is better than to name one the code may not use, so only
+    /// a value known to be something else leaves the default.
+    fn may_be_given_digest(&self, found: &Match<'tree>, rule: &Rule) -> bool {
+        let given = rule
+            .digest_argument
+            .and_then(|position| argument(found.candidate.arguments, position));
+        given.is_some_and(|given| {
+            !rule
+                .digest_unless
+                .as_deref()
+                .is_some_and(|other| self.is_of_type(given, other))
+        })
+    }
+
+    /// Whether `given` is sure to be of the type with the simple name
+    /// `expected`: a constant of that enum, such as `Mode.ONE`, a value cast
+    /// to it, a variable or field declared as one, what a method of this
+    /// file declared to return one gives, or a conditional between such.
+    /// `Mode.ONE` counts where `Mode` is no type of this file: one that the
+    /// file declares gives what it declares.
+    ///
+    /// Not known to be one, though it may be: a variable declared with
+    /// `var`, a lambda parameter with no type written, a constant imported
+    /// by its own name, what a method of another file returns, and a field
+    /// read as `Outer.this.mode`, or through `this` where it is a record's
+    /// component or is inherited.
+    fn is_of_type(&self, given: Node<'_>, expected: &str) -> bool {
+        let is_expected = |name: Node<'_>| is_text(name, expected, self.source);
+        // A list, not recursion: parentheses and conditionals can nest as
+        // deep as the file makes them.
+        let mut pending = vec![given];
+        while let Some(current) = pending.pop() {
+            let declared = match current.kind() {
                 "parenthesized_expression" => {
                     let mut walker = current.walk();
-                    current
+                    let Some(inner) = current
                         .named_children(&mut walker)
                         .find(|child| !child.is_extra())
+                    else {
+                        return false;
+                    };
+                    pending.push(inner);
+                    continue;
                 }
-                "cast_expression" => {
-                    if current
-                        .child_by_field_name("type")
-                        .is_some_and(names_digest)
-                    {
-                        return true;
+                "ternary_expression" => {
+                    let (Some(one), Some(other)) = (
+                        current.child_by_field_name("consequence"),
+                        current.child_by_field_name("alternative"),
+                    ) else {
+                        return false;
+                    };
+                    pending.extend([one, other]);
+                    continue;
+                }
+                "cast_expression" => current.child_by_field_name("type"),
+                "method_invocation" => {
+                    // An enum's `valueOf` gives one of its constants.
+                    let is_value_of = current
+                        .child_by_field_name("name")
+                        .is_some_and(|name| is_text(name, "valueOf", self.source));
+                    if is_value_of && self.is_on_other_type(current, expected) {
+                        continue;
                     }
-                    current.child_by_field_name("value")
+                    self.resolved.returned_type(current, self.source)
                 }
-                _ => break,
+                "field_access" if self.is_on_other_type(current, expected) => continue,
+                "field_access"
+                    if current
+                        .child_by_field_name("object")
+                        .is_some_and(|object| object.kind() == "this") =>
+                {
+                    this_field_type(current, self.source)
+                }
+                _ => self
+                    .variable_named(current)
+                    .and_then(|variable| self.resolved.declared(variable))
+                    .and_then(|variable| declared_type(variable.declared)),
             };
-            match inner {
-                Some(inner) => current = inner,
-                None => return false,
+            if !declared.and_then(last_type_name).is_some_and(is_expected) {
+                return false;
             }
         }
-        let declared_type = match current.kind() {
-            "object_creation_expression" => current.child_by_field_name("type"),
-            "field_access"
-                if current
-                    .child_by_field_name("object")
-                    .is_some_and(|object| object.kind() == "this") =>
-            {
-                this_field_type(current, self.source)
-            }
-            _ => self
-                .variable_named(current)
-                .and_then(|variable| self.resolved.declared(variable))
-                .and_then(|variable| declared_type(variable.declared)),
+        true
+    }
+
+    /// Whether `path`, a field read or a call, is written on a type with the
+    /// simple name `expected` that this file does not declare: `Mode.ONE`
+    /// or `SM2Engine.Mode.valueOf(name)`.
+    ///
+    /// Where the first name of the path is a variable or a type of this
+    /// file, the path gives what the file declares, which may be anything.
+    fn is_on_other_type(&self, path: Node<'_>, expected: &str) -> bool {
+        let is_elsewhere = |first: Node<'_>| {
+            self.resolved.variable(first).is_none() && !self.resolved.names_own_type(first)
         };
-        declared_type.is_some_and(names_digest)
+        owner_name(path).is_some_and(|owner| is_text(owner, expected, self.source))
+            && path
+                .child_by_field_name("object")
+                .and_then(leftmost)
+                .is_some_and(is_elsewhere)
     }
 
     /// The variable a plain name or a path such as `Crypto.NAME` refers to.
@@ -1912,6 +1990,17 @@ fn last_type_name(node: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
+/// The name just before the last dot of a call or a path: `Mode` in
+/// `SM2Engine.Mode.C1C3C2` and in `Mode.valueOf(name)`.
+fn owner_name(node: Node<'_>) -> Option<Node<'_>> {
+    let object = node.child_by_field_name("object")?;
+    match object.kind() {
+        "identifier" => Some(object),
+        "field_access" => object.child_by_field_name("field"),
+        _ => None,
+    }
+}
+
 /// The type a variable is declared with, from the name it declares: of a
 /// local, a field, a parameter, a loop variable or a pattern variable.
 fn declared_type(name: Node<'_>) -> Option<Node<'_>> {
@@ -2137,8 +2226,8 @@ fn builds_inline(given: Node<'_>, source: &[u8]) -> bool {
 
 /// The names in `given` that have to be looked up to read its values: a
 /// name or the first part of a path such as `Crypto.NAME`, in each branch
-/// of a `?:`, and what a method is called on, also inside parentheses or a
-/// cast.
+/// of a `?:`, and the first name of what a method is called on, also inside
+/// parentheses or a cast.
 fn value_names(given: Node<'_>) -> Vec<Node<'_>> {
     let mut names = Vec::new();
     let mut pending = vec![given];
@@ -2157,10 +2246,9 @@ fn value_names(given: Node<'_>) -> Vec<Node<'_>> {
                     .into_iter()
                     .filter_map(|field| node.child_by_field_name(field)),
             ),
-            "method_invocation" => names.extend(
-                node.child_by_field_name("object")
-                    .filter(|object| object.kind() == "identifier"),
-            ),
+            "method_invocation" => {
+                names.extend(node.child_by_field_name("object").and_then(leftmost));
+            }
             _ => {}
         }
     }
@@ -2501,7 +2589,7 @@ fn one_line(code: &[u8]) -> String {
 mod tests {
     use std::collections::BTreeSet;
 
-    use shorline_core::{Function, Primitive};
+    use shorline_core::{Policy, Verdict};
 
     use super::*;
     use crate::scope::{MAX_DEFINITIONS, MAX_PATH_TYPES};
@@ -3342,7 +3430,7 @@ mod tests {
         let ids: Vec<&str> = analyzer.rule_ids().map(RuleId::as_str).collect();
         // The calls of both tables, then the constructors of both.
         assert_eq!(
-            ids.get(..19),
+            ids.get(..18),
             Some(
                 &[
                     "java/jca/cipher",
@@ -3355,12 +3443,23 @@ mod tests {
                     "java/jca/mac",
                     "java/jca/key-generator",
                     "java/jca/kem",
+                    "java/jca/kdf",
                     "java/jsse/ssl-context",
                     "java/bc/custom-named-curves",
                     "java/bc/sec-named-curves",
                     "java/bc/nist-named-curves",
                     "java/bc/ec-named-curve-table",
                     "java/bc/jce-ec-named-curve-table",
+                    "java/bc/scrypt",
+                ][..]
+            )
+        );
+        let last_call = ids.iter().position(|id| id.ends_with("shake256")).unwrap();
+        assert_eq!(
+            ids.get(last_call..last_call + 4),
+            Some(
+                &[
+                    "java/bc/digest-factory-shake256",
                     "java/jca/ec-gen-parameter-spec",
                     "java/jca/secret-key-spec",
                     "java/bc/rsa-engine",
@@ -3371,7 +3470,7 @@ mod tests {
             ids.get(ids.len().saturating_sub(2)..),
             Some(&["java/bc/ripemd160-digest", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 110);
+        assert_eq!(ids.len(), 143);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.
@@ -5083,10 +5182,10 @@ class A {
         assert_eq!(
             seen,
             [
-                // The agreement folds in; the KDF's hash, the MAC and the
-                // cipher stay findings of their own.
+                // The agreement folds in; the KDF, the MAC and the cipher
+                // stay findings of their own.
                 ("ECIES".to_owned(), pke),
-                ("SHA-1".to_owned(), Some(Primitive::Hash)),
+                ("KDF2-SHA1".to_owned(), Some(Primitive::Kdf)),
                 ("HMAC-SHA1".to_owned(), Some(Primitive::Mac)),
                 ("3DES-CBC".to_owned(), Some(Primitive::BlockCipher)),
                 ("ECIES".to_owned(), pke),
@@ -5178,7 +5277,7 @@ class A {
                 "SM2withSM3",
                 "SM2withKDF",
                 "SM2withSM3",
-                // `Xof` is a digest by what it is cast from.
+                // `Xof` is no mode, so it may be a digest.
                 "SM2withKDF",
                 "SM2withKDF",
                 "SM2withKDF",
@@ -5193,6 +5292,239 @@ class A {
                 "SM2withSM3",
                 "SM2withKDF",
                 "SM2withKDF",
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_value_known_to_be_no_digest_leaves_the_default_one() {
+        let source = r"import org.bouncycastle.crypto.Digest;
+import org.bouncycastle.crypto.Xof;
+import org.bouncycastle.crypto.engines.SM2Engine;
+import org.bouncycastle.crypto.util.DigestFactory;
+class A {
+    Digest digest() { return null; }
+    private static Xof xof() { return null; }
+    void digests(boolean old, Digest given, Xof output, SM2Engine.Mode mode) {
+        new SM2Engine(DigestFactory.createSHA256PRF());
+        new SM2Engine(digest());
+        new SM2Engine((xof()));
+        new SM2Engine(Settings.mode());
+        var held = given;
+        new SM2Engine(held);
+        new SM2Engine(output);
+        new SM2Engine(Shared.DIGEST);
+        new SM2Engine(old ? given : output);
+        new SM2Engine(old ? mode : pick());
+        new SM2Engine(old ? given : mode);
+        new SM2Engine(SM2Engine.Mode.digest());
+    }
+    void hidden(Digest Mode, String name) {
+        new SM2Engine(Mode.valueOf(name));
+    }
+    private static SM2Engine.Mode fixed() { return null; }
+    SM2Engine.Mode replaceable() { return null; }
+    void modes(boolean old, String name, SM2Engine.Mode mode) {
+        new SM2Engine(fixed());
+        new SM2Engine(this.replaceable());
+        new SM2Engine(SM2Engine.Mode.valueOf(name));
+        new SM2Engine(old ? mode : (SM2Engine.Mode.C1C2C3));
+    }
+}
+";
+        assert!(!scan(source).syntax_errors);
+        let mut expected = vec!["SM2withKDF"; 12];
+        expected.extend(["SM2withSM3"; 4]);
+        assert_eq!(names_seen(source), expected);
+    }
+
+    #[test]
+    fn a_type_of_the_file_named_as_the_mode_gives_what_it_declares() {
+        let source = r"import org.bouncycastle.crypto.Digest;
+import org.bouncycastle.crypto.engines.SM2Engine;
+class Mode {
+    static final Digest SHA = null;
+    static final SM2Engine.Mode ORDER = null;
+    static Digest valueOf(String name) { return null; }
+    static SM2Engine.Mode of(String name) { return null; }
+}
+class Outer {
+    static class Mode {
+        static Digest valueOf(String name) { return null; }
+    }
+}
+class A {
+    void digests(String name) {
+        new SM2Engine(Mode.SHA);
+        new SM2Engine(Mode.valueOf(name));
+        new SM2Engine(Mode.INHERITED);
+        new SM2Engine(Outer.Mode.valueOf(name));
+    }
+    void modes(String name) {
+        new SM2Engine(Mode.ORDER);
+        new SM2Engine(Mode.of(name));
+        new SM2Engine(SM2Engine.Mode.valueOf(name));
+    }
+}
+";
+        assert!(!scan(source).syntax_errors);
+        let mut expected = vec!["SM2withKDF"; 4];
+        expected.extend(["SM2withSM3"; 3]);
+        assert_eq!(names_seen(source), expected);
+    }
+
+    #[test]
+    fn a_default_digest_stands_in_only_when_no_argument_is_passed() {
+        let source = r"import org.bouncycastle.crypto.Digest;
+import org.bouncycastle.crypto.digests.RIPEMD160Digest;
+import org.bouncycastle.crypto.digests.SHA256Digest;
+import org.bouncycastle.crypto.generators.OpenSSLPBEParametersGenerator;
+import org.bouncycastle.crypto.generators.PKCS5S2ParametersGenerator;
+import org.bouncycastle.crypto.util.DigestFactory;
+class A {
+    void none() {
+        new PKCS5S2ParametersGenerator();
+        new OpenSSLPBEParametersGenerator(/* nothing */);
+    }
+    void read() {
+        new OpenSSLPBEParametersGenerator(new SHA256Digest());
+        new OpenSSLPBEParametersGenerator(DigestFactory.createSHA512_256());
+    }
+    void notRead(Digest digest) {
+        new OpenSSLPBEParametersGenerator(digest);
+        new OpenSSLPBEParametersGenerator(pick());
+        new PKCS5S2ParametersGenerator(DigestFactory.createSHA1PRF());
+        new PKCS5S2ParametersGenerator(null);
+    }
+    void noFamily() {
+        new OpenSSLPBEParametersGenerator(new RIPEMD160Digest());
+    }
+    Digest pick() { return null; }
+}
+";
+        let scan = scan(source);
+        assert!(!scan.syntax_errors);
+        let policy = Policy::default();
+        let seen: Vec<(String, Verdict)> = scan
+            .findings
+            .iter()
+            .map(|finding| (finding.variant_name(), policy.verdict_of(finding)))
+            .collect();
+        let expected = [
+            ("PBKDF2-HMAC-SHA1", Verdict::Fine),
+            ("EVP_BytesToKey-MD5", Verdict::WeakNow),
+            ("EVP_BytesToKey-SHA256", Verdict::Fine),
+            ("EVP_BytesToKey-SHA512/256", Verdict::Fine),
+            // MD5 would be an alert for code that may hash with another.
+            ("EVP_BytesToKey", Verdict::Unknown),
+            ("EVP_BytesToKey", Verdict::Unknown),
+            ("PBKDF2", Verdict::Fine),
+            ("PBKDF2", Verdict::Fine),
+            // A digest with no family stays beside the class.
+            ("EVP_BytesToKey", Verdict::Unknown),
+            ("RIPEMD160", Verdict::Unknown),
+        ];
+        assert_eq!(
+            seen,
+            expected.map(|(name, verdict)| (name.to_owned(), verdict))
+        );
+    }
+
+    #[test]
+    fn what_derives_a_key_says_so() {
+        let source = r#"import javax.crypto.KDF;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.SecretKeySpec;
+import org.bouncycastle.crypto.digests.SHA256Digest;
+import org.bouncycastle.crypto.generators.HKDFBytesGenerator;
+import org.bouncycastle.crypto.generators.MGF1BytesGenerator;
+class A {
+    static final String UNUSED = "HKDF-SHA512";
+    void derive(String name) throws Exception {
+        KDF.getInstance("HKDF-SHA256");
+        KDF.getInstance(name);
+        new HKDFBytesGenerator(new SHA256Digest());
+        SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+    }
+    void other(byte[] bytes) throws Exception {
+        SecretKeyFactory.getInstance("DESede");
+        new MGF1BytesGenerator(new SHA256Digest());
+        new SecretKeySpec(bytes, "HKDF-SHA256");
+    }
+}
+"#;
+        let scan = scan(source);
+        assert!(!scan.syntax_errors);
+        let deriving: Vec<u32> = scan
+            .findings
+            .iter()
+            .filter(|finding| finding.functions.contains(&Function::KeyDerive))
+            .filter_map(|finding| finding.location.line.map(LineNumber::get))
+            .collect();
+        assert_eq!(deriving, [10, 11, 12, 13]);
+        assert_eq!(scan.findings.len(), 8);
+    }
+
+    #[test]
+    fn a_default_digest_must_be_a_hash_the_name_table_has() {
+        let rule = |digest: &str| {
+            format!(
+                r#"[[new]]
+                id = "a"
+                classes = ["a.Derivation"]
+                algorithm = "PBKDF2"
+                digest_argument = 0
+                default_digest = "{digest}""#
+            )
+        };
+        assert!(Analyzer::with_tables(&rule("SHA-1"), crate::NAMES).is_ok());
+        for (digest, reason) in [
+            ("AES", "default digest `AES` is not a hash"),
+            ("SM3", "algorithm `SM3` is not in the name table"),
+        ] {
+            let error = Analyzer::with_tables(&rule(digest), crate::NAMES).unwrap_err();
+            assert_eq!(error.to_string(), format!("rule `a`: {reason}"));
+        }
+    }
+
+    #[test]
+    fn a_digest_from_the_factory_is_read_as_the_class_it_returns() {
+        let source = r"import org.bouncycastle.crypto.Digest;
+import org.bouncycastle.crypto.engines.SM2Engine;
+import org.bouncycastle.crypto.macs.HMac;
+import org.bouncycastle.crypto.signers.RSADigestSigner;
+import org.bouncycastle.crypto.util.DigestFactory;
+class A {
+    void inline() {
+        new RSADigestSigner(DigestFactory.createSHA1());
+        new HMac(DigestFactory.createSHA1());
+        new SM2Engine(DigestFactory.createSHA256());
+    }
+    void twin() {
+        new HMac(DigestFactory.createSHA1PRF());
+    }
+    void held() {
+        Digest digest = DigestFactory.createMD5();
+        new HMac(digest);
+    }
+    void noFamily() {
+        new HMac(DigestFactory.createSHAKE128());
+    }
+}
+";
+        assert!(!scan(source).syntax_errors);
+        assert_eq!(
+            names_seen(source),
+            [
+                "SHA1withRSA",
+                "HMAC-SHA1",
+                "SM2withSHA256",
+                "HMAC",
+                // Held in a variable, it is a plain hash.
+                "MD5",
+                "HMAC",
+                "HMAC",
+                "SHAKE128",
             ]
         );
     }
@@ -5703,9 +6035,9 @@ class A {
                 named("AES-CMAC", 18),
                 named("AES-GMAC", 19),
                 named("Poly1305", 20),
-                // The digest derives the nonce, and is not the signature's.
+                // The HMAC derives the nonce; its digest is not the signature's.
                 named("ECDSA", 21),
-                named("SHA-256", 21),
+                named("HMAC-SHA256", 21),
             ]
         );
     }
@@ -6037,8 +6369,7 @@ class A {
                 named("3DES", 5),
                 named("PBEWithMD5AndDES", 6),
                 named("PBEWithHmacSHA256AndAES_256", 7),
-                // The name table has no entry for PBKDF2 on its own.
-                named("PBKDF2WITHHMACSHA256", 8),
+                named("PBKDF2-HMAC-SHA256", 8),
                 named("unknown", 9),
             ]
         );

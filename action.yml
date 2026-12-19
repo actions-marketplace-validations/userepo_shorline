@@ -24,7 +24,8 @@ inputs:
   baseline:
     description: >-
       A CBOM from an earlier scan of the same path. With fail-on, the job
-      fails only on uses it does not list. Without fail-on it is not read.
+      fails only on uses it does not list, or lists with a milder verdict.
+      Without fail-on it is not read.
     default: ""
   code-scanning:
     description: >-

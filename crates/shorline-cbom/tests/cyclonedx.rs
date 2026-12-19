@@ -247,6 +247,44 @@ fn only_a_quantum_vulnerable_asset_carries_transition_dates() {
 }
 
 #[test]
+fn only_a_fine_algorithm_over_sha1_carries_the_note() {
+    let over = |algorithm, hash| {
+        finding("r", "A.java", 1, Some(algorithm))
+            .with_parameters(Parameters::default().with_digest(Digest::new(hash)))
+    };
+    let hmac = component(&[over(Algorithm::Hmac, Algorithm::Sha1)]);
+    assert_eq!(
+        hmac["properties"],
+        json!([
+            { "name": "shorline:verdict", "value": "fine" },
+            {
+                "name": "shorline:nist-note",
+                "value": "NIST retires SHA-1 by the end of 2030."
+            },
+            { "name": "shorline:confidence", "value": "high" },
+            { "name": "shorline:rule", "value": "r" },
+        ])
+    );
+
+    let mut key = over(Algorithm::Hmac, Algorithm::Sha1);
+    key.kind = FindingKind::KeyMaterial;
+    for (other, verdict) in [
+        (over(Algorithm::Hmac, Algorithm::Sha2), "fine"),
+        (over(Algorithm::Rsa, Algorithm::Sha1), "weak-now"),
+        // The call that uses the key carries the note.
+        (key, "fine"),
+    ] {
+        let component = component(&[other]);
+        assert_eq!(property(&component, "shorline:verdict"), [verdict]);
+        assert_eq!(
+            property(&component, "shorline:nist-note"),
+            Vec::<String>::new(),
+            "{component}"
+        );
+    }
+}
+
+#[test]
 fn the_verdict_follows_the_policy_in_the_options() {
     let rsa = finding("r", "A.java", 1, Some(Algorithm::Rsa))
         .with_parameters(Parameters::default().with_key_size(2048));

@@ -43,6 +43,18 @@ rules/java/bc/aes-light-engine/Match.java
     9  java/bc/aes-light-engine  AES  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        new AESLightEngine: new AESLightEngine()
 rules/java/bc/aes-light-engine/NoMatch.java
+rules/java/bc/argon2-bytes-generator/Match.java
+    8  java/bc/argon2-bytes-generator  Argon2  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new Argon2BytesGenerator: new Argon2BytesGenerator()
+rules/java/bc/argon2-bytes-generator/NoMatch.java
+rules/java/bc/bcrypt/Match.java
+    8  java/bc/bcrypt  bcrypt  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       BCrypt.generate: BCrypt.generate(password, salt, 12)
+rules/java/bc/bcrypt/NoMatch.java
+rules/java/bc/bcrypt-pbkdf-generate/Match.java
+    8  java/bc/bcrypt-pbkdf-generate  bcrypt  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       BCrypt.pbkdfGenerate: BCrypt.pbkdfGenerate(password, salt, 16, 32)
+rules/java/bc/bcrypt-pbkdf-generate/NoMatch.java
 rules/java/bc/cbc-block-cipher/Match.java
     9  java/bc/cbc-block-cipher  3DES-CBC  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=weak-now  confidence=high
        CBCBlockCipher.newInstance: CBCBlockCipher.newInstance(new DESedeEngine())
@@ -67,6 +79,14 @@ rules/java/bc/cmac/Match.java
    13  java/bc/cmac  AES-CMAC  primitive=mac  functions=[tag]  verdict=fine  confidence=high
        new CMac: new CMac(AESEngine.newInstance(), 64)
 rules/java/bc/cmac/NoMatch.java
+rules/java/bc/concatenation-kdf-generator/Match.java
+   11  java/bc/concatenation-kdf-generator  ConcatKDF-SHA256  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new ConcatenationKDFGenerator: new ConcatenationKDFGenerator(new SHA256Digest())
+   15  java/bc/concatenation-kdf-generator  ConcatKDF-SHA1  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new ConcatenationKDFGenerator: new ConcatenationKDFGenerator(new SHA1Digest())
+   19  java/bc/concatenation-kdf-generator  ConcatKDF  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new ConcatenationKDFGenerator: new ConcatenationKDFGenerator(digest)
+rules/java/bc/concatenation-kdf-generator/NoMatch.java
 rules/java/bc/custom-named-curves/Match.java
     8  java/bc/custom-named-curves  EC-secp256k1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        CustomNamedCurves.getByName: CustomNamedCurves.getByName("secp256k1")
@@ -97,6 +117,14 @@ rules/java/bc/dh-basic-key-pair-generator/Match.java
    12  java/bc/dh-basic-key-pair-generator  DH  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        new DHBasicKeyPairGenerator: new DHBasicKeyPairGenerator()
 rules/java/bc/dh-basic-key-pair-generator/NoMatch.java
+rules/java/bc/dh-kek-generator/Match.java
+   11  java/bc/dh-kek-generator  X942KDF-SHA256  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new DHKEKGenerator: new DHKEKGenerator(new SHA256Digest())
+   15  java/bc/dh-kek-generator  X942KDF-SHA1  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new DHKEKGenerator: new DHKEKGenerator(new SHA1Digest())
+   19  java/bc/dh-kek-generator  X942KDF  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new DHKEKGenerator: new DHKEKGenerator(digest)
+rules/java/bc/dh-kek-generator/NoMatch.java
 rules/java/bc/dh-key-pair-generator/Match.java
    12  java/bc/dh-key-pair-generator  DH  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        new DHKeyPairGenerator: new DHKeyPairGenerator()
@@ -105,6 +133,62 @@ rules/java/bc/dh-unified-agreement/Match.java
     8  java/bc/dh-unified-agreement  DH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new DHUnifiedAgreement: new DHUnifiedAgreement()
 rules/java/bc/dh-unified-agreement/NoMatch.java
+rules/java/bc/digest-factory-md5/Match.java
+    9  java/bc/digest-factory-md5  MD5  primitive=hash  functions=[digest]  verdict=weak-now  confidence=high
+       DigestFactory.createMD5: DigestFactory.createMD5()
+rules/java/bc/digest-factory-md5/NoMatch.java
+rules/java/bc/digest-factory-sha1/Match.java
+    9  java/bc/digest-factory-sha1  SHA-1  primitive=hash  functions=[digest]  verdict=weak-now  confidence=high
+       DigestFactory.createSHA1: DigestFactory.createSHA1()
+rules/java/bc/digest-factory-sha1/NoMatch.java
+rules/java/bc/digest-factory-sha224/Match.java
+    9  java/bc/digest-factory-sha224  SHA-224  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       DigestFactory.createSHA224: DigestFactory.createSHA224()
+rules/java/bc/digest-factory-sha224/NoMatch.java
+rules/java/bc/digest-factory-sha256/Match.java
+    9  java/bc/digest-factory-sha256  SHA-256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       DigestFactory.createSHA256: DigestFactory.createSHA256()
+rules/java/bc/digest-factory-sha256/NoMatch.java
+rules/java/bc/digest-factory-sha3-224/Match.java
+    9  java/bc/digest-factory-sha3-224  SHA3-224  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       DigestFactory.createSHA3_224: DigestFactory.createSHA3_224()
+rules/java/bc/digest-factory-sha3-224/NoMatch.java
+rules/java/bc/digest-factory-sha3-256/Match.java
+    9  java/bc/digest-factory-sha3-256  SHA3-256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       DigestFactory.createSHA3_256: DigestFactory.createSHA3_256()
+rules/java/bc/digest-factory-sha3-256/NoMatch.java
+rules/java/bc/digest-factory-sha3-384/Match.java
+    9  java/bc/digest-factory-sha3-384  SHA3-384  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       DigestFactory.createSHA3_384: DigestFactory.createSHA3_384()
+rules/java/bc/digest-factory-sha3-384/NoMatch.java
+rules/java/bc/digest-factory-sha3-512/Match.java
+    9  java/bc/digest-factory-sha3-512  SHA3-512  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       DigestFactory.createSHA3_512: DigestFactory.createSHA3_512()
+rules/java/bc/digest-factory-sha3-512/NoMatch.java
+rules/java/bc/digest-factory-sha384/Match.java
+    9  java/bc/digest-factory-sha384  SHA-384  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       DigestFactory.createSHA384: DigestFactory.createSHA384()
+rules/java/bc/digest-factory-sha384/NoMatch.java
+rules/java/bc/digest-factory-sha512/Match.java
+    9  java/bc/digest-factory-sha512  SHA-512  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       DigestFactory.createSHA512: DigestFactory.createSHA512()
+rules/java/bc/digest-factory-sha512/NoMatch.java
+rules/java/bc/digest-factory-sha512-224/Match.java
+    9  java/bc/digest-factory-sha512-224  SHA-512/224  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       DigestFactory.createSHA512_224: DigestFactory.createSHA512_224()
+rules/java/bc/digest-factory-sha512-224/NoMatch.java
+rules/java/bc/digest-factory-sha512-256/Match.java
+    9  java/bc/digest-factory-sha512-256  SHA-512/256  primitive=hash  functions=[digest]  verdict=fine  confidence=high
+       DigestFactory.createSHA512_256: DigestFactory.createSHA512_256()
+rules/java/bc/digest-factory-sha512-256/NoMatch.java
+rules/java/bc/digest-factory-shake128/Match.java
+    9  java/bc/digest-factory-shake128  SHAKE128  primitive=hash  functions=[digest]  verdict=unknown  confidence=high
+       DigestFactory.createSHAKE128: DigestFactory.createSHAKE128()
+rules/java/bc/digest-factory-shake128/NoMatch.java
+rules/java/bc/digest-factory-shake256/Match.java
+    9  java/bc/digest-factory-shake256  SHAKE256  primitive=hash  functions=[digest]  verdict=unknown  confidence=high
+       DigestFactory.createSHAKE256: DigestFactory.createSHAKE256()
+rules/java/bc/digest-factory-shake256/NoMatch.java
 rules/java/bc/dsa-digest-signer/Match.java
    12  java/bc/dsa-digest-signer  SHA256withECDSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
        new DSADigestSigner: new DSADigestSigner(new ECDSASigner(), new SHA256Digest())
@@ -135,6 +219,14 @@ rules/java/bc/ecdh-basic-agreement/Match.java
     8  java/bc/ecdh-basic-agreement  ECDH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new ECDHBasicAgreement: new ECDHBasicAgreement()
 rules/java/bc/ecdh-basic-agreement/NoMatch.java
+rules/java/bc/ecdh-kek-generator/Match.java
+   11  java/bc/ecdh-kek-generator  KDF2-SHA256  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new ECDHKEKGenerator: new ECDHKEKGenerator(new SHA256Digest())
+   15  java/bc/ecdh-kek-generator  KDF2-SHA1  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new ECDHKEKGenerator: new ECDHKEKGenerator(new SHA1Digest())
+   19  java/bc/ecdh-kek-generator  KDF2  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new ECDHKEKGenerator: new ECDHKEKGenerator(digest)
+rules/java/bc/ecdh-kek-generator/NoMatch.java
 rules/java/bc/ecdh-raw-agreement/Match.java
     8  java/bc/ecdh-raw-agreement  ECDH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new ECDHRawAgreement: new ECDHRawAgreement()
@@ -156,10 +248,10 @@ rules/java/bc/ecdhc-unified-agreement/Match.java
        new ECDHCUnifiedAgreement: new ECDHCUnifiedAgreement()
 rules/java/bc/ecdhc-unified-agreement/NoMatch.java
 rules/java/bc/ecdsa-signer/Match.java
-   10  java/bc/ecdsa-signer  ECDSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+    9  java/bc/ecdsa-signer  ECDSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
        new ECDSASigner: new ECDSASigner()
-   14  java/bc/ecdsa-signer  ECDSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
-       new ECDSASigner: new ECDSASigner(new HMacDSAKCalculator(digest))
+   13  java/bc/ecdsa-signer  ECDSA  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       new ECDSASigner: new ECDSASigner(nonces)
 rules/java/bc/ecdsa-signer/NoMatch.java
 rules/java/bc/ecies-kem-extractor/Match.java
    10  java/bc/ecies-kem-extractor  ECIES  primitive=kem  functions=[decapsulate]  verdict=quantum-vulnerable  confidence=high
@@ -227,6 +319,14 @@ rules/java/bc/gmac/Match.java
    10  java/bc/gmac  AES-GMAC  primitive=mac  functions=[tag]  verdict=fine  confidence=high
        new GMac: new GMac(GCMBlockCipher.newInstance(AESEngine.newInstance()))
 rules/java/bc/gmac/NoMatch.java
+rules/java/bc/hkdf-bytes-generator/Match.java
+   11  java/bc/hkdf-bytes-generator  HKDF-SHA256  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new HKDFBytesGenerator: new HKDFBytesGenerator(new SHA256Digest())
+   15  java/bc/hkdf-bytes-generator  HKDF-SHA1  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new HKDFBytesGenerator: new HKDFBytesGenerator(new SHA1Digest())
+   19  java/bc/hkdf-bytes-generator  HKDF  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new HKDFBytesGenerator: new HKDFBytesGenerator(digest)
+rules/java/bc/hkdf-bytes-generator/NoMatch.java
 rules/java/bc/hmac/Match.java
    10  java/bc/hmac  HMAC-SHA256  primitive=mac  functions=[tag]  verdict=fine  confidence=high
        new HMac: new HMac(new SHA256Digest())
@@ -235,6 +335,14 @@ rules/java/bc/hmac/Match.java
    18  java/bc/hmac  HMAC  primitive=mac  functions=[tag]  verdict=fine  confidence=high
        new HMac: new HMac(digest)
 rules/java/bc/hmac/NoMatch.java
+rules/java/bc/hmac-dsa-k-calculator/Match.java
+   11  java/bc/hmac-dsa-k-calculator  HMAC-SHA256  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       new HMacDSAKCalculator: new HMacDSAKCalculator(new SHA256Digest())
+   15  java/bc/hmac-dsa-k-calculator  HMAC-SHA1  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       new HMacDSAKCalculator: new HMacDSAKCalculator(new SHA1Digest())
+   19  java/bc/hmac-dsa-k-calculator  HMAC  primitive=mac  functions=[tag]  verdict=fine  confidence=high
+       new HMacDSAKCalculator: new HMacDSAKCalculator(digest)
+rules/java/bc/hmac-dsa-k-calculator/NoMatch.java
 rules/java/bc/ies-engine/Match.java
    12  java/bc/ies-engine  ECIES  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        new IESEngine: new IESEngine(new ECDHBasicAgreement(), kdf, mac)
@@ -257,6 +365,22 @@ rules/java/bc/jce-ec-named-curve-table/Match.java
     9  java/bc/jce-ec-named-curve-table  EC-secp521r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        ECNamedCurveTable.getParameterSpec: ECNamedCurveTable.getParameterSpec("secp521r1")
 rules/java/bc/jce-ec-named-curve-table/NoMatch.java
+rules/java/bc/kdf1-bytes-generator/Match.java
+   11  java/bc/kdf1-bytes-generator  KDF1-SHA256  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new KDF1BytesGenerator: new KDF1BytesGenerator(new SHA256Digest())
+   15  java/bc/kdf1-bytes-generator  KDF1-SHA1  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new KDF1BytesGenerator: new KDF1BytesGenerator(new SHA1Digest())
+   19  java/bc/kdf1-bytes-generator  KDF1  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new KDF1BytesGenerator: new KDF1BytesGenerator(digest)
+rules/java/bc/kdf1-bytes-generator/NoMatch.java
+rules/java/bc/kdf2-bytes-generator/Match.java
+   11  java/bc/kdf2-bytes-generator  KDF2-SHA256  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new KDF2BytesGenerator: new KDF2BytesGenerator(new SHA256Digest())
+   15  java/bc/kdf2-bytes-generator  KDF2-SHA1  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new KDF2BytesGenerator: new KDF2BytesGenerator(new SHA1Digest())
+   19  java/bc/kdf2-bytes-generator  KDF2  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new KDF2BytesGenerator: new KDF2BytesGenerator(digest)
+rules/java/bc/kdf2-bytes-generator/NoMatch.java
 rules/java/bc/md2-digest/Match.java
     9  java/bc/md2-digest  MD2  primitive=hash  functions=[digest]  verdict=weak-now  confidence=high
        new MD2Digest: new MD2Digest()
@@ -269,6 +393,14 @@ rules/java/bc/md5-digest/Match.java
     9  java/bc/md5-digest  MD5  primitive=hash  functions=[digest]  verdict=weak-now  confidence=high
        new MD5Digest: new MD5Digest()
 rules/java/bc/md5-digest/NoMatch.java
+rules/java/bc/mgf1-bytes-generator/Match.java
+   11  java/bc/mgf1-bytes-generator  MGF1-SHA256  primitive=other  functions=[]  verdict=fine  confidence=high
+       new MGF1BytesGenerator: new MGF1BytesGenerator(new SHA256Digest())
+   15  java/bc/mgf1-bytes-generator  MGF1-SHA1  primitive=other  functions=[]  verdict=fine  confidence=high
+       new MGF1BytesGenerator: new MGF1BytesGenerator(new SHA1Digest())
+   19  java/bc/mgf1-bytes-generator  MGF1  primitive=other  functions=[]  verdict=fine  confidence=high
+       new MGF1BytesGenerator: new MGF1BytesGenerator(digest)
+rules/java/bc/mgf1-bytes-generator/NoMatch.java
 rules/java/bc/ml-dsa-key-pair-generator/Match.java
    12  java/bc/ml-dsa-key-pair-generator  ML-DSA  primitive=signature  functions=[keygen]  verdict=fine  confidence=high
        new MLDSAKeyPairGenerator: new MLDSAKeyPairGenerator()
@@ -323,10 +455,54 @@ rules/java/bc/old-ies-engine/Match.java
    16  java/bc/old-ies-engine  DHIES  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        new OldIESEngine: new OldIESEngine(new DHBasicAgreement(), kdf, mac)
 rules/java/bc/old-ies-engine/NoMatch.java
+rules/java/bc/openbsd-bcrypt-check-password/Match.java
+    8  java/bc/openbsd-bcrypt-check-password  bcrypt  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       OpenBSDBCrypt.checkPassword: OpenBSDBCrypt.checkPassword(stored, password)
+rules/java/bc/openbsd-bcrypt-check-password/NoMatch.java
+rules/java/bc/openbsd-bcrypt-generate/Match.java
+    8  java/bc/openbsd-bcrypt-generate  bcrypt  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       OpenBSDBCrypt.generate: OpenBSDBCrypt.generate(password, salt, 12)
+rules/java/bc/openbsd-bcrypt-generate/NoMatch.java
+rules/java/bc/openssl-pbe-parameters-generator/Match.java
+   11  java/bc/openssl-pbe-parameters-generator  EVP_BytesToKey-SHA256  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new OpenSSLPBEParametersGenerator: new OpenSSLPBEParametersGenerator(new SHA256Digest())
+   15  java/bc/openssl-pbe-parameters-generator  EVP_BytesToKey-SHA1  primitive=kdf  functions=[keyderive]  verdict=weak-now  confidence=high
+       new OpenSSLPBEParametersGenerator: new OpenSSLPBEParametersGenerator(new SHA1Digest())
+   19  java/bc/openssl-pbe-parameters-generator  EVP_BytesToKey-MD5  primitive=kdf  functions=[keyderive]  verdict=weak-now  confidence=high
+       new OpenSSLPBEParametersGenerator: new OpenSSLPBEParametersGenerator()
+   23  java/bc/openssl-pbe-parameters-generator  EVP_BytesToKey  primitive=kdf  functions=[keyderive]  verdict=unknown  confidence=high
+       new OpenSSLPBEParametersGenerator: new OpenSSLPBEParametersGenerator(digest)
+rules/java/bc/openssl-pbe-parameters-generator/NoMatch.java
 rules/java/bc/pkcs1-encoding/Match.java
    10  java/bc/pkcs1-encoding  RSA-PKCS1  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        new PKCS1Encoding: new PKCS1Encoding(new RSAEngine())
 rules/java/bc/pkcs1-encoding/NoMatch.java
+rules/java/bc/pkcs12-parameters-generator/Match.java
+   11  java/bc/pkcs12-parameters-generator  PKCS12KDF-SHA256  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new PKCS12ParametersGenerator: new PKCS12ParametersGenerator(new SHA256Digest())
+   15  java/bc/pkcs12-parameters-generator  PKCS12KDF-SHA1  primitive=kdf  functions=[keyderive]  verdict=weak-now  confidence=high
+       new PKCS12ParametersGenerator: new PKCS12ParametersGenerator(new SHA1Digest())
+   19  java/bc/pkcs12-parameters-generator  PKCS12KDF  primitive=kdf  functions=[keyderive]  verdict=unknown  confidence=high
+       new PKCS12ParametersGenerator: new PKCS12ParametersGenerator(digest)
+rules/java/bc/pkcs12-parameters-generator/NoMatch.java
+rules/java/bc/pkcs5s1-parameters-generator/Match.java
+   11  java/bc/pkcs5s1-parameters-generator  PBKDF1-SHA256  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new PKCS5S1ParametersGenerator: new PKCS5S1ParametersGenerator(new SHA256Digest())
+   15  java/bc/pkcs5s1-parameters-generator  PBKDF1-SHA1  primitive=kdf  functions=[keyderive]  verdict=weak-now  confidence=high
+       new PKCS5S1ParametersGenerator: new PKCS5S1ParametersGenerator(new SHA1Digest())
+   19  java/bc/pkcs5s1-parameters-generator  PBKDF1  primitive=kdf  functions=[keyderive]  verdict=unknown  confidence=high
+       new PKCS5S1ParametersGenerator: new PKCS5S1ParametersGenerator(digest)
+rules/java/bc/pkcs5s1-parameters-generator/NoMatch.java
+rules/java/bc/pkcs5s2-parameters-generator/Match.java
+   11  java/bc/pkcs5s2-parameters-generator  PBKDF2-HMAC-SHA256  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new PKCS5S2ParametersGenerator: new PKCS5S2ParametersGenerator(new SHA256Digest())
+   15  java/bc/pkcs5s2-parameters-generator  PBKDF2-HMAC-SHA1  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new PKCS5S2ParametersGenerator: new PKCS5S2ParametersGenerator(new SHA1Digest())
+   19  java/bc/pkcs5s2-parameters-generator  PBKDF2-HMAC-SHA1  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new PKCS5S2ParametersGenerator: new PKCS5S2ParametersGenerator()
+   23  java/bc/pkcs5s2-parameters-generator  PBKDF2  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       new PKCS5S2ParametersGenerator: new PKCS5S2ParametersGenerator(digest)
+rules/java/bc/pkcs5s2-parameters-generator/NoMatch.java
 rules/java/bc/poly1305/Match.java
     9  java/bc/poly1305  Poly1305  primitive=mac  functions=[tag]  verdict=fine  confidence=high
        new Poly1305: new Poly1305()
@@ -387,6 +563,10 @@ rules/java/bc/rsa-key-pair-generator/Match.java
    12  java/bc/rsa-key-pair-generator  RSA-3072  primitive=pke  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        new RSAKeyPairGenerator: new RSAKeyPairGenerator()
 rules/java/bc/rsa-key-pair-generator/NoMatch.java
+rules/java/bc/scrypt/Match.java
+    8  java/bc/scrypt  scrypt  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       SCrypt.generate: SCrypt.generate(password, salt, 16384, 8, 1, 32)
+rules/java/bc/scrypt/NoMatch.java
 rules/java/bc/sec-named-curves/Match.java
     9  java/bc/sec-named-curves  EC-secp384r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        SECNamedCurves.getByName: SECNamedCurves.getByName("secp384r1")
@@ -531,6 +711,16 @@ rules/java/jca/ec-gen-parameter-spec/Match.java
    25  java/jca/ec-gen-parameter-spec  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        new ECGenParameterSpec: new java.security.spec.ECGenParameterSpec(curve)
 rules/java/jca/ec-gen-parameter-spec/NoMatch.java
+rules/java/jca/kdf/Match.java
+   10  java/jca/kdf  HKDF-SHA256  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       KDF.getInstance: KDF.getInstance("HKDF-SHA256")
+   14  java/jca/kdf  HKDF-SHA512  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       KDF.getInstance: KDF.getInstance(NAME, "SunJCE")
+   18  java/jca/kdf  PBKDF2-HMAC-SHA256  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
+       KDF.getInstance: KDF.getInstance("PBKDF2WithHmacSHA256", "BC")
+   22  java/jca/kdf  unknown  primitive=kdf  functions=[keyderive]  verdict=unknown  confidence=medium
+       KDF.getInstance: KDF.getInstance(name)
+rules/java/jca/kdf/NoMatch.java
 rules/java/jca/kem/Match.java
     8  java/jca/kem  ECDH  primitive=kem  functions=[encapsulate,decapsulate]  verdict=quantum-vulnerable  confidence=high
        KEM.getInstance: KEM.getInstance("DHKEM")
@@ -632,7 +822,7 @@ rules/java/jca/secret-key-factory/Match.java
        SecretKeyFactory.getInstance: SecretKeyFactory.getInstance("PBEWithSHA1AndDESede")
    21  java/jca/secret-key-factory  PBEWithHmacSHA256AndAES_256  primitive=block-cipher  functions=[]  verdict=fine  confidence=high
        SecretKeyFactory.getInstance: SecretKeyFactory.getInstance("PBEWithHmacSHA256AndAES_256")
-   25  java/jca/secret-key-factory  PBKDF2WITHHMACSHA256  primitive=unknown  functions=[]  verdict=unknown  confidence=high
+   25  java/jca/secret-key-factory  PBKDF2-HMAC-SHA256  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
        SecretKeyFactory.getInstance: SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
    30  java/jca/secret-key-factory  unknown  primitive=unknown  functions=[]  verdict=unknown  confidence=medium
        SecretKeyFactory.getInstance: SecretKeyFactory.getInstance(algorithm, provider)

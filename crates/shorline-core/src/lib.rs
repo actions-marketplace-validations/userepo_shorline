@@ -4,8 +4,16 @@
 //! cryptography as a [`Finding`]: an algorithm or a [`Protocol`] seen in
 //! source, or a [`Library`] a build file declares. A [`Policy`] gives each
 //! algorithm and protocol a [`Verdict`], and says why as a [`Concern`].
+//! [`Policy::nist_note`] says when NIST retires SHA-1, for a use of it that
+//! is fine.
 //! Writers (the CBOM crate, and the SARIF writer of the command line) take
 //! findings and never look at source files themselves.
+//!
+//! A key-derivation function that code runs by itself is an [`Algorithm`],
+//! such as [`Algorithm::Pbkdf2`], with its hash in [`Parameters::digest`].
+//! One inside another scheme is a part of that scheme's [`Parameters`]: a
+//! [`Kdf`] after key agreement, or the [`KeyDerivation`] of a cipher keyed
+//! from a password.
 //!
 //! [`walk()`] lists the files of a tree, honoring `.gitignore`. [`Exclude`]
 //! tells which of them a user wants left out of the results.
