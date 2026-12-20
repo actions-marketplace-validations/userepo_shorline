@@ -58,12 +58,18 @@ jobs:
             exit 1
           fi
           # Every version the README gives the Action, which must be this
-          # one alone.
+          # one alone. A prerelease, such as 0.2.0-rc.1, leaves the README
+          # on the last full release, which is the one to run.
           refs=$(grep -oE 'userepo/shorline@v[^[:space:]`]+' README.md | sort -u | tr '\n' ' ' || true)
-          if [ "$refs" != "userepo/shorline@v$version " ]; then
-            echo "::error::README.md's Action lines give $refs, not userepo/shorline@v$version alone"
-            exit 1
-          fi
+          case $version in
+            *-*) echo "Prerelease: README.md's Action lines give $refs" ;;
+            *)
+              if [ "$refs" != "userepo/shorline@v$version " ]; then
+                echo "::error::README.md's Action lines give $refs, not userepo/shorline@v$version alone"
+                exit 1
+              fi
+              ;;
+          esac
           # The notes copy the version's section of CHANGELOG.md. CI checks
           # every pull request for it, so this stops only a tag on a commit
           # CI did not see. A rehearsal may run before the section exists.

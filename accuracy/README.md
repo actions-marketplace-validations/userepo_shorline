@@ -326,6 +326,7 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
 | 15 Dec 2026 | The third rule on verdicts says which calls its second figure counts as wrong | It read as every key whose size Shorline does not report. The figure is there to show the keys that are weak in use. In the held-back projects at 0.1.0-rc.5, this reading gives 31 of 36. Counting every RSA, DSA or DH key with no size as wrong gives 24 of 36, with signatures left out. A key read from a file is left out so that the figure can be checked from the source file alone: two test alerts in CXF decode 1024-bit keys kept in files of the project, and do not count |
 | 15 Dec 2026 | The statement that both labelers were automated | This page said "by hand", which reads as the work of people |
 | 15 Dec 2026 | The 5% of disagreement that asks for new labels is taken in each build | The rule did not say, and the script took it over all builds together, where one build's disagreement could be lost. The two labelers had not disagreed on any label, so nothing was labeled again |
+| 20 Dec 2026 | For 0.2.0, the headline stays that of 0.1.0-rc.5, and the figures of 0.2.0-rc.1 stand beside it, marked as seen | Every project has now been seen. Some changes in 0.2.0 were written from calls that 0.1.0-rc.5 missed in the new projects, three of them in NiFi, a held-back project. So no figure of 0.2.0 is one of unseen code. This was decided on 18 Dec 2026, before any change in 0.2.0 was made |
 
 ## Running it
 

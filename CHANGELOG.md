@@ -6,15 +6,17 @@ releases into the release notes, and CI fails when the workspace's stable
 version has none. Changes not released yet go under "## Unreleased", which
 the pull request of the next release renames to its version. A release
 candidate, such as 0.2.0-rc.1, uses the section of the version it leads to
-unless it has one of its own. Write each paragraph and list item on one
-line: a release page breaks lines where the text does. A section ends at
-the next "## " heading outside a code block fenced with ``` or ~~~, so show
-examples in such a block, not in <pre>. A comment like this one, opened at
-the start of a line, is not copied, and a section with nothing else counts
-as missing. In the section of the version checked, text after a comment, on
-the line that closes it, fails: put it on a line of its own. -->
+unless it has one of its own. Once a candidate is out, changes for its
+version go into that version's section. Write each paragraph and list item
+on one line: a release page breaks lines where the text does. A section
+ends at the next "## " heading outside a code block fenced with ``` or ~~~,
+so show examples in such a block, not in <pre>. A comment like this one,
+opened at the start of a line, is not copied, and a section with nothing
+else counts as missing. In the section of the version checked, text after a
+comment, on the line that closes it, fails: put it on a line of its own.
+-->
 
-## Unreleased
+## 0.2.0
 
 - **Key derivation:** a key-derivation function is now a finding of its own, with its hash: `HKDF-SHA256`, `PBKDF2-HMAC-SHA1`. Shorline finds the JDK's `KDF`, and BouncyCastle's classes for HKDF, KDF1, KDF2, the concatenation KDF, the key-wrapping keys of CMS, PBKDF1, PBKDF2, PKCS #12 and OpenSSL's derivation.
 - **SHA-1 and MD5 in key derivation:** SHA-1 written inside such a class was a `weak-now` alert, though collisions do not break it there. It no longer alerts, and neither does MD5, except in PBKDF1 and in the derivations of PKCS #12 and OpenSSL. The same goes for BouncyCastle's `MGF1BytesGenerator` and `HMacDSAKCalculator`.
