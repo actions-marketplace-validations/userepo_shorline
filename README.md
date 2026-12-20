@@ -2,7 +2,7 @@
 
 Fast scanner that finds quantum-vulnerable cryptography in Java code, lists the crypto libraries that Maven and Gradle builds declare, and writes a CycloneDX CBOM. It reads source files as they are, so there is nothing to build first.
 
-**Status:** 0.1 is the first release. It covers Java source and Maven and Gradle build files; [What it finds](#what-it-finds) and [Limits](#limits) have the details. Options and output can change in any 0.x release, so pin the version you use in CI.
+**Status:** 0.2 covers Java source and Maven and Gradle build files; [What it finds](#what-it-finds) and [Limits](#limits) have the details. Options and output can change in any 0.x release, so pin the version you use in CI.
 
 **Accuracy:** in three projects held back for testing, all 36 alerts outside test code were correct; 31 if weak keys whose size Shorline cannot read are counted as wrong. That is at 0.1.0-rc.5, after fixes that were tried on the same projects, and the checking was automated. The [accuracy page](https://github.com/userepo/shorline/blob/main/accuracy/README.md) has the method, the results and what Shorline misses.
 
@@ -137,7 +137,7 @@ permissions:
   contents: read
 steps:
   - uses: actions/checkout@v7
-  - uses: userepo/shorline@v0.1.1
+  - uses: userepo/shorline@v0.2.0
     with:
       fail-on: weak-now
 ```
@@ -163,7 +163,7 @@ steps:
 To keep the CBOM, upload it as an artifact:
 
 ```yaml
-  - uses: userepo/shorline@v0.1.1
+  - uses: userepo/shorline@v0.2.0
     id: shorline
   - uses: actions/upload-artifact@v7
     with:
@@ -187,7 +187,7 @@ permissions:
   contents: read
 steps:
   - uses: actions/checkout@v7
-  - uses: userepo/shorline@v0.1.1
+  - uses: userepo/shorline@v0.2.0
     with:
       code-scanning: true
 ```
