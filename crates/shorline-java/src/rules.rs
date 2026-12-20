@@ -195,7 +195,7 @@ pub(crate) struct Rule {
     pub(crate) default_engine: Option<String>,
     /// The scheme the object runs over each family its engine may have:
     /// the engine's family, then a name from the name table. Integrated
-    /// encryption over ECDH is ECIES. Empty when the engine's own
+    /// encryption over ECDH or XDH is ECIES. Empty when the engine's own
     /// algorithm is the object's. Over an engine of a family not listed,
     /// the code gives no finding and the engine is reported as it is alone.
     pub(crate) engine_families: Vec<(Algorithm, String)>,

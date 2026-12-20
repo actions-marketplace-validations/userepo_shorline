@@ -298,6 +298,7 @@ impl Policy {
             | Algorithm::EdDsa
             | Algorithm::Ecnr
             | Algorithm::Ecdh
+            | Algorithm::Xdh
             | Algorithm::Ecmqv
             | Algorithm::Ecies
             | Algorithm::Sm2 => Some(Concern::QuantumVulnerable(algorithm.clone())),
@@ -453,10 +454,10 @@ impl Concern {
     /// NIST IR 8547 lists the quantum-vulnerable algorithms NIST approves
     /// and gives them transition dates. An algorithm it does not list has no
     /// dates, and the text says that NIST does not approve it. That holds
-    /// for ElGamal, DHIES, ECIES, ECNR and SM2. DSA has no dates either:
-    /// since FIPS 186-5, NIST approves it only for verifying signatures that
-    /// exist. Nor has a [`Variant`]: the text says that NIST no longer
-    /// approves it.
+    /// for X25519, X448, ElGamal, DHIES, ECIES, ECNR and SM2. DSA has no
+    /// dates either: since FIPS 186-5, NIST approves it only for verifying
+    /// signatures that exist. Nor has a [`Variant`]: the text says that NIST
+    /// no longer approves it.
     ///
     /// # Examples
     ///
@@ -501,8 +502,11 @@ impl Concern {
             | Algorithm::Ecdh
             | Algorithm::Ecmqv => Some(TRANSITION_DATES),
             Algorithm::Dsa => Some(NO_NEW_SIGNATURES),
-            // The tables are complete, and these are not in them.
-            Algorithm::ElGamal
+            // The tables are complete, and these are not in them. X25519 and
+            // X448 are no form of the ECDH they list: that is SP 800-56A's,
+            // which does not approve the two.
+            Algorithm::Xdh
+            | Algorithm::ElGamal
             | Algorithm::Dhies
             | Algorithm::Ecies
             | Algorithm::Ecnr
@@ -660,6 +664,7 @@ mod tests {
         }
         // A date would say NIST approves these until then, and it does not.
         for unlisted in [
+            Algorithm::Xdh,
             Algorithm::ElGamal,
             Algorithm::Dhies,
             Algorithm::Ecies,
@@ -867,6 +872,7 @@ mod tests {
         };
         for algorithm in [
             Algorithm::Ecdh,
+            Algorithm::Xdh,
             Algorithm::Dh,
             Algorithm::Ecmqv,
             Algorithm::Sm2,

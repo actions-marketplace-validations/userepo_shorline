@@ -932,6 +932,13 @@ impl<'tree> File<'_, 'tree> {
             if let Some(digest) = self.default_digest(found) {
                 named.parameters.digest = Some(digest);
             }
+            if let Some(family) = self
+                .analyzer
+                .names
+                .curve_family(&named.algorithm, &named.parameters)
+            {
+                named.algorithm = family.clone();
+            }
             let mut one = finding.clone();
             // What the API does comes first: `Signature.getInstance` signs
             // with RSA, though RSA on its own would encrypt.
@@ -1300,6 +1307,26 @@ impl<'tree> File<'_, 'tree> {
                 }
                 if parameters.curve.is_none() {
                     parameters.curve = curve;
+                }
+                // A size that picks the curve says the curve, as a name
+                // that fixes one does.
+                let sized = finding.algorithm.as_ref().and_then(|algorithm| {
+                    self.analyzer
+                        .names
+                        .sized_curve(algorithm, &finding.parameters)
+                        .map(str::to_owned)
+                });
+                if let Some(curve) = sized {
+                    finding.parameters.key_size = None;
+                    finding.parameters.curve = Some(curve);
+                }
+                let settled = finding.algorithm.as_ref().and_then(|algorithm| {
+                    self.analyzer
+                        .names
+                        .curve_family(algorithm, &finding.parameters)
+                });
+                if let Some(family) = settled {
+                    finding.algorithm = Some(family.clone());
                 }
             }
             folded.extend(settings.iter().filter_map(|setting| match setting {
@@ -1790,6 +1817,7 @@ fn same_key_family(generator: &Algorithm, made: &Algorithm) -> bool {
                 | Algorithm::Ecdsa
                 | Algorithm::Ecnr
                 | Algorithm::Ecdh
+                | Algorithm::Xdh
                 | Algorithm::Ecmqv
                 | Algorithm::Ecies
         )
@@ -3485,7 +3513,7 @@ mod tests {
             ids.get(ids.len().saturating_sub(2)..),
             Some(&["java/bc/blake2s-digest", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 176);
+        assert_eq!(ids.len(), 186);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.
@@ -5135,7 +5163,7 @@ class A {
             seen,
             [
                 ("ECDH".to_owned(), kem),
-                ("ECDH-X25519".to_owned(), kem),
+                ("X25519".to_owned(), kem),
                 ("ML-KEM-768".to_owned(), kem),
                 ("unknown".to_owned(), kem),
             ]
@@ -5145,6 +5173,23 @@ class A {
                 .iter()
                 .all(|finding| finding.rule_id.as_str() == "java/jca/kem")
         );
+    }
+
+    #[test]
+    fn each_integrated_encryption_class_over_xdh_is_ecies() {
+        let source = r"import org.bouncycastle.crypto.agreement.XDHBasicAgreement;
+import org.bouncycastle.crypto.engines.EthereumIESEngine;
+import org.bouncycastle.crypto.engines.IESEngine;
+import org.bouncycastle.crypto.engines.OldIESEngine;
+class A {
+    void engines(Object kdf, Object mac, byte[] hash) {
+        new IESEngine(new XDHBasicAgreement(), kdf, mac);
+        new OldIESEngine(new XDHBasicAgreement(), kdf, mac);
+        new EthereumIESEngine(new XDHBasicAgreement(), kdf, mac, hash);
+    }
+}
+";
+        assert_eq!(names_seen(source), ["ECIES"; 3]);
     }
 
     #[test]
@@ -5565,6 +5610,10 @@ class A {
         KeyPairGenerator g = KeyPairGenerator.getInstance("ECIES");
         g.initialize(new ECGenParameterSpec("secp256r1"));
     }
+    void montgomery() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("XDH");
+        g.initialize(new ECGenParameterSpec("X25519"));
+    }
 }
 "#;
         assert_eq!(
@@ -5573,8 +5622,93 @@ class A {
                 "ECMQV-secp256r1",
                 "ECDH-secp384r1",
                 "EC-secp521r1",
-                "ECIES-secp256r1"
+                "ECIES-secp256r1",
+                "X25519"
             ]
+        );
+    }
+
+    #[test]
+    fn a_curve_of_one_family_settles_the_key_wherever_it_is_named() {
+        let source = r#"import java.security.KeyPairGenerator;
+import java.security.spec.ECGenParameterSpec;
+class A {
+    static final ECGenParameterSpec SPEC = new ECGenParameterSpec("X25519");
+    void alone() {
+        ECGenParameterSpec spec = new ECGenParameterSpec("x448");
+    }
+    void field() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("XDH");
+        g.initialize(SPEC);
+    }
+    void ec() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
+        g.initialize(new ECGenParameterSpec("X25519"));
+    }
+    void signing() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("ECDSA");
+        g.initialize(new ECGenParameterSpec("X25519"));
+    }
+    void edwards() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EdDSA");
+        g.initialize(new ECGenParameterSpec("Ed25519"));
+        ECGenParameterSpec alone = new ECGenParameterSpec("ed448");
+    }
+    void byOid() {
+        ECGenParameterSpec x = new ECGenParameterSpec("1.3.101.110");
+        ECGenParameterSpec ed = new ECGenParameterSpec("1.3.101.113");
+    }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            [
+                "X25519",
+                "X448",
+                "XDH",
+                "X25519",
+                "ECDSA-X25519",
+                "EdDSA-Ed25519",
+                "EdDSA-Ed448",
+                "X25519",
+                "EdDSA-Ed448"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_size_that_picks_the_curve_of_an_xdh_key_names_it() {
+        let source = r#"import java.security.KeyPairGenerator;
+class A {
+    void x25519() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("XDH");
+        g.initialize(255);
+    }
+    void x448() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("XDH");
+        g.initialize(448);
+    }
+    void bouncy() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("XDH", "BC");
+        g.initialize(256);
+    }
+    void other() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("XDH");
+        g.initialize(384);
+    }
+    void named() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("X25519");
+        g.initialize(448);
+    }
+    void elliptic() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
+        g.initialize(255);
+    }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            ["X25519", "X448", "X25519", "XDH-384", "X25519", "EC-255"]
         );
     }
 

@@ -99,7 +99,7 @@ ambiguous = ["DH"]
 # ECCDH and ECDHC are cofactor ECDH, the form NIST SP 800-56A gives;
 # ECCDHU is the unified form, which combines static and ephemeral keys.
 [[algorithm]]
-names = ["ECDH", "XDH", "ECCDH", "ECDHC", "ECCDHU"]
+names = ["ECDH", "ECCDH", "ECDHC", "ECCDHU"]
 family = "ECDH"
 
 # BouncyCastle gives MQV no name of its own, only with a KDF; this one
@@ -113,17 +113,23 @@ ambiguous = ["MQV"]
 names = ["ECMQV"]
 family = "ECMQV"
 
+# The JDK's name for X25519 or X448, by the key or the size it is given.
+[[algorithm]]
+names = ["XDH"]
+family = "XDH"
+
 [[algorithm]]
 names = ["X25519"]
-family = "ECDH"
+family = "XDH"
 curve = "X25519"
 
 [[algorithm]]
 names = ["X448"]
-family = "ECDH"
+family = "XDH"
 curve = "X448"
 
-# The JDK's KEM of RFC 9180, which runs ECDH on a NIST curve, X25519 or X448.
+# The JDK's KEM of RFC 9180, which runs ECDH on a NIST curve, X25519 or X448,
+# by the key it is given. Its call does not show which, so it reads as ECDH.
 [[algorithm]]
 names = ["DHKEM"]
 family = "ECDH"
@@ -511,7 +517,10 @@ ambiguous = ["MGF1"]
 #
 # Each [[curve]] gives the name reports use and the other spellings that
 # mean the same curve, matched without regard to case. A curve with no
-# entry is reported as written.
+# entry is reported as written. `family` is the family of every key on the
+# curve, where only one runs on it: an EC or ECDH key there reads as that
+# family. `sizes` are the key sizes that pick the curve for a key of that
+# family, as `initialize(255)` does for an XDH key.
 
 [[curve]]
 name = "secp256r1"
@@ -524,3 +533,29 @@ aliases = ["P-384", "NIST P-384", "1.3.132.0.34"]
 [[curve]]
 name = "secp521r1"
 aliases = ["P-521", "NIST P-521", "1.3.132.0.35"]
+
+# The curves of RFC 7748, whose names are also those of the functions. Java
+# makes an EC key on neither, and an XDH key on both.
+[[curve]]
+name = "X25519"
+aliases = ["1.3.101.110"]
+family = "XDH"
+# BouncyCastle takes 256 as well, and the JDK refuses it.
+sizes = [255, 256]
+
+[[curve]]
+name = "X448"
+aliases = ["1.3.101.111"]
+family = "XDH"
+sizes = [448]
+
+# The curves of RFC 8032, on which Java makes EdDSA keys.
+[[curve]]
+name = "Ed25519"
+aliases = ["1.3.101.112"]
+family = "EdDSA"
+
+[[curve]]
+name = "Ed448"
+aliases = ["1.3.101.113"]
+family = "EdDSA"

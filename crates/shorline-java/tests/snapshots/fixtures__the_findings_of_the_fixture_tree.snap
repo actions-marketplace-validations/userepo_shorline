@@ -784,21 +784,61 @@ rules/java/bc/tea-engine/Match.java
        new TEAEngine: new TEAEngine()
 rules/java/bc/tea-engine/NoMatch.java
 rules/java/bc/x25519-agreement/Match.java
-    8  java/bc/x25519-agreement  ECDH-X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+    8  java/bc/x25519-agreement  X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new X25519Agreement: new X25519Agreement()
 rules/java/bc/x25519-agreement/NoMatch.java
+rules/java/bc/x25519-calculate-agreement/Match.java
+    8  java/bc/x25519-calculate-agreement  X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       X25519.calculateAgreement: X25519.calculateAgreement(secret, 0, peer, 0, shared, 0)
+rules/java/bc/x25519-calculate-agreement/NoMatch.java
+rules/java/bc/x25519-generate-private-key/Match.java
+    9  java/bc/x25519-generate-private-key  X25519  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       X25519.generatePrivateKey: X25519.generatePrivateKey(random, secret)
+rules/java/bc/x25519-generate-private-key/NoMatch.java
+rules/java/bc/x25519-generate-public-key/Match.java
+    8  java/bc/x25519-generate-public-key  X25519  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       X25519.generatePublicKey: X25519.generatePublicKey(secret, 0, key, 0)
+rules/java/bc/x25519-generate-public-key/NoMatch.java
 rules/java/bc/x25519-key-pair-generator/Match.java
-   11  java/bc/x25519-key-pair-generator  ECDH-X25519  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+   11  java/bc/x25519-key-pair-generator  X25519  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        new X25519KeyPairGenerator: new X25519KeyPairGenerator()
 rules/java/bc/x25519-key-pair-generator/NoMatch.java
+rules/java/bc/x25519-scalar-mult/Match.java
+    8  java/bc/x25519-scalar-mult  X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       X25519.scalarMult: X25519.scalarMult(secret, 0, peer, 0, shared, 0)
+rules/java/bc/x25519-scalar-mult/NoMatch.java
+rules/java/bc/x25519-scalar-mult-base/Match.java
+    8  java/bc/x25519-scalar-mult-base  X25519  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       X25519.scalarMultBase: X25519.scalarMultBase(secret, 0, key, 0)
+rules/java/bc/x25519-scalar-mult-base/NoMatch.java
 rules/java/bc/x448-agreement/Match.java
-    8  java/bc/x448-agreement  ECDH-X448  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+    8  java/bc/x448-agreement  X448  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new X448Agreement: new X448Agreement()
 rules/java/bc/x448-agreement/NoMatch.java
+rules/java/bc/x448-calculate-agreement/Match.java
+    8  java/bc/x448-calculate-agreement  X448  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       X448.calculateAgreement: X448.calculateAgreement(secret, 0, peer, 0, shared, 0)
+rules/java/bc/x448-calculate-agreement/NoMatch.java
+rules/java/bc/x448-generate-private-key/Match.java
+    9  java/bc/x448-generate-private-key  X448  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       X448.generatePrivateKey: X448.generatePrivateKey(random, secret)
+rules/java/bc/x448-generate-private-key/NoMatch.java
+rules/java/bc/x448-generate-public-key/Match.java
+    8  java/bc/x448-generate-public-key  X448  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       X448.generatePublicKey: X448.generatePublicKey(secret, 0, key, 0)
+rules/java/bc/x448-generate-public-key/NoMatch.java
 rules/java/bc/x448-key-pair-generator/Match.java
-   11  java/bc/x448-key-pair-generator  ECDH-X448  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+   11  java/bc/x448-key-pair-generator  X448  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        new X448KeyPairGenerator: new X448KeyPairGenerator()
 rules/java/bc/x448-key-pair-generator/NoMatch.java
+rules/java/bc/x448-scalar-mult/Match.java
+    8  java/bc/x448-scalar-mult  X448  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       X448.scalarMult: X448.scalarMult(secret, 0, peer, 0, shared, 0)
+rules/java/bc/x448-scalar-mult/NoMatch.java
+rules/java/bc/x448-scalar-mult-base/Match.java
+    8  java/bc/x448-scalar-mult-base  X448  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       X448.scalarMultBase: X448.scalarMultBase(secret, 0, key, 0)
+rules/java/bc/x448-scalar-mult-base/NoMatch.java
 rules/java/bc/x931-signer/Match.java
    12  java/bc/x931-signer  SHA256withRSA-X9.31  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
        new X931Signer: new X931Signer(new RSAEngine(), new SHA256Digest())
@@ -806,13 +846,13 @@ rules/java/bc/x931-signer/Match.java
        new X931Signer: new X931Signer(new RSABlindedEngine(), new SHA1Digest(), true)
 rules/java/bc/x931-signer/NoMatch.java
 rules/java/bc/xdh-basic-agreement/Match.java
-    8  java/bc/xdh-basic-agreement  ECDH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+    8  java/bc/xdh-basic-agreement  XDH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new XDHBasicAgreement: new XDHBasicAgreement()
 rules/java/bc/xdh-basic-agreement/NoMatch.java
 rules/java/bc/xdh-unified-agreement/Match.java
-   10  java/bc/xdh-unified-agreement  ECDH-X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+   10  java/bc/xdh-unified-agreement  X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new XDHUnifiedAgreement: new XDHUnifiedAgreement(new X25519Agreement())
-   14  java/bc/xdh-unified-agreement  ECDH-X448  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+   14  java/bc/xdh-unified-agreement  X448  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new XDHUnifiedAgreement: new XDHUnifiedAgreement(new X448Agreement())
 rules/java/bc/xdh-unified-agreement/NoMatch.java
 rules/java/bc/xtea-engine/Match.java
@@ -888,13 +928,13 @@ rules/java/jca/kem/Match.java
        KEM.getInstance: KEM.getInstance("ML-KEM", "SunJCE")
 rules/java/jca/kem/NoMatch.java
 rules/java/jca/key-agreement/Match.java
-    8  java/jca/key-agreement  ECDH-X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+    8  java/jca/key-agreement  X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        KeyAgreement.getInstance: KeyAgreement.getInstance("X25519")
    12  java/jca/key-agreement  ECDH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        KeyAgreement.getInstance: KeyAgreement.getInstance("ECDH")
    16  java/jca/key-agreement  DH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        KeyAgreement.getInstance: KeyAgreement.getInstance("DH")
-   20  java/jca/key-agreement  ECDH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+   20  java/jca/key-agreement  XDH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        KeyAgreement.getInstance: KeyAgreement.getInstance("XDH")
 rules/java/jca/key-agreement/NoMatch.java
 rules/java/jca/key-factory/Match.java
@@ -926,7 +966,7 @@ rules/java/jca/key-pair-generator/Match.java
        KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("EC")
    36  java/jca/key-pair-generator  EdDSA-Ed25519  primitive=signature  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("Ed25519")
-   40  java/jca/key-pair-generator  ECDH-X25519  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+   40  java/jca/key-pair-generator  X25519  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("X25519")
    44  java/jca/key-pair-generator  DH  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        KeyPairGenerator.getInstance: KeyPairGenerator.getInstance("DiffieHellman")
