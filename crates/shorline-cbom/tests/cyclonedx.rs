@@ -162,11 +162,11 @@ fn findings_group_into_one_component_per_asset() {
             "java/jca/cipher",
             "src/Legacy.java",
             3,
-            Some(Algorithm::Other("Blowfish/CBC/PKCS5Padding".to_owned())),
+            Some(Algorithm::Other("TWOFISH/CBC/PKCS5PADDING".to_owned())),
         )
         .with_functions(ciphering)
         .with_symbol("Cipher.getInstance")
-        .with_snippet("Cipher.getInstance(\"Blowfish/CBC/PKCS5Padding\")"),
+        .with_snippet("Cipher.getInstance(\"Twofish/CBC/PKCS5Padding\")"),
     ];
     let options = BomOptions::default()
         .with_component_name("payments-service")
@@ -211,6 +211,37 @@ fn dsa_carries_what_nist_says_of_it_not_the_common_dates() {
         property(&component, "shorline:nist-transition"),
         ["no longer approved for new signatures (FIPS 186-5)"]
     );
+}
+
+#[test]
+fn a_way_of_using_rsa_that_nist_no_longer_approves_carries_its_own_text() {
+    for (padding, name, text) in [
+        (
+            Padding::X931,
+            "RSA-X9.31",
+            "no longer approved for new signatures (FIPS 186-5)",
+        ),
+        (
+            Padding::Pkcs1,
+            "RSA-PKCS1",
+            "no longer approved for key transport (SP 800-131A)",
+        ),
+        (
+            Padding::Oaep,
+            "RSA-OAEP",
+            "deprecated after 2030, disallowed after 2035 (NIST IR 8547)",
+        ),
+    ] {
+        let rsa = finding("r", "A.java", 1, Some(Algorithm::Rsa))
+            .with_parameters(Parameters::default().with_padding(padding));
+        let component = component(&[rsa]);
+        assert_eq!(component["name"], name);
+        assert_eq!(
+            property(&component, "shorline:verdict"),
+            ["quantum-vulnerable"]
+        );
+        assert_eq!(property(&component, "shorline:nist-transition"), [text]);
+    }
 }
 
 #[test]
@@ -581,6 +612,7 @@ fn mode_and_padding_take_the_values_cyclonedx_has_for_them() {
     assert_eq!(cipher(Mode::Ccm, Padding::Pkcs1), pair("ccm", "pkcs1v15"));
     assert_eq!(cipher(Mode::Cfb, Padding::Oaep), pair("cfb", "oaep"));
     assert_eq!(cipher(Mode::Ofb, Padding::Pss), pair("ofb", "other"));
+    assert_eq!(cipher(Mode::Ofb, Padding::X931), pair("ofb", "other"));
     assert_eq!(
         cipher(Mode::Ctr, Padding::Other("ISO10126Padding".to_owned())),
         pair("ctr", "other")

@@ -4,6 +4,8 @@
 //! cryptography as a [`Finding`]: an algorithm or a [`Protocol`] seen in
 //! source, or a [`Library`] a build file declares. A [`Policy`] gives each
 //! algorithm and protocol a [`Verdict`], and says why as a [`Concern`].
+//! Where NIST no longer approves one way of using RSA, and says so by name,
+//! the concern holds that [`Variant`] and not the algorithm.
 //! [`Policy::nist_note`] says when NIST retires SHA-1, for a use of it that
 //! is fine.
 //! Writers (the CBOM crate, and the SARIF writer of the command line) take
@@ -41,7 +43,7 @@ pub use finding::{Confidence, Finding, FindingKind, LineNumber, Location, RuleId
 #[doc(inline)]
 pub use library::{Ecosystem, Library};
 #[doc(inline)]
-pub use policy::{Concern, Policy, Verdict};
+pub use policy::{Concern, Policy, Variant, Verdict};
 #[doc(inline)]
 pub use protocol::Protocol;
 #[doc(inline)]

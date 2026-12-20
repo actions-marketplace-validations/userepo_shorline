@@ -109,6 +109,58 @@ classes = ["org.bouncycastle.crypto.engines.ChaCha7539Engine"]
 algorithm = "ChaCha20"
 functions = ["encrypt", "decrypt"]
 
+# More block ciphers with a 64-bit block, beside DES and Triple DES.
+
+[[new]]
+id = "java/bc/rc2-engine"
+classes = ["org.bouncycastle.crypto.engines.RC2Engine"]
+algorithm = "RC2"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/blowfish-engine"
+classes = ["org.bouncycastle.crypto.engines.BlowfishEngine"]
+algorithm = "Blowfish"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/cast5-engine"
+classes = ["org.bouncycastle.crypto.engines.CAST5Engine"]
+algorithm = "CAST5"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/idea-engine"
+classes = ["org.bouncycastle.crypto.engines.IDEAEngine"]
+algorithm = "IDEA"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/skipjack-engine"
+classes = ["org.bouncycastle.crypto.engines.SkipjackEngine"]
+algorithm = "Skipjack"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/tea-engine"
+classes = ["org.bouncycastle.crypto.engines.TEAEngine"]
+algorithm = "TEA"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/xtea-engine"
+classes = ["org.bouncycastle.crypto.engines.XTEAEngine"]
+algorithm = "XTEA"
+functions = ["encrypt", "decrypt"]
+
+# RC5 with 32-bit words, so a 64-bit block. `RC564Engine` has a 128-bit one
+# and no rule.
+[[new]]
+id = "java/bc/rc5-32-engine"
+classes = ["org.bouncycastle.crypto.engines.RC532Engine"]
+algorithm = "RC5"
+functions = ["encrypt", "decrypt"]
+
 # SM2 encryption hashes with SM3 unless argument 0 is another digest. It
 # may also be an `SM2Engine.Mode`, the order of the parts of the output.
 [[new]]
@@ -266,6 +318,41 @@ part_argument = 2
 primitive = "signature"
 functions = ["sign", "verify"]
 
+# What `SHA256withRSA/X9.31` runs.
+[[new]]
+id = "java/bc/x931-signer"
+classes = ["org.bouncycastle.crypto.signers.X931Signer"]
+algorithm = "RSA"
+padding = "X9.31"
+engine_argument = 0
+digest_argument = 1
+primitive = "signature"
+functions = ["sign", "verify"]
+
+# The signatures of ISO 9796-2, which hold part of the message. The first
+# class is what `SHA256withRSA/ISO9796-2` runs. The second runs the
+# standard's schemes 2 and 3, which are built as PSS is.
+
+[[new]]
+id = "java/bc/iso9796d2-signer"
+classes = ["org.bouncycastle.crypto.signers.ISO9796d2Signer"]
+algorithm = "RSA"
+padding = "ISO9796-2"
+engine_argument = 0
+digest_argument = 1
+primitive = "signature"
+functions = ["sign", "verify"]
+
+[[new]]
+id = "java/bc/iso9796d2-pss-signer"
+classes = ["org.bouncycastle.crypto.signers.ISO9796d2PSSSigner"]
+algorithm = "RSA"
+padding = "ISO9796-2-PSS"
+engine_argument = 0
+digest_argument = 1
+primitive = "signature"
+functions = ["sign", "verify"]
+
 # Hashes nothing itself; a digest passed in derives the nonce.
 [[new]]
 id = "java/bc/ecdsa-signer"
@@ -304,6 +391,129 @@ algorithm = "Ed448"
 primitive = "signature"
 functions = ["sign", "verify"]
 
+# The forms of RFC 8032 that take a context, or a hash of the message that
+# the class makes itself. Each is EdDSA.
+
+[[new]]
+id = "java/bc/ed25519ph-signer"
+classes = ["org.bouncycastle.crypto.signers.Ed25519phSigner"]
+algorithm = "Ed25519"
+primitive = "signature"
+functions = ["sign", "verify"]
+
+[[new]]
+id = "java/bc/ed25519ctx-signer"
+classes = ["org.bouncycastle.crypto.signers.Ed25519ctxSigner"]
+algorithm = "Ed25519"
+primitive = "signature"
+functions = ["sign", "verify"]
+
+[[new]]
+id = "java/bc/ed448ph-signer"
+classes = ["org.bouncycastle.crypto.signers.Ed448phSigner"]
+algorithm = "Ed448"
+primitive = "signature"
+functions = ["sign", "verify"]
+
+# The classes those signers run, whose static methods code can also call.
+# Their other methods neither sign, verify nor make a key.
+
+[[call]]
+id = "java/bc/ed25519-sign"
+classes = ["org.bouncycastle.math.ec.rfc8032.Ed25519"]
+method = "sign"
+algorithm = "Ed25519"
+primitive = "signature"
+functions = ["sign"]
+
+[[call]]
+id = "java/bc/ed25519-sign-prehash"
+classes = ["org.bouncycastle.math.ec.rfc8032.Ed25519"]
+method = "signPrehash"
+algorithm = "Ed25519"
+primitive = "signature"
+functions = ["sign"]
+
+[[call]]
+id = "java/bc/ed25519-verify"
+classes = ["org.bouncycastle.math.ec.rfc8032.Ed25519"]
+method = "verify"
+algorithm = "Ed25519"
+primitive = "signature"
+functions = ["verify"]
+
+[[call]]
+id = "java/bc/ed25519-verify-prehash"
+classes = ["org.bouncycastle.math.ec.rfc8032.Ed25519"]
+method = "verifyPrehash"
+algorithm = "Ed25519"
+primitive = "signature"
+functions = ["verify"]
+
+[[call]]
+id = "java/bc/ed25519-generate-private-key"
+classes = ["org.bouncycastle.math.ec.rfc8032.Ed25519"]
+method = "generatePrivateKey"
+algorithm = "Ed25519"
+primitive = "signature"
+functions = ["keygen"]
+
+[[call]]
+id = "java/bc/ed25519-generate-public-key"
+classes = ["org.bouncycastle.math.ec.rfc8032.Ed25519"]
+method = "generatePublicKey"
+algorithm = "Ed25519"
+primitive = "signature"
+functions = ["keygen"]
+
+[[call]]
+id = "java/bc/ed448-sign"
+classes = ["org.bouncycastle.math.ec.rfc8032.Ed448"]
+method = "sign"
+algorithm = "Ed448"
+primitive = "signature"
+functions = ["sign"]
+
+[[call]]
+id = "java/bc/ed448-sign-prehash"
+classes = ["org.bouncycastle.math.ec.rfc8032.Ed448"]
+method = "signPrehash"
+algorithm = "Ed448"
+primitive = "signature"
+functions = ["sign"]
+
+[[call]]
+id = "java/bc/ed448-verify"
+classes = ["org.bouncycastle.math.ec.rfc8032.Ed448"]
+method = "verify"
+algorithm = "Ed448"
+primitive = "signature"
+functions = ["verify"]
+
+[[call]]
+id = "java/bc/ed448-verify-prehash"
+classes = ["org.bouncycastle.math.ec.rfc8032.Ed448"]
+method = "verifyPrehash"
+algorithm = "Ed448"
+primitive = "signature"
+functions = ["verify"]
+
+[[call]]
+id = "java/bc/ed448-generate-private-key"
+classes = ["org.bouncycastle.math.ec.rfc8032.Ed448"]
+method = "generatePrivateKey"
+algorithm = "Ed448"
+primitive = "signature"
+functions = ["keygen"]
+
+[[call]]
+id = "java/bc/ed448-generate-public-key"
+classes = ["org.bouncycastle.math.ec.rfc8032.Ed448"]
+method = "generatePublicKey"
+algorithm = "Ed448"
+primitive = "signature"
+functions = ["keygen"]
+
 [[new]]
 id = "java/bc/ecnr-signer"
 classes = ["org.bouncycastle.crypto.signers.ECNRSigner"]
@@ -328,11 +538,33 @@ algorithm = "ML-DSA"
 primitive = "signature"
 functions = ["sign", "verify"]
 
+# Signs a hash of the message, which its parameters pick.
+[[new]]
+id = "java/bc/hash-ml-dsa-signer"
+classes = [
+  "org.bouncycastle.crypto.signers.HashMLDSASigner",
+  "org.bouncycastle.pqc.crypto.mldsa.HashMLDSASigner",
+]
+algorithm = "ML-DSA"
+primitive = "signature"
+functions = ["sign", "verify"]
+
 [[new]]
 id = "java/bc/slh-dsa-signer"
 classes = [
   "org.bouncycastle.crypto.signers.SLHDSASigner",
   "org.bouncycastle.pqc.crypto.slhdsa.SLHDSASigner",
+]
+algorithm = "SLH-DSA"
+primitive = "signature"
+functions = ["sign", "verify"]
+
+# Signs a hash of the message, which its parameters pick.
+[[new]]
+id = "java/bc/hash-slh-dsa-signer"
+classes = [
+  "org.bouncycastle.crypto.signers.HashSLHDSASigner",
+  "org.bouncycastle.pqc.crypto.slhdsa.HashSLHDSASigner",
 ]
 algorithm = "SLH-DSA"
 primitive = "signature"
@@ -874,6 +1106,13 @@ primitive = "hash"
 functions = ["digest"]
 
 [[new]]
+id = "java/bc/sha224-digest"
+classes = ["org.bouncycastle.crypto.digests.SHA224Digest"]
+algorithm = "SHA-224"
+primitive = "hash"
+functions = ["digest"]
+
+[[new]]
 id = "java/bc/sha256-digest"
 classes = ["org.bouncycastle.crypto.digests.SHA256Digest"]
 algorithm = "SHA-256"
@@ -881,9 +1120,27 @@ primitive = "hash"
 functions = ["digest"]
 
 [[new]]
+id = "java/bc/sha384-digest"
+classes = ["org.bouncycastle.crypto.digests.SHA384Digest"]
+algorithm = "SHA-384"
+primitive = "hash"
+functions = ["digest"]
+
+[[new]]
 id = "java/bc/sha512-digest"
 classes = ["org.bouncycastle.crypto.digests.SHA512Digest"]
 algorithm = "SHA-512"
+primitive = "hash"
+functions = ["digest"]
+
+# SHA-512 cut down to the number of bits argument 0 gives. Anything else
+# there, such as a saved state, leaves the length unknown.
+[[new]]
+id = "java/bc/sha512t-digest"
+classes = ["org.bouncycastle.crypto.digests.SHA512tDigest"]
+algorithm = "SHA-512/256"
+key_size_argument = 0
+truncated_from = 512
 primitive = "hash"
 functions = ["digest"]
 
@@ -905,6 +1162,23 @@ functions = ["digest"]
 id = "java/bc/ripemd160-digest"
 classes = ["org.bouncycastle.crypto.digests.RIPEMD160Digest"]
 unrated = "RIPEMD160"
+primitive = "hash"
+functions = ["digest"]
+
+# BLAKE2 has no family either. Its length, or its key, makes no difference
+# to the name.
+
+[[new]]
+id = "java/bc/blake2b-digest"
+classes = ["org.bouncycastle.crypto.digests.Blake2bDigest"]
+unrated = "BLAKE2B"
+primitive = "hash"
+functions = ["digest"]
+
+[[new]]
+id = "java/bc/blake2s-digest"
+classes = ["org.bouncycastle.crypto.digests.Blake2sDigest"]
+unrated = "BLAKE2S"
 primitive = "hash"
 functions = ["digest"]
 

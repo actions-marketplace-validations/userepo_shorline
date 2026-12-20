@@ -70,45 +70,6 @@ expression: "render(&findings, &options)"
     },
     {
       "type": "cryptographic-asset",
-      "bom-ref": "crypto/algorithm/blowfish-cbc-pkcs5padding",
-      "name": "Blowfish/CBC/PKCS5Padding",
-      "properties": [
-        {
-          "name": "shorline:verdict",
-          "value": "unknown"
-        },
-        {
-          "name": "shorline:confidence",
-          "value": "high"
-        },
-        {
-          "name": "shorline:rule",
-          "value": "java/jca/cipher"
-        }
-      ],
-      "evidence": {
-        "occurrences": [
-          {
-            "location": "src/Legacy.java",
-            "line": 3,
-            "symbol": "Cipher.getInstance",
-            "additionalContext": "Cipher.getInstance(\"Blowfish/CBC/PKCS5Padding\")"
-          }
-        ]
-      },
-      "cryptoProperties": {
-        "assetType": "algorithm",
-        "algorithmProperties": {
-          "primitive": "unknown",
-          "cryptoFunctions": [
-            "encrypt",
-            "decrypt"
-          ]
-        }
-      }
-    },
-    {
-      "type": "cryptographic-asset",
       "bom-ref": "crypto/algorithm/rsa",
       "name": "RSA",
       "properties": [
@@ -288,6 +249,45 @@ expression: "render(&findings, &options)"
     },
     {
       "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/twofish-cbc-pkcs5padding",
+      "name": "TWOFISH/CBC/PKCS5PADDING",
+      "properties": [
+        {
+          "name": "shorline:verdict",
+          "value": "unknown"
+        },
+        {
+          "name": "shorline:confidence",
+          "value": "high"
+        },
+        {
+          "name": "shorline:rule",
+          "value": "java/jca/cipher"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "src/Legacy.java",
+            "line": 3,
+            "symbol": "Cipher.getInstance",
+            "additionalContext": "Cipher.getInstance(\"Twofish/CBC/PKCS5Padding\")"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "unknown",
+          "cryptoFunctions": [
+            "encrypt",
+            "decrypt"
+          ]
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
       "bom-ref": "crypto/algorithm/unknown",
       "name": "unknown",
       "properties": [
@@ -331,11 +331,11 @@ expression: "render(&findings, &options)"
       "ref": "root-component",
       "dependsOn": [
         "crypto/algorithm/aes-256-gcm",
-        "crypto/algorithm/blowfish-cbc-pkcs5padding",
         "crypto/algorithm/rsa",
         "crypto/algorithm/rsa-signature",
         "crypto/algorithm/sha-1",
         "crypto/algorithm/sha256withecdsa",
+        "crypto/algorithm/twofish-cbc-pkcs5padding",
         "crypto/algorithm/unknown"
       ]
     }

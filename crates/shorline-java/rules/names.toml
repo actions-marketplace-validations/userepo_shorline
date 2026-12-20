@@ -371,6 +371,41 @@ family = "DES"
 names = ["RC2"]
 family = "RC2"
 
+# Ciphers with a 64-bit block. The names marked ambiguous are also an IDE, a
+# drink and a release candidate.
+
+[[algorithm]]
+names = ["Blowfish"]
+family = "Blowfish"
+
+[[algorithm]]
+names = ["CAST5"]
+family = "CAST5"
+
+[[algorithm]]
+names = ["IDEA"]
+family = "IDEA"
+ambiguous = ["IDEA"]
+
+[[algorithm]]
+names = ["Skipjack"]
+family = "Skipjack"
+
+[[algorithm]]
+names = ["TEA"]
+family = "TEA"
+ambiguous = ["TEA"]
+
+[[algorithm]]
+names = ["XTEA"]
+family = "XTEA"
+
+# RC5-64 has a 128-bit block, so it has no entry.
+[[algorithm]]
+names = ["RC5", "RC5-32"]
+family = "RC5"
+ambiguous = ["RC5"]
+
 [[algorithm]]
 names = ["RC4", "ARCFOUR", "ARC4"]
 family = "RC4"

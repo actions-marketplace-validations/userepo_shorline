@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::algorithm::{Algorithm, KeyDerivation, Parameters};
+use crate::algorithm::{Algorithm, KeyDerivation, Padding, Parameters};
 use crate::finding::{Finding, FindingKind};
 use crate::protocol::Protocol;
 
@@ -15,7 +15,9 @@ pub enum Verdict {
     /// Safe against known classical and quantum attacks.
     Fine,
     /// The analyzer could not tell which algorithm is used, or the code
-    /// names a protocol, such as TLS 1.2, that does not say.
+    /// names a protocol, such as TLS 1.2, that does not say. Or it could
+    /// tell, and the algorithm has no rating here: one with no family, such
+    /// as RIPEMD-160, or a SHA-512 cut down to too short a length.
     Unknown,
     /// Breakable by a quantum computer running Shor's algorithm.
     QuantumVulnerable,
@@ -25,6 +27,10 @@ pub enum Verdict {
 
 /// The dates NIST IR 8547 gives the quantum-vulnerable algorithms it lists.
 const TRANSITION_DATES: &str = "deprecated after 2030, disallowed after 2035 (NIST IR 8547)";
+
+/// What FIPS 186-5 means for DSA, which it keeps only to verify signatures
+/// that exist, and for X9.31 signatures, which it removed.
+const NO_NEW_SIGNATURES: &str = "no longer approved for new signatures (FIPS 186-5)";
 
 /// What NIST's notice of December 2022 says of SHA-1, in all applications.
 /// It leaves one use open after that: handling data protected before.
@@ -115,6 +121,10 @@ impl Policy {
     ///
     /// Integrated encryption that encrypts with a cipher that is
     /// [`Verdict::WeakNow`] alone, such as 3DES, is too.
+    ///
+    /// SHA-512 cut down to fewer than 224 bits is [`Verdict::Unknown`] as a
+    /// hash of its own: it gives less than 112 bits of security against
+    /// collisions.
     #[must_use]
     pub fn verdict(&self, algorithm: Option<&Algorithm>, parameters: &Parameters) -> Verdict {
         let Some(algorithm) = algorithm else {
@@ -128,6 +138,7 @@ impl Policy {
             {
                 Verdict::Unknown
             }
+            (None, Algorithm::Sha2) if is_cut_short(parameters) => Verdict::Unknown,
             (None, _) => Verdict::Fine,
         }
     }
@@ -262,6 +273,13 @@ impl Policy {
             | Algorithm::Des
             | Algorithm::TripleDes
             | Algorithm::Rc2
+            | Algorithm::Blowfish
+            | Algorithm::Cast5
+            | Algorithm::Idea
+            | Algorithm::Skipjack
+            | Algorithm::Tea
+            | Algorithm::Xtea
+            | Algorithm::Rc5
             | Algorithm::Rc4 => Some(Concern::Weak(algorithm.clone())),
             Algorithm::Rsa
             | Algorithm::Dsa
@@ -270,7 +288,10 @@ impl Policy {
             | Algorithm::Dhies
             | Algorithm::ElGamal => Some(match parameters.key_size {
                 Some(bits) if bits < self.min_modulus_bits => Concern::ShortKey,
-                _ => Concern::QuantumVulnerable(algorithm.clone()),
+                _ => match withdrawn_variant(algorithm, parameters) {
+                    Some(variant) => Concern::QuantumVulnerableVariant(variant),
+                    None => Concern::QuantumVulnerable(algorithm.clone()),
+                },
             }),
             Algorithm::Ec
             | Algorithm::Ecdsa
@@ -307,12 +328,34 @@ impl Policy {
     }
 }
 
+/// The way of using `algorithm` that `parameters` describe, where NIST says
+/// by name that it no longer approves it.
+///
+/// PKCS #1 v1.5 padding is approved for signatures, so with a hash, which
+/// only a signature has, it is no such variant.
+fn withdrawn_variant(algorithm: &Algorithm, parameters: &Parameters) -> Option<Variant> {
+    match (algorithm, &parameters.padding) {
+        (Algorithm::Rsa, Some(Padding::X931)) => Some(Variant::X931Signature),
+        (Algorithm::Rsa, Some(Padding::Pkcs1)) if parameters.digest.is_none() => {
+            Some(Variant::Pkcs1Encryption)
+        }
+        _ => None,
+    }
+}
+
 /// Whether `parameters` name a hash this model has a family for.
 fn has_known_hash(parameters: &Parameters) -> bool {
     parameters
         .digest
         .as_ref()
         .is_some_and(|digest| !matches!(digest.algorithm, Algorithm::Other(_)))
+}
+
+/// Whether `parameters` are of a hash cut down to a length that gives less
+/// than 112 bits of security against collisions. A length that is not known
+/// is not taken for a short one.
+fn is_cut_short(parameters: &Parameters) -> bool {
+    parameters.truncated_from.is_some() && parameters.key_size.is_some_and(|bits| bits < 224)
 }
 
 /// Whether collisions in its hash do `algorithm` no harm.
@@ -353,6 +396,19 @@ fn is_retired(protocol: &Protocol) -> bool {
     }
 }
 
+/// A way of using RSA that NIST names as one it no longer approves, though
+/// it approves RSA itself until its transition dates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Variant {
+    /// An RSA signature in the format of ANSI X9.31, which FIPS 186-5
+    /// removed.
+    X931Signature,
+    /// RSA encryption with PKCS #1 v1.5 padding, which SP 800-131A disallows
+    /// for key transport. The same padding in a signature is approved.
+    Pkcs1Encryption,
+}
+
 /// Why a use of cryptography needs attention.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -364,7 +420,13 @@ pub enum Concern {
     /// The key's modulus is shorter than [`Policy::min_modulus_bits`].
     ShortKey,
     /// A quantum computer breaks this algorithm, the one in use.
+    ///
+    /// RSA used in one of the ways [`Variant`] lists is
+    /// [`Concern::QuantumVulnerableVariant`] instead.
     QuantumVulnerable(Algorithm),
+    /// A quantum computer breaks the algorithm in use, and NIST no longer
+    /// approves this way of using it.
+    QuantumVulnerableVariant(Variant),
     /// This version of a protocol is retired.
     RetiredProtocol(Protocol),
 }
@@ -375,14 +437,17 @@ impl Concern {
     pub fn verdict(&self) -> Verdict {
         match self {
             Self::Weak(_) | Self::ShortKey | Self::RetiredProtocol(_) => Verdict::WeakNow,
-            Self::QuantumVulnerable(_) => Verdict::QuantumVulnerable,
+            Self::QuantumVulnerable(_) | Self::QuantumVulnerableVariant(_) => {
+                Verdict::QuantumVulnerable
+            }
         }
     }
 
     /// What NIST says about the end of the algorithm's use.
     ///
     /// It is `None` unless the concern is [`Concern::QuantumVulnerable`] and
-    /// holds a family that [`Policy`] rates so. A short key or a broken hash
+    /// holds a family that [`Policy`] rates so, or is
+    /// [`Concern::QuantumVulnerableVariant`]. A short key or a broken hash
     /// gets none, whatever the algorithm.
     ///
     /// NIST IR 8547 lists the quantum-vulnerable algorithms NIST approves
@@ -390,7 +455,8 @@ impl Concern {
     /// dates, and the text says that NIST does not approve it. That holds
     /// for ElGamal, DHIES, ECIES, ECNR and SM2. DSA has no dates either:
     /// since FIPS 186-5, NIST approves it only for verifying signatures that
-    /// exist.
+    /// exist. Nor has a [`Variant`]: the text says that NIST no longer
+    /// approves it.
     ///
     /// # Examples
     ///
@@ -411,8 +477,15 @@ impl Concern {
     /// ```
     #[must_use]
     pub fn nist_transition(&self) -> Option<&'static str> {
-        let Self::QuantumVulnerable(algorithm) = self else {
-            return None;
+        let algorithm = match self {
+            Self::QuantumVulnerable(algorithm) => algorithm,
+            Self::QuantumVulnerableVariant(Variant::X931Signature) => {
+                return Some(NO_NEW_SIGNATURES);
+            }
+            Self::QuantumVulnerableVariant(Variant::Pkcs1Encryption) => {
+                return Some("no longer approved for key transport (SP 800-131A)");
+            }
+            Self::Weak(_) | Self::ShortKey | Self::RetiredProtocol(_) => return None,
         };
         // Every algorithm is named, so that a new one cannot get a text
         // nobody chose for it.
@@ -427,7 +500,7 @@ impl Concern {
             | Algorithm::EdDsa
             | Algorithm::Ecdh
             | Algorithm::Ecmqv => Some(TRANSITION_DATES),
-            Algorithm::Dsa => Some("no longer approved for new signatures (FIPS 186-5)"),
+            Algorithm::Dsa => Some(NO_NEW_SIGNATURES),
             // The tables are complete, and these are not in them.
             Algorithm::ElGamal
             | Algorithm::Dhies
@@ -444,6 +517,13 @@ impl Concern {
             | Algorithm::Des
             | Algorithm::TripleDes
             | Algorithm::Rc2
+            | Algorithm::Blowfish
+            | Algorithm::Cast5
+            | Algorithm::Idea
+            | Algorithm::Skipjack
+            | Algorithm::Tea
+            | Algorithm::Xtea
+            | Algorithm::Rc5
             | Algorithm::Rc4
             | Algorithm::Sha2
             | Algorithm::Sha3
@@ -940,6 +1020,7 @@ mod tests {
                 Algorithm::TripleDes,
                 Algorithm::Des,
                 Algorithm::Rc2,
+                Algorithm::Blowfish,
                 Algorithm::Rc4,
             ] {
                 let weak = Parameters::default().with_cipher(cipher.clone());
@@ -998,6 +1079,140 @@ mod tests {
         assert_eq!(
             policy.verdict(Some(&Algorithm::Poly1305), &plain),
             Verdict::Fine
+        );
+    }
+
+    #[test]
+    fn a_way_of_using_rsa_that_nist_no_longer_approves_gets_no_dates() {
+        let policy = Policy::default();
+        let padded = |padding| Parameters::default().with_padding(padding);
+        let over = |hash, padding| padded(padding).with_digest(Digest::new(hash));
+        let rsa = |parameters: &Parameters| policy.concern(&Algorithm::Rsa, parameters);
+
+        // X9.31 with its hash, and with one that could not be read.
+        for x931 in [
+            over(Algorithm::Sha2, Padding::X931),
+            padded(Padding::X931),
+            padded(Padding::X931).with_key_size(2048),
+        ] {
+            let concern = rsa(&x931).unwrap();
+            assert_eq!(
+                concern,
+                Concern::QuantumVulnerableVariant(Variant::X931Signature)
+            );
+            assert_eq!(concern.verdict(), Verdict::QuantumVulnerable);
+            assert_eq!(
+                concern.nist_transition(),
+                Some("no longer approved for new signatures (FIPS 186-5)")
+            );
+        }
+        let pkcs1 = rsa(&padded(Padding::Pkcs1)).unwrap();
+        assert_eq!(
+            pkcs1,
+            Concern::QuantumVulnerableVariant(Variant::Pkcs1Encryption)
+        );
+        assert_eq!(pkcs1.verdict(), Verdict::QuantumVulnerable);
+        assert_eq!(
+            pkcs1.nist_transition(),
+            Some("no longer approved for key transport (SP 800-131A)")
+        );
+
+        // PKCS #1 v1.5 padding is approved in a signature, and NIST names
+        // none of the others.
+        for other in [
+            over(Algorithm::Sha2, Padding::Pkcs1),
+            over(Algorithm::Sha2, Padding::Pss),
+            over(Algorithm::Sha2, Padding::Other("ISO9796-2".to_owned())),
+            padded(Padding::Oaep),
+            padded(Padding::NoPadding),
+            Parameters::default(),
+        ] {
+            let concern = rsa(&other);
+            assert_eq!(
+                concern,
+                Some(Concern::QuantumVulnerable(Algorithm::Rsa)),
+                "{other:?}"
+            );
+        }
+        // The same padding on another algorithm is no variant of RSA.
+        for padding in [Padding::X931, Padding::Pkcs1] {
+            assert_eq!(
+                policy.concern(&Algorithm::ElGamal, &padded(padding)),
+                Some(Concern::QuantumVulnerable(Algorithm::ElGamal))
+            );
+        }
+        // A broken hash and a short key come first.
+        assert_eq!(
+            rsa(&over(Algorithm::Sha1, Padding::X931)),
+            Some(Concern::Weak(Algorithm::Sha1))
+        );
+        for padding in [Padding::X931, Padding::Pkcs1] {
+            assert_eq!(
+                rsa(&padded(padding).with_key_size(1024)),
+                Some(Concern::ShortKey)
+            );
+        }
+    }
+
+    #[test]
+    fn a_cipher_with_a_64_bit_block_is_weak_now_in_every_use() {
+        let policy = Policy::default();
+        let plain = Parameters::default;
+        for cipher in [
+            Algorithm::Blowfish,
+            Algorithm::Cast5,
+            Algorithm::Idea,
+            Algorithm::Skipjack,
+            Algorithm::Tea,
+            Algorithm::Xtea,
+            Algorithm::Rc5,
+        ] {
+            // A longer key or another mode leaves the block as short.
+            for parameters in [
+                plain(),
+                plain().with_key_size(256),
+                plain().with_mode(Mode::Ctr),
+                plain().with_mode(Mode::Cmac),
+            ] {
+                let concern = policy.concern(&cipher, &parameters);
+                assert_eq!(concern, Some(Concern::Weak(cipher.clone())), "{cipher}");
+                assert_eq!(concern.unwrap().nist_transition(), None, "{cipher}");
+            }
+        }
+        // RC5-64 has a 128-bit block, and no family.
+        let rc5_64 = Algorithm::Other("RC5-64".to_owned());
+        assert_eq!(policy.verdict(Some(&rc5_64), &plain()), Verdict::Unknown);
+    }
+
+    #[test]
+    fn a_sha_512_cut_short_is_unknown_as_a_hash_alone() {
+        let policy = Policy::default();
+        let cut = |bits: Option<u32>| Parameters {
+            key_size: bits,
+            truncated_from: Some(512),
+            ..Parameters::default()
+        };
+        for (bits, verdict) in [
+            (Some(128), Verdict::Unknown),
+            (Some(223), Verdict::Unknown),
+            (Some(224), Verdict::Fine),
+            (Some(256), Verdict::Fine),
+            (None, Verdict::Fine),
+        ] {
+            assert_eq!(
+                policy.verdict(Some(&Algorithm::Sha2), &cut(bits)),
+                verdict,
+                "{bits:?}"
+            );
+        }
+        // In a scheme, the scheme's own verdict stands.
+        let mut digest = Digest::new(Algorithm::Sha2).with_bits(128);
+        digest.truncated_from = Some(512);
+        let over = Parameters::default().with_digest(digest);
+        assert_eq!(policy.verdict(Some(&Algorithm::Hmac), &over), Verdict::Fine);
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Rsa), &over),
+            Verdict::QuantumVulnerable
         );
     }
 
@@ -1099,7 +1314,7 @@ mod tests {
         );
         assert_eq!(
             policy.verdict(
-                Some(&Algorithm::Other("Blowfish".to_owned())),
+                Some(&Algorithm::Other("Twofish".to_owned())),
                 &Parameters::default()
             ),
             Verdict::Unknown

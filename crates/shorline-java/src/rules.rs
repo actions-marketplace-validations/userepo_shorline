@@ -163,6 +163,8 @@ pub(crate) struct Rule {
     pub(crate) curve_argument: Option<usize>,
     /// Which argument gives the key size or digest length, counted from 0.
     pub(crate) key_size_argument: Option<usize>,
+    /// The digest length that argument cuts down, 512 for SHA-512/t.
+    pub(crate) truncated_from: Option<u32>,
     /// Which argument holds the bytes a key is built from, counted from 0.
     pub(crate) key_bytes_argument: Option<usize>,
     /// Which argument says how many of those bytes the key takes, counted
@@ -251,6 +253,7 @@ struct RawRule {
     protocol_argument: Option<usize>,
     curve_argument: Option<usize>,
     key_size_argument: Option<usize>,
+    truncated_from: Option<u32>,
     key_bytes_argument: Option<usize>,
     key_length_argument: Option<usize>,
     engine_argument: Option<Arguments>,
@@ -279,6 +282,7 @@ impl RawRule {
             && self.names.is_none()
             && self.curve_argument.is_none()
             && self.key_size_argument.is_none()
+            && self.truncated_from.is_none()
             && self.key_bytes_argument.is_none()
             && self.key_length_argument.is_none()
             && self.engine_argument.is_none()
@@ -485,6 +489,7 @@ fn check(raw: RawRule, is_call: bool) -> Result<Rule, RuleError> {
         algorithm,
         curve_argument: raw.curve_argument,
         key_size_argument: raw.key_size_argument,
+        truncated_from: raw.truncated_from,
         key_bytes_argument: raw.key_bytes_argument,
         key_length_argument: raw.key_length_argument,
         engine_arguments,
@@ -574,8 +579,12 @@ fn read_kind(
     Ok(kind)
 }
 
-/// Checks the fields that only mean something beside `digest_argument`.
+/// Checks the fields that only mean something beside `digest_argument`, and
+/// the one that does beside `key_size_argument`.
 fn check_digest(raw: &RawRule) -> Result<(), String> {
+    if raw.truncated_from.is_some() && raw.key_size_argument.is_none() {
+        return Err("`truncated_from` goes with `key_size_argument`".to_owned());
+    }
     if raw.digest_argument.is_none() {
         if raw.default_digest.is_some() {
             return Err("`default_digest` goes with `digest_argument`".to_owned());
@@ -985,6 +994,7 @@ mod tests {
             "names = \"plain\"",
             "curve_argument = 1",
             "key_size_argument = 1",
+            "truncated_from = 512",
             "key_bytes_argument = 1",
             "key_length_argument = 1",
             "engine_argument = 1",
@@ -1223,6 +1233,17 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_length_needs_the_argument_that_gives_the_size() {
+        let cut = |fields: &str| SPEC.replace("curve_argument = 0", fields);
+        assert_eq!(
+            reason(&cut("truncated_from = 512")),
+            "`truncated_from` goes with `key_size_argument`"
+        );
+        let rules = parse(&cut("truncated_from = 512\nkey_size_argument = 0")).unwrap();
+        assert_eq!(rules[0].truncated_from, Some(512));
+    }
+
+    #[test]
     fn a_default_engine_needs_the_algorithm_from_the_engine() {
         let fixed = SPEC.replace("curve_argument = 0", "default_engine = \"AES\"");
         assert_eq!(
@@ -1261,8 +1282,8 @@ mod tests {
             "`engine_family` goes with an algorithm taken from `engine_argument`"
         );
         assert_eq!(
-            reason(&SCHEME.replace("ECDH =", "Blowfish =")),
-            "unknown algorithm family `Blowfish`"
+            reason(&SCHEME.replace("ECDH =", "Twofish =")),
+            "unknown algorithm family `Twofish`"
         );
     }
 

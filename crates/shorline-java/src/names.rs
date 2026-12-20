@@ -112,10 +112,13 @@ const IES_SCHEMES: [(&str, &str, Option<Primitive>); 5] = [
     ("etsikem", "ecies", Some(Primitive::Kem)),
 ];
 
-/// Which hashes a name built on one may give.
+/// Which hashes a name built on one may give, which depends on whether the
+/// text is known to name an algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hashes {
-    /// Those in the table.
+    /// Those in the table, for text whose use is not known, such as a
+    /// constant's value. Such text is also read as a transformation only
+    /// in full, with a mode or a padding this reader knows.
     Known,
     /// Any, for text known to name an algorithm, such as a call's argument.
     /// One the table lacks is kept by name, so the name still gets its
@@ -204,7 +207,9 @@ impl NameTable {
     ///
     /// For text whose use is not known, such as a constant's value. A
     /// name built on a hash must therefore give one the table knows:
-    /// `signWithRSA` is not a signature over a hash called `sign`.
+    /// `signWithRSA` is not a signature over a hash called `sign`. A
+    /// transformation must be whole, with a mode or a padding this reader
+    /// knows: `aes/keys` is a path, and no AES in a mode called `keys`.
     pub(crate) fn resolve_any(&self, written: &str) -> Named {
         let written = written.trim();
         self.signature(written, Hashes::Known)
@@ -375,12 +380,12 @@ impl NameTable {
         };
         let cipher = cipher.strip_suffix('-').unwrap_or(cipher);
         let algorithm = self.bare_family(cipher)?;
-        // BouncyCastle offers CMAC over these three ciphers, and GMAC,
+        // BouncyCastle offers CMAC over these four ciphers, and GMAC,
         // which needs a 128-bit block, over AES alone.
         let offered = if mode == Mode::Cmac {
             matches!(
                 algorithm,
-                Algorithm::Aes | Algorithm::Des | Algorithm::TripleDes
+                Algorithm::Aes | Algorithm::Des | Algorithm::TripleDes | Algorithm::Blowfish
             )
         } else {
             *algorithm == Algorithm::Aes
@@ -539,16 +544,33 @@ impl NameTable {
             // the report shows the mode and padding the code asks for too.
             return Named::other(written);
         }
+        // Text whose use is not known can be a path or a label that starts
+        // with a cipher's name, such as `aes/keys`. Java takes a
+        // transformation with a mode and a padding or with neither, so one
+        // has three parts, and this reader knows its mode or its padding.
+        // `PKCS1` is a key format too, so `rsa/private/pkcs1` is a path.
+        if hashes == Hashes::Known
+            && !padding_part.is_some_and(|padding| {
+                is_padding(padding) && !padding.eq_ignore_ascii_case("pkcs1")
+                    || mode_part.is_some_and(is_mode)
+            })
+        {
+            return Named::other(written);
+        }
 
         // BouncyCastle's integrated encryption takes a mode and a padding
         // in its name and neither picks an algorithm: the padding does
         // nothing, and the one mode it takes besides NONE, DHAES, changes
         // only what goes into its KDF. A block cipher inside it has its
         // mode in the name, as in `ECIESwithAES-CBC`.
-        let (mode_part, padding_part) = if is_integrated_encryption(&named.algorithm) {
-            (None, None)
-        } else {
-            (mode_part, padding_part)
+        let (mode_part, padding_part) = match (mode_part, padding_part) {
+            _ if is_integrated_encryption(&named.algorithm) => (None, None),
+            // RSA has no modes, so a known padding in the mode's place is
+            // the padding.
+            (Some(part), None) if named.algorithm == Algorithm::Rsa && is_padding(part) => {
+                (None, Some(part))
+            }
+            parts => parts,
         };
         if let Some(mode) = mode_part.and_then(mode) {
             // Java makes a transformation name a mode even where none
@@ -621,7 +643,8 @@ impl NameTable {
         } else if let Some((scheme, padding)) = scheme.split_once('/') {
             let padding = match padding {
                 "pss" => Padding::Pss,
-                "iso9796-2" | "x9.31" => Padding::Other(padding.to_ascii_uppercase()),
+                "x9.31" => Padding::X931,
+                "iso9796-2" => Padding::Other(padding.to_ascii_uppercase()),
                 _ => return None,
             };
             (scheme, Some(padding))
@@ -768,6 +791,17 @@ fn known_mode(written: &str) -> Option<Mode> {
     mode(written).filter(|mode| !matches!(mode, Mode::Other(_)))
 }
 
+/// Whether `written` is a mode this reader has a value for, or `None`, the
+/// way to name none.
+fn is_mode(written: &str) -> bool {
+    written.eq_ignore_ascii_case("none") || known_mode(written).is_some()
+}
+
+/// Whether `written` is a padding this reader has a value for.
+fn is_padding(written: &str) -> bool {
+    padding(written).is_some_and(|padding| !matches!(padding, Padding::Other(_)))
+}
+
 /// Whether `lower` ends in `-<mode>`, as `aes-cbc` does.
 fn ends_in_mode(lower: &str) -> bool {
     lower
@@ -818,7 +852,9 @@ fn padding(written: &str) -> Option<Padding> {
     Some(match lower.as_str() {
         "" => return None,
         "nopadding" => Padding::NoPadding,
-        "pkcs1padding" => Padding::Pkcs1,
+        // Java takes only the first. The second is the same padding in code
+        // that gets its name wrong.
+        "pkcs1padding" | "pkcs1" => Padding::Pkcs1,
         "pkcs5padding" => Padding::Pkcs5,
         "pkcs7padding" => Padding::Pkcs7,
         "oaeppadding" => Padding::Oaep,
@@ -899,8 +935,11 @@ pub(crate) fn table_mode(text: &str) -> Result<Mode, String> {
     .ok_or_else(|| format!("`{text}` is not a mode"))
 }
 
-/// A padding as the name table spells it, which is how reports show it.
+/// A padding as the tables spell it, which is how reports show it.
 pub(crate) fn table_padding(text: &str) -> Result<Padding, String> {
+    // The signature formats of ISO 9796-2, which the model has no value
+    // for. The first is spelled as a signature's name gives it.
+    let iso = ["ISO9796-2", "ISO9796-2-PSS"].map(|name| Padding::Other(name.to_owned()));
     [
         Padding::NoPadding,
         Padding::Pkcs1,
@@ -908,8 +947,10 @@ pub(crate) fn table_padding(text: &str) -> Result<Padding, String> {
         Padding::Pkcs5,
         Padding::Pkcs7,
         Padding::Pss,
+        Padding::X931,
     ]
     .into_iter()
+    .chain(iso)
     .find(|padding| padding.to_string() == text)
     .ok_or_else(|| format!("`{text}` is not a padding"))
 }
@@ -1009,6 +1050,25 @@ mod tests {
             "ecdsa/keys",
             "ec/keys",
             "dh/params",
+            // These start with a cipher's name.
+            "aes/keys",
+            "des/config/old",
+            "blowfish/images",
+            "RC5-32/notes",
+            "idea/plugins",
+            "IDEA/config/options",
+            "tea/green",
+            "rc5/release-notes",
+            "rsa/keys",
+            "RSA/2048",
+            // `PKCS1` is a key format as well as a padding.
+            "rsa/private/pkcs1",
+            "rsa/keys/PKCS1",
+            "aes/export/pkcs1",
+            "des/legacy/pkcs1",
+            // Java takes no transformation of two parts.
+            "AES/GCM",
+            "tea/none",
         ] {
             assert_eq!(table.resolve_any(path), Named::other(path), "{path}");
         }
@@ -1017,6 +1077,14 @@ mod tests {
             ("RSA/ECB/PKCS1Padding", "RSA-PKCS1"),
             ("RC4/ECB/NoPadding", "RC4"),
             ("SM2/None/NoPadding", "SM2"),
+            ("IDEA/CBC/PKCS5Padding", "IDEA-CBC-PKCS5"),
+            // Knowing the mode or the padding is enough.
+            ("AES/CBC/ISO10126Padding", "AES-CBC-ISO10126PADDING"),
+            ("IDEA/PGPCFB/NoPadding", "IDEA-PGPCFB-NoPadding"),
+            ("RSA/None/OAEPWithSHA-256AndMGF1Padding", "RSA-OAEP"),
+            ("RSA//PKCS1Padding", "RSA-PKCS1"),
+            ("RSA/ECB/PKCS1", "RSA-PKCS1"),
+            ("RSA/None/ISO9796-1Padding", "RSA-ISO9796-1PADDING"),
         ] {
             let named = table.resolve_any(written);
             assert_eq!(named.algorithm.variant_name(&named.parameters), name);
@@ -1082,10 +1150,10 @@ mod tests {
     #[test]
     fn an_unknown_name_is_kept_in_upper_case_whatever_its_spelling() {
         let table = table();
-        for written in [" Blowfish ", "blowfish", "BLOWFISH"] {
+        for written in [" Twofish ", "twofish", "TWOFISH"] {
             assert_eq!(
                 table.resolve(NameSyntax::Plain, written).algorithm,
-                Algorithm::Other("BLOWFISH".to_owned())
+                Algorithm::Other("TWOFISH".to_owned())
             );
         }
         let reported = |written| reported(NameSyntax::Transformation, written);
@@ -1098,8 +1166,8 @@ mod tests {
             "AES-CTS-ISO10126PADDING"
         );
         assert_eq!(
-            reported("blowfish/cbc/pkcs5padding"),
-            reported("Blowfish/CBC/PKCS5Padding")
+            reported("twofish/cbc/pkcs5padding"),
+            reported("Twofish/CBC/PKCS5Padding")
         );
     }
 
@@ -1146,8 +1214,8 @@ mod tests {
         assert_eq!(reported("AES/GCM/NoPadding"), "AES");
         assert_eq!(reported(" DESede / CBC / PKCS5Padding"), "3DES");
         // A name the table lacks is cut the same way.
-        assert_eq!(reported("Blowfish/CBC/PKCS5Padding"), "BLOWFISH");
-        assert_eq!(reported("Blowfish"), "BLOWFISH");
+        assert_eq!(reported("Twofish/CBC/PKCS5Padding"), "TWOFISH");
+        assert_eq!(reported("Twofish"), "TWOFISH");
         // With nothing before the slash there is no first part to take.
         assert_eq!(reported("/CBC"), "/CBC");
         // A plain name that holds a slash is read whole.
@@ -1263,7 +1331,8 @@ mod tests {
     #[test]
     fn a_transformation_of_an_unknown_cipher_is_kept_whole() {
         for written in [
-            "Blowfish/CBC/PKCS5Padding",
+            "Twofish/CBC/PKCS5Padding",
+            "RC5-64/CBC/PKCS5Padding",
             "AES/GCM/NoPadding/Extra",
             "RSA/ECB/OAEPWithSHA-512/256AndMGF1Padding/Extra",
             // Only a truncated SHA-2 has a slash of its own.
@@ -1412,6 +1481,36 @@ mod tests {
     }
 
     #[test]
+    fn a_padding_the_policy_looks_at_is_never_free_form_text() {
+        // Free-form text shows the same in a report and gets other dates.
+        let padding = |syntax, written| table().resolve(syntax, written).parameters.padding;
+        for written in ["SHA256withRSA/X9.31", "SHA256WITHRSA/x9.31"] {
+            assert_eq!(
+                padding(NameSyntax::Signature, written),
+                Some(Padding::X931),
+                "{written}"
+            );
+        }
+        assert_eq!(table_padding("X9.31"), Ok(Padding::X931));
+        for written in [
+            "RSA/ECB/PKCS1Padding",
+            "RSA/ECB/PKCS1",
+            "RSA/PKCS1",
+            "rsa/pkcs1padding",
+        ] {
+            let named = table().resolve(NameSyntax::Transformation, written);
+            assert_eq!(named.parameters.padding, Some(Padding::Pkcs1), "{written}");
+            assert_eq!(named.parameters.mode, None, "{written}");
+        }
+        // A mode alone is no padding, and another cipher has modes.
+        assert_eq!(padding(NameSyntax::Transformation, "RSA/ECB"), None);
+        assert_eq!(
+            padding(NameSyntax::Transformation, "AES/PKCS5Padding"),
+            None
+        );
+    }
+
+    #[test]
     fn text_of_unknown_use_is_a_signature_only_over_a_known_hash() {
         let table = table();
         for written in ["signWithRSA", "RIPEMD160withRSA", "docs/RSA", "withRSA"] {
@@ -1507,16 +1606,50 @@ mod tests {
     }
 
     #[test]
+    fn a_cipher_with_a_64_bit_block_is_read_by_each_of_its_names() {
+        let reported = |written| reported(NameSyntax::Transformation, written);
+        for (written, name) in [
+            ("Blowfish", "Blowfish"),
+            ("BLOWFISH/CBC/PKCS5Padding", "Blowfish-CBC-PKCS5"),
+            ("cast5/cfb/nopadding", "CAST5-CFB"),
+            ("IDEA", "IDEA"),
+            ("SKIPJACK/CTR/NoPadding", "Skipjack-CTR"),
+            ("TEA/ECB/NoPadding", "TEA-ECB-NoPadding"),
+            ("XTEA", "XTEA"),
+            ("RC5", "RC5"),
+            ("RC5-32/CBC/NoPadding", "RC5-CBC-NoPadding"),
+            // In a call, what follows the slash is a mode, known or not.
+            ("IDEA/PGPCFBwithIV", "IDEA-PGPCFBWITHIV"),
+        ] {
+            assert_eq!(reported(written), name);
+        }
+        // CMAC is offered over Blowfish alone of these.
+        let cmac = table().resolve(NameSyntax::Plain, "BLOWFISHCMAC");
+        assert_eq!(cmac.algorithm, Algorithm::Blowfish);
+        assert_eq!(cmac.parameters.mode, Some(Mode::Cmac));
+        // The old MAC names and the password-based ones are not read.
+        for written in ["IDEAMAC", "RC5MAC", "SKIPJACKMAC", "PBEWithSHAAndIDEA-CBC"] {
+            assert_eq!(
+                table().resolve(NameSyntax::Plain, written),
+                Named::other(written),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
     fn a_mac_name_no_provider_offers_is_kept_whole() {
         for written in [
             "CMAC",
             "-CMAC",
             "GMAC",
             "AES--CMAC",
-            "BlowfishCMAC",
+            "TwofishCMAC",
             "RSA-CMAC",
             // A cipher no provider offers CMAC over.
             "RC2CMAC",
+            "CAST5CMAC",
+            "Blowfish-GMAC",
             "ARCFOUR-CMAC",
             // A name that fixes more than the cipher.
             "AESWrapCMAC",
@@ -1765,8 +1898,8 @@ mod tests {
     #[test]
     fn a_table_entry_with_a_bad_value_is_refused() {
         assert_eq!(
-            entry_fault("[[algorithm]]\nnames = [\"X\"]\nfamily = \"Blowfish\""),
-            "unknown algorithm family `Blowfish`"
+            entry_fault("[[algorithm]]\nnames = [\"X\"]\nfamily = \"Twofish\""),
+            "unknown algorithm family `Twofish`"
         );
         assert_eq!(
             entry_fault("[[algorithm]]\nnames = []\nfamily = \"RSA\""),
@@ -1913,8 +2046,8 @@ mod tests {
             reported(NameSyntax::Signature, "SHA256withRSA")
         );
         assert_eq!(
-            table.resolve_any("Blowfish").algorithm,
-            Algorithm::Other("BLOWFISH".to_owned())
+            table.resolve_any("Twofish").algorithm,
+            Algorithm::Other("TWOFISH".to_owned())
         );
     }
 
@@ -2145,11 +2278,11 @@ mod tests {
         for written in [
             // Not a cipher the table has, a stream cipher, a cipher with
             // a size of its own, and a mode this reader has no value for.
-            "ECIESwithSHA256andBLOWFISH-CBC",
+            "ECIESwithSHA256andTWOFISH-CBC",
             "ECIESwithSHA256andRC4-CBC",
             "ECIESwithSHA256andAES_128-CBC",
             "ECIESwithSHA256andAES-XYZ",
-            "ECIESwithBLOWFISH-CBC",
+            "ECIESwithTWOFISH-CBC",
             // No mode, no hash, and a scheme that is not one.
             "ECIESwithSHA256andAES",
             "ECIESwith",

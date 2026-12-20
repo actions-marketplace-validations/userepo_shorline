@@ -12,7 +12,7 @@ use shorline_java::{Analyzer, ClassFiles};
 
 /// The API, the name as the provider registers it, the name a report
 /// gives it, and its verdict.
-const NAMES: [(&str, &str, &str, &str); 206] = [
+const NAMES: [(&str, &str, &str, &str); 218] = [
     (
         "KeyAgreement",
         "DHUWITHSHA1CKDF",
@@ -498,6 +498,18 @@ const NAMES: [(&str, &str, &str, &str); 206] = [
         "quantum-vulnerable",
     ),
     ("Cipher", "ARC4", "RC4", "weak-now"),
+    ("Cipher", "BLOWFISH", "Blowfish", "weak-now"),
+    ("Cipher", "CAST5", "CAST5", "weak-now"),
+    ("Cipher", "IDEA", "IDEA", "weak-now"),
+    ("Cipher", "RC5", "RC5", "weak-now"),
+    ("Cipher", "RC5-32", "RC5", "weak-now"),
+    ("Cipher", "RC5-64", "RC5-64", "unknown"),
+    ("Cipher", "SKIPJACK", "Skipjack", "weak-now"),
+    ("Cipher", "TEA", "TEA", "weak-now"),
+    ("Cipher", "XTEA", "XTEA", "weak-now"),
+    ("Cipher", "NOEKEON", "NOEKEON", "unknown"),
+    ("Mac", "BLOWFISHCMAC", "Blowfish-CMAC", "weak-now"),
+    ("Mac", "IDEAMAC", "IDEAMAC", "unknown"),
     ("Cipher", "DESEDERFC3211WRAP", "3DES-RFC3211", "weak-now"),
     ("Cipher", "DESEDERFC3217WRAP", "3DES-RFC3217", "weak-now"),
     ("Cipher", "DESedeWrap", "3DES-RFC3217", "weak-now"),
@@ -1043,6 +1055,7 @@ fn each_provider_name_gets_its_name_and_verdict_in_a_call() {
          import javax.crypto.KDF;
          import javax.crypto.KEM;
          import javax.crypto.KeyAgreement;
+         import javax.crypto.Mac;
          import javax.crypto.SecretKeyFactory;
 
          final class Names {

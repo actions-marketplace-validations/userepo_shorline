@@ -73,7 +73,7 @@ fn finding(line: u32, algorithm: Algorithm, parameters: Parameters) -> Finding {
 
 /// One finding for every algorithm family, at parameters that exercise each field the writer sets.
 ///
-/// 44 assets: 42 families, a free-form name, and a call with no algorithm.
+/// 51 assets: 49 families, a free-form name, and a call with no algorithm.
 fn every_family() -> Vec<Finding> {
     let plain = Parameters::default;
     let bits = |bits| Parameters::default().with_key_size(bits);
@@ -99,7 +99,7 @@ fn every_family() -> Vec<Finding> {
         finding(17, Algorithm::MlKem, plain()),
         finding(18, Algorithm::MlDsa, plain()),
         finding(19, Algorithm::SlhDsa, plain()),
-        finding(20, Algorithm::Other("Blowfish".to_owned()), plain()),
+        finding(20, Algorithm::Other("TWOFISH".to_owned()), plain()),
         finding(21, Algorithm::Ec, curve("secp384r1")),
         finding(22, Algorithm::Rc2, bits(40)),
         finding(23, Algorithm::Poly1305, plain()),
@@ -123,6 +123,13 @@ fn every_family() -> Vec<Finding> {
         finding(41, Algorithm::Scrypt, plain()),
         finding(42, Algorithm::Bcrypt, plain()),
         finding(43, Algorithm::Mgf1, over(Algorithm::Sha1)),
+        finding(44, Algorithm::Blowfish, bits(128)),
+        finding(45, Algorithm::Cast5, plain()),
+        finding(46, Algorithm::Idea, plain()),
+        finding(47, Algorithm::Skipjack, plain()),
+        finding(48, Algorithm::Tea, plain()),
+        finding(49, Algorithm::Xtea, plain()),
+        finding(50, Algorithm::Rc5, plain()),
     ];
     let unresolved = Finding::new(
         RuleId::new("java/jca/get-instance"),
@@ -179,6 +186,7 @@ fn every_value() -> Vec<Finding> {
         Padding::Pkcs5,
         Padding::Pkcs7,
         Padding::Pss,
+        Padding::X931,
         Padding::Other("ISO10126Padding".to_owned()),
     ] {
         findings.push(aes(Parameters::default().with_padding(padding)));
@@ -224,7 +232,7 @@ fn an_empty_document_passes_the_official_schema() {
 fn a_document_with_every_family_passes_the_official_schema() {
     let document = document(&every_family(), &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 44);
+    assert_eq!(document["components"].as_array().unwrap().len(), 51);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 
@@ -232,7 +240,7 @@ fn a_document_with_every_family_passes_the_official_schema() {
 fn a_document_with_every_value_the_writer_maps_passes_the_official_schema() {
     let document = document(&every_value(), &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 37);
+    assert_eq!(document["components"].as_array().unwrap().len(), 38);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 
@@ -344,7 +352,7 @@ fn a_document_with_libraries_passes_the_official_schema() {
 
     let document = document(&findings, &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 44 + 4);
+    assert_eq!(document["components"].as_array().unwrap().len(), 51 + 4);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 
