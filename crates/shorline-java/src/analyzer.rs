@@ -3485,7 +3485,7 @@ mod tests {
             ids.get(ids.len().saturating_sub(2)..),
             Some(&["java/bc/blake2s-digest", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 175);
+        assert_eq!(ids.len(), 176);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.

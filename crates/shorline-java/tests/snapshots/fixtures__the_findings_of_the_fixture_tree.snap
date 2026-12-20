@@ -799,6 +799,12 @@ rules/java/bc/x448-key-pair-generator/Match.java
    11  java/bc/x448-key-pair-generator  ECDH-X448  primitive=key-agree  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
        new X448KeyPairGenerator: new X448KeyPairGenerator()
 rules/java/bc/x448-key-pair-generator/NoMatch.java
+rules/java/bc/x931-signer/Match.java
+   12  java/bc/x931-signer  SHA256withRSA-X9.31  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
+       new X931Signer: new X931Signer(new RSAEngine(), new SHA256Digest())
+   16  java/bc/x931-signer  SHA1withRSA-X9.31  primitive=signature  functions=[sign,verify]  verdict=weak-now  confidence=high
+       new X931Signer: new X931Signer(new RSABlindedEngine(), new SHA1Digest(), true)
+rules/java/bc/x931-signer/NoMatch.java
 rules/java/bc/xdh-basic-agreement/Match.java
     8  java/bc/xdh-basic-agreement  ECDH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new XDHBasicAgreement: new XDHBasicAgreement()

@@ -548,9 +548,12 @@ impl NameTable {
         // with a cipher's name, such as `aes/keys`. Java takes a
         // transformation with a mode and a padding or with neither, so one
         // has three parts, and this reader knows its mode or its padding.
+        // `PKCS1` is a key format too, so `rsa/private/pkcs1` is a path.
         if hashes == Hashes::Known
-            && !padding_part
-                .is_some_and(|padding| is_padding(padding) || mode_part.is_some_and(is_mode))
+            && !padding_part.is_some_and(|padding| {
+                is_padding(padding) && !padding.eq_ignore_ascii_case("pkcs1")
+                    || mode_part.is_some_and(is_mode)
+            })
         {
             return Named::other(written);
         }
@@ -560,10 +563,14 @@ impl NameTable {
         // nothing, and the one mode it takes besides NONE, DHAES, changes
         // only what goes into its KDF. A block cipher inside it has its
         // mode in the name, as in `ECIESwithAES-CBC`.
-        let (mode_part, padding_part) = if is_integrated_encryption(&named.algorithm) {
-            (None, None)
-        } else {
-            (mode_part, padding_part)
+        let (mode_part, padding_part) = match (mode_part, padding_part) {
+            _ if is_integrated_encryption(&named.algorithm) => (None, None),
+            // RSA has no modes, so a known padding in the mode's place is
+            // the padding.
+            (Some(part), None) if named.algorithm == Algorithm::Rsa && is_padding(part) => {
+                (None, Some(part))
+            }
+            parts => parts,
         };
         if let Some(mode) = mode_part.and_then(mode) {
             // Java makes a transformation name a mode even where none
@@ -636,7 +643,8 @@ impl NameTable {
         } else if let Some((scheme, padding)) = scheme.split_once('/') {
             let padding = match padding {
                 "pss" => Padding::Pss,
-                "iso9796-2" | "x9.31" => Padding::Other(padding.to_ascii_uppercase()),
+                "x9.31" => Padding::X931,
+                "iso9796-2" => Padding::Other(padding.to_ascii_uppercase()),
                 _ => return None,
             };
             (scheme, Some(padding))
@@ -844,7 +852,9 @@ fn padding(written: &str) -> Option<Padding> {
     Some(match lower.as_str() {
         "" => return None,
         "nopadding" => Padding::NoPadding,
-        "pkcs1padding" => Padding::Pkcs1,
+        // Java takes only the first. The second is the same padding in code
+        // that gets its name wrong.
+        "pkcs1padding" | "pkcs1" => Padding::Pkcs1,
         "pkcs5padding" => Padding::Pkcs5,
         "pkcs7padding" => Padding::Pkcs7,
         "oaeppadding" => Padding::Oaep,
@@ -937,6 +947,7 @@ pub(crate) fn table_padding(text: &str) -> Result<Padding, String> {
         Padding::Pkcs5,
         Padding::Pkcs7,
         Padding::Pss,
+        Padding::X931,
     ]
     .into_iter()
     .chain(iso)
@@ -1050,6 +1061,11 @@ mod tests {
             "rc5/release-notes",
             "rsa/keys",
             "RSA/2048",
+            // `PKCS1` is a key format as well as a padding.
+            "rsa/private/pkcs1",
+            "rsa/keys/PKCS1",
+            "aes/export/pkcs1",
+            "des/legacy/pkcs1",
             // Java takes no transformation of two parts.
             "AES/GCM",
             "tea/none",
@@ -1067,6 +1083,7 @@ mod tests {
             ("IDEA/PGPCFB/NoPadding", "IDEA-PGPCFB-NoPadding"),
             ("RSA/None/OAEPWithSHA-256AndMGF1Padding", "RSA-OAEP"),
             ("RSA//PKCS1Padding", "RSA-PKCS1"),
+            ("RSA/ECB/PKCS1", "RSA-PKCS1"),
             ("RSA/None/ISO9796-1Padding", "RSA-ISO9796-1PADDING"),
         ] {
             let named = table.resolve_any(written);
@@ -1461,6 +1478,36 @@ mod tests {
         ] {
             assert_eq!(reported(NameSyntax::Signature, written), name, "{written}");
         }
+    }
+
+    #[test]
+    fn a_padding_the_policy_looks_at_is_never_free_form_text() {
+        // Free-form text shows the same in a report and gets other dates.
+        let padding = |syntax, written| table().resolve(syntax, written).parameters.padding;
+        for written in ["SHA256withRSA/X9.31", "SHA256WITHRSA/x9.31"] {
+            assert_eq!(
+                padding(NameSyntax::Signature, written),
+                Some(Padding::X931),
+                "{written}"
+            );
+        }
+        assert_eq!(table_padding("X9.31"), Ok(Padding::X931));
+        for written in [
+            "RSA/ECB/PKCS1Padding",
+            "RSA/ECB/PKCS1",
+            "RSA/PKCS1",
+            "rsa/pkcs1padding",
+        ] {
+            let named = table().resolve(NameSyntax::Transformation, written);
+            assert_eq!(named.parameters.padding, Some(Padding::Pkcs1), "{written}");
+            assert_eq!(named.parameters.mode, None, "{written}");
+        }
+        // A mode alone is no padding, and another cipher has modes.
+        assert_eq!(padding(NameSyntax::Transformation, "RSA/ECB"), None);
+        assert_eq!(
+            padding(NameSyntax::Transformation, "AES/PKCS5Padding"),
+            None
+        );
     }
 
     #[test]

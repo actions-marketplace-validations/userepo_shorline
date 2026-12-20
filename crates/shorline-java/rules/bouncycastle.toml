@@ -318,6 +318,17 @@ part_argument = 2
 primitive = "signature"
 functions = ["sign", "verify"]
 
+# What `SHA256withRSA/X9.31` runs.
+[[new]]
+id = "java/bc/x931-signer"
+classes = ["org.bouncycastle.crypto.signers.X931Signer"]
+algorithm = "RSA"
+padding = "X9.31"
+engine_argument = 0
+digest_argument = 1
+primitive = "signature"
+functions = ["sign", "verify"]
+
 # The signatures of ISO 9796-2, which hold part of the message. The first
 # class is what `SHA256withRSA/ISO9796-2` runs. The second runs the
 # standard's schemes 2 and 3, which are built as PSS is.

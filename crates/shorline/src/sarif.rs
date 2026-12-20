@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use shorline_core::{
-    Algorithm, Concern, Confidence, Finding, FindingKind, LineNumber, Policy, Verdict,
+    Algorithm, Concern, Confidence, Finding, FindingKind, LineNumber, Policy, Variant, Verdict,
 };
 
 use crate::report::shown_algorithm;
@@ -192,7 +192,11 @@ fn problem(name: &str, finding: &Finding, concern: &Concern, policy: &Policy) ->
             "{name} is weak now: its key is under {} bits.",
             policy.min_modulus_bits
         ),
-        Concern::QuantumVulnerable(_) => format!("{name} is quantum-vulnerable."),
+        // The verdict picks the words, so that a concern added to the model
+        // is never called weak when it is not.
+        _ if concern.verdict() == Verdict::QuantumVulnerable => {
+            format!("{name} is quantum-vulnerable.")
+        }
         _ => format!("{name} is weak now."),
     }
 }
@@ -256,6 +260,11 @@ fn rule_id(concern: &Concern) -> Option<&'static str> {
             | Algorithm::Tea
             | Algorithm::Xtea
             | Algorithm::Rc5 => "weak-now/64-bit-block",
+            _ => return None,
+        },
+        Concern::QuantumVulnerableVariant(variant) => match variant {
+            Variant::X931Signature => "quantum-vulnerable/rsa-x931",
+            Variant::Pkcs1Encryption => "quantum-vulnerable/rsa-pkcs1",
             _ => return None,
         },
         Concern::QuantumVulnerable(algorithm) => match algorithm {
@@ -447,6 +456,22 @@ const RULES: &[RuleText] = &[
     ),
     quantum("quantum-vulnerable/rsa", "RSA", "", Use::Both),
     quantum_dated(
+        "quantum-vulnerable/rsa-x931",
+        "An RSA signature in the X9.31 format",
+        "",
+        Use::Signatures,
+        X931_DATES,
+    ),
+    quantum_dated(
+        "quantum-vulnerable/rsa-pkcs1",
+        "RSA encryption with PKCS #1 v1.5 padding",
+        "",
+        // A cipher with this padding can sign too, which its call does not
+        // show.
+        Use::Both,
+        PKCS1_DATES,
+    ),
+    quantum_dated(
         "quantum-vulnerable/dsa",
         "DSA",
         "",
@@ -535,6 +560,14 @@ const DATES: &str = "NIST IR 8547 sets two dates for the quantum-vulnerable publ
 /// IR 8547 does not list DSA: NIST withdrew it for signing before that report.
 const DSA_DATES: &str = "NIST no longer approves DSA for new signatures: since 2023, FIPS 186-5 \
                          keeps it only to verify existing ones.";
+
+/// FIPS 186-5 drops the X9.31 format and keeps RSA signatures.
+const X931_DATES: &str = "NIST no longer approves X9.31 for new signatures: FIPS 186-5 removed \
+                          the format from the standard in 2023.";
+
+/// SP 800-131A rules out this padding and keeps RSA key transport.
+const PKCS1_DATES: &str = "NIST no longer approves this padding for key transport: SP 800-131A \
+                           disallows it after 2023.";
 
 /// For an algorithm IR 8547 does not list: its tables hold every
 /// quantum-vulnerable algorithm NIST approves.
@@ -755,7 +788,7 @@ struct ResultProperties {
 mod tests {
     use serde_json::Value;
     use shorline_core::{
-        Digest, KeyDerivation, Library, Location, Mode, Parameters, Protocol, RuleId,
+        Digest, KeyDerivation, Library, Location, Mode, Padding, Parameters, Protocol, RuleId,
     };
 
     use super::*;
@@ -822,6 +855,7 @@ mod tests {
         for family in Algorithm::families() {
             let mut all = vec![plain(), plain().with_key_size(1024)];
             all.extend(broken.iter().cloned().map(over));
+            all.extend([Padding::Pkcs1, Padding::X931].map(|p| plain().with_padding(p)));
             all.extend(Algorithm::families().map(|cipher| plain().with_cipher(cipher)));
             for parameters in all {
                 let Some(concern) = policy.concern(&family, &parameters) else {
@@ -834,13 +868,21 @@ mod tests {
                 // The rule says of NIST what the CBOM says of the same algorithm.
                 if let Kind::QuantumVulnerable { dates, .. } = rule.kind {
                     let in_cbom = concern.nist_transition().unwrap();
-                    let expected = if in_cbom.starts_with("deprecated after 2030") {
-                        DATES
-                    } else if in_cbom.starts_with("no longer approved") {
-                        DSA_DATES
-                    } else {
-                        assert!(in_cbom.starts_with("not among"), "{family}: {in_cbom}");
-                        UNLISTED
+                    let expected = match (&concern, in_cbom) {
+                        (_, "deprecated after 2030, disallowed after 2035 (NIST IR 8547)") => DATES,
+                        (
+                            Concern::QuantumVulnerable(Algorithm::Dsa),
+                            "no longer approved for new signatures (FIPS 186-5)",
+                        ) => DSA_DATES,
+                        (
+                            Concern::QuantumVulnerableVariant(_),
+                            "no longer approved for new signatures (FIPS 186-5)",
+                        ) => X931_DATES,
+                        (_, "no longer approved for key transport (SP 800-131A)") => PKCS1_DATES,
+                        (_, text) => {
+                            assert!(text.starts_with("not among"), "{family}: {text}");
+                            UNLISTED
+                        }
                     };
                     assert_eq!(dates, expected, "{family}");
                 }
@@ -860,7 +902,7 @@ mod tests {
         let listed: BTreeSet<&str> = RULES.iter().map(|rule| rule.id).collect();
         assert_eq!(reached, listed);
         assert_eq!(listed.len(), RULES.len());
-        assert_eq!(RULES.len(), 25);
+        assert_eq!(RULES.len(), 27);
     }
 
     #[test]
@@ -954,6 +996,65 @@ mod tests {
     }
 
     #[test]
+    fn a_way_of_using_rsa_that_nist_no_longer_approves_has_a_rule_of_its_own() {
+        let run = run(&[
+            call(
+                Algorithm::Rsa,
+                over(Algorithm::Sha2).with_padding(Padding::X931),
+                1,
+            ),
+            call(Algorithm::Rsa, plain().with_padding(Padding::Pkcs1), 2),
+            call(
+                Algorithm::Rsa,
+                over(Algorithm::Sha1).with_padding(Padding::X931),
+                3,
+            ),
+            call(Algorithm::Rsa, plain().with_padding(Padding::Oaep), 4),
+        ]);
+        assert_eq!(
+            said(&run),
+            [
+                (
+                    "quantum-vulnerable/rsa-x931",
+                    "SHA2withRSA-X9.31 is quantum-vulnerable."
+                ),
+                (
+                    "quantum-vulnerable/rsa-pkcs1",
+                    "RSA-PKCS1 is quantum-vulnerable."
+                ),
+                (
+                    "weak-now/sha-1",
+                    "SHA1withRSA-X9.31 is weak now: it uses SHA-1."
+                ),
+                ("quantum-vulnerable/rsa", "RSA-OAEP is quantum-vulnerable."),
+            ]
+        );
+        let rules = run["tool"]["driver"]["rules"].as_array().unwrap();
+        let help = |id: &str| {
+            let rule = rules.iter().find(|rule| rule["id"] == id).unwrap();
+            text_of(&rule["help"]["text"]).to_owned()
+        };
+        assert_eq!(
+            help("quantum-vulnerable/rsa-x931"),
+            "An RSA signature in the X9.31 format can be broken by a large quantum computer \
+             running Shor's algorithm.\n\n\
+             NIST no longer approves X9.31 for new signatures: FIPS 186-5 removed the format \
+             from the standard in 2023.\n\n\
+             What to do: Move to ML-DSA (FIPS 204) or SLH-DSA (FIPS 205)."
+        );
+        assert_eq!(
+            help("quantum-vulnerable/rsa-pkcs1"),
+            "RSA encryption with PKCS #1 v1.5 padding can be broken by a large quantum computer \
+             running Shor's algorithm.\n\n\
+             NIST no longer approves this padding for key transport: SP 800-131A disallows it \
+             after 2023. What is encrypted today can be recorded and decrypted once such a \
+             computer exists, so data that must stay secret for years is at risk now.\n\n\
+             What to do: Move to ML-KEM (FIPS 203) for key establishment and encryption, and to \
+             ML-DSA (FIPS 204) or SLH-DSA (FIPS 205) for signatures."
+        );
+    }
+
+    #[test]
     fn a_result_takes_the_rule_of_its_cause() {
         let findings = [
             call(Algorithm::Rsa, over(Algorithm::Sha1), 1),
@@ -1037,7 +1138,7 @@ mod tests {
         let run = run(&findings);
         assert_eq!(run["results"], serde_json::json!([]));
         // The rules are listed all the same, so a rule keeps its place.
-        assert_eq!(run["tool"]["driver"]["rules"].as_array().unwrap().len(), 25);
+        assert_eq!(run["tool"]["driver"]["rules"].as_array().unwrap().len(), 27);
         assert_eq!(run["tool"]["driver"]["name"], "Shorline");
         assert_eq!(
             run["tool"]["driver"]["semanticVersion"],
@@ -1091,11 +1192,11 @@ mod tests {
              ML-DSA (FIPS 204) or SLH-DSA (FIPS 205) for signatures."
         );
         // Nothing signed today is at risk from a recording.
-        let ecdsa = &run["tool"]["driver"]["rules"][18];
+        let ecdsa = &run["tool"]["driver"]["rules"][20];
         assert_eq!(ecdsa["id"], "quantum-vulnerable/ecdsa");
         assert!(!text_of(&ecdsa["help"]["text"]).contains("recorded"));
         // An algorithm NIST does not approve gets no date of its own.
-        let elgamal = &run["tool"]["driver"]["rules"][15];
+        let elgamal = &run["tool"]["driver"]["rules"][17];
         assert_eq!(elgamal["id"], "quantum-vulnerable/elgamal");
         assert_eq!(
             elgamal["help"]["text"],
@@ -1108,7 +1209,7 @@ mod tests {
              What to do: Move to ML-KEM (FIPS 203)."
         );
         // NIST's dates for the others are not DSA's.
-        let dsa = &run["tool"]["driver"]["rules"][12];
+        let dsa = &run["tool"]["driver"]["rules"][14];
         assert_eq!(dsa["id"], "quantum-vulnerable/dsa");
         assert_eq!(
             dsa["help"]["text"],

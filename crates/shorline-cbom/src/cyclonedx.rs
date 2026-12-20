@@ -191,8 +191,9 @@ pub enum WriteError {
 /// - `shorline:nist-transition`: what NIST says about the end of the
 ///   algorithm's use, on quantum-vulnerable assets only. It is the NIST
 ///   transition dates; for DSA, that NIST no longer approves it for new
-///   signatures; for ElGamal, DHIES, ECIES, ECNR and SM2, that NIST does
-///   not approve them.
+///   signatures; for RSA signatures in the X9.31 format and RSA encryption
+///   with PKCS #1 v1.5 padding, that NIST no longer approves them; for
+///   ElGamal, DHIES, ECIES, ECNR and SM2, that NIST does not approve them.
 /// - `shorline:nist-note`: when NIST retires SHA-1, on an algorithm that
 ///   uses it and is fine, such as an HMAC. A key carries none.
 /// - `shorline:confidence`: the highest confidence among the findings. A
@@ -833,8 +834,8 @@ fn padding(padding: &Padding) -> CryptoPadding {
         Padding::Oaep => CryptoPadding::Oaep,
         Padding::Pkcs5 => CryptoPadding::Pkcs5,
         Padding::Pkcs7 => CryptoPadding::Pkcs7,
-        // PSS, which CycloneDX has no value for, a free-form name, or a
-        // padding added after this writer.
+        // PSS and X9.31, which CycloneDX has no value for, a free-form
+        // name, or a padding added after this writer.
         _ => CryptoPadding::Other,
     }
 }

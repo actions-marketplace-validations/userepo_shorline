@@ -186,6 +186,7 @@ fn every_value() -> Vec<Finding> {
         Padding::Pkcs5,
         Padding::Pkcs7,
         Padding::Pss,
+        Padding::X931,
         Padding::Other("ISO10126Padding".to_owned()),
     ] {
         findings.push(aes(Parameters::default().with_padding(padding)));
@@ -239,7 +240,7 @@ fn a_document_with_every_family_passes_the_official_schema() {
 fn a_document_with_every_value_the_writer_maps_passes_the_official_schema() {
     let document = document(&every_value(), &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 37);
+    assert_eq!(document["components"].as_array().unwrap().len(), 38);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 

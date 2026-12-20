@@ -90,7 +90,7 @@ fn a_scan_with_no_result_is_valid_sarif() {
         Some(&serde_json::json!([]))
     );
     let rules = document.pointer("/runs/0/tool/driver/rules").unwrap();
-    assert_eq!(rules.as_array().unwrap().len(), 25);
+    assert_eq!(rules.as_array().unwrap().len(), 27);
 }
 
 #[test]

@@ -338,9 +338,10 @@ impl Algorithm {
     /// What the family does at `parameters` when a call site does not say;
     /// `None` when the family can do several things.
     ///
-    /// - RSA encrypts, unless the parameters name a digest or PSS padding,
-    ///   which only a signature has. A call that signs with RSA and names
-    ///   neither says so through [`Finding::primitive`](crate::Finding::primitive).
+    /// - RSA encrypts, unless the parameters name a digest, or PSS or X9.31
+    ///   as the padding, which only a signature has. A call that signs with
+    ///   RSA and names none of them says so through
+    ///   [`Finding::primitive`](crate::Finding::primitive).
     /// - SM2 with a KDF encrypts, and SM2 with a digest and no KDF signs.
     /// - A block cipher in an authenticated mode, such as GCM, is
     ///   authenticated encryption. So is ChaCha20 with Poly1305.
@@ -352,7 +353,8 @@ impl Algorithm {
         let mode = parameters.mode.as_ref();
         match self {
             Self::Rsa
-                if parameters.digest.is_some() || parameters.padding == Some(Padding::Pss) =>
+                if parameters.digest.is_some()
+                    || matches!(parameters.padding, Some(Padding::Pss | Padding::X931)) =>
             {
                 Some(Primitive::Signature)
             }
@@ -686,6 +688,8 @@ pub enum Padding {
     Pkcs7,
     /// The probabilistic signature scheme.
     Pss,
+    /// The signature format of ANSI X9.31.
+    X931,
     /// A padding this model has no name for, by the name the source gave it.
     Other(String),
 }
@@ -699,6 +703,7 @@ impl fmt::Display for Padding {
             Self::Pkcs5 => "PKCS5",
             Self::Pkcs7 => "PKCS7",
             Self::Pss => "PSS",
+            Self::X931 => "X9.31",
             Self::Other(name) => name,
         })
     }
@@ -1065,11 +1070,14 @@ mod tests {
             Algorithm::Rsa.default_primitive(&sha256),
             Some(Primitive::Signature)
         );
-        let pss = Parameters::default().with_padding(Padding::Pss);
-        assert_eq!(
-            Algorithm::Rsa.default_primitive(&pss),
-            Some(Primitive::Signature)
-        );
+        for format in [Padding::Pss, Padding::X931] {
+            let signed = Parameters::default().with_padding(format);
+            assert_eq!(
+                Algorithm::Rsa.default_primitive(&signed),
+                Some(Primitive::Signature),
+                "{signed:?}"
+            );
+        }
         let oaep = Parameters::default().with_padding(Padding::Oaep);
         assert_eq!(
             Algorithm::Rsa.default_primitive(&oaep),

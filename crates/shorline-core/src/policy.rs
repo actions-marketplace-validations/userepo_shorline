@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::algorithm::{Algorithm, KeyDerivation, Parameters};
+use crate::algorithm::{Algorithm, KeyDerivation, Padding, Parameters};
 use crate::finding::{Finding, FindingKind};
 use crate::protocol::Protocol;
 
@@ -27,6 +27,10 @@ pub enum Verdict {
 
 /// The dates NIST IR 8547 gives the quantum-vulnerable algorithms it lists.
 const TRANSITION_DATES: &str = "deprecated after 2030, disallowed after 2035 (NIST IR 8547)";
+
+/// What FIPS 186-5 means for DSA, which it keeps only to verify signatures
+/// that exist, and for X9.31 signatures, which it removed.
+const NO_NEW_SIGNATURES: &str = "no longer approved for new signatures (FIPS 186-5)";
 
 /// What NIST's notice of December 2022 says of SHA-1, in all applications.
 /// It leaves one use open after that: handling data protected before.
@@ -284,7 +288,10 @@ impl Policy {
             | Algorithm::Dhies
             | Algorithm::ElGamal => Some(match parameters.key_size {
                 Some(bits) if bits < self.min_modulus_bits => Concern::ShortKey,
-                _ => Concern::QuantumVulnerable(algorithm.clone()),
+                _ => match withdrawn_variant(algorithm, parameters) {
+                    Some(variant) => Concern::QuantumVulnerableVariant(variant),
+                    None => Concern::QuantumVulnerable(algorithm.clone()),
+                },
             }),
             Algorithm::Ec
             | Algorithm::Ecdsa
@@ -318,6 +325,21 @@ impl Policy {
             | Algorithm::SlhDsa
             | Algorithm::Other(_) => None,
         }
+    }
+}
+
+/// The way of using `algorithm` that `parameters` describe, where NIST says
+/// by name that it no longer approves it.
+///
+/// PKCS #1 v1.5 padding is approved for signatures, so with a hash, which
+/// only a signature has, it is no such variant.
+fn withdrawn_variant(algorithm: &Algorithm, parameters: &Parameters) -> Option<Variant> {
+    match (algorithm, &parameters.padding) {
+        (Algorithm::Rsa, Some(Padding::X931)) => Some(Variant::X931Signature),
+        (Algorithm::Rsa, Some(Padding::Pkcs1)) if parameters.digest.is_none() => {
+            Some(Variant::Pkcs1Encryption)
+        }
+        _ => None,
     }
 }
 
@@ -374,6 +396,19 @@ fn is_retired(protocol: &Protocol) -> bool {
     }
 }
 
+/// A way of using RSA that NIST names as one it no longer approves, though
+/// it approves RSA itself until its transition dates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Variant {
+    /// An RSA signature in the format of ANSI X9.31, which FIPS 186-5
+    /// removed.
+    X931Signature,
+    /// RSA encryption with PKCS #1 v1.5 padding, which SP 800-131A disallows
+    /// for key transport. The same padding in a signature is approved.
+    Pkcs1Encryption,
+}
+
 /// Why a use of cryptography needs attention.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -385,7 +420,13 @@ pub enum Concern {
     /// The key's modulus is shorter than [`Policy::min_modulus_bits`].
     ShortKey,
     /// A quantum computer breaks this algorithm, the one in use.
+    ///
+    /// RSA used in one of the ways [`Variant`] lists is
+    /// [`Concern::QuantumVulnerableVariant`] instead.
     QuantumVulnerable(Algorithm),
+    /// A quantum computer breaks the algorithm in use, and NIST no longer
+    /// approves this way of using it.
+    QuantumVulnerableVariant(Variant),
     /// This version of a protocol is retired.
     RetiredProtocol(Protocol),
 }
@@ -396,14 +437,17 @@ impl Concern {
     pub fn verdict(&self) -> Verdict {
         match self {
             Self::Weak(_) | Self::ShortKey | Self::RetiredProtocol(_) => Verdict::WeakNow,
-            Self::QuantumVulnerable(_) => Verdict::QuantumVulnerable,
+            Self::QuantumVulnerable(_) | Self::QuantumVulnerableVariant(_) => {
+                Verdict::QuantumVulnerable
+            }
         }
     }
 
     /// What NIST says about the end of the algorithm's use.
     ///
     /// It is `None` unless the concern is [`Concern::QuantumVulnerable`] and
-    /// holds a family that [`Policy`] rates so. A short key or a broken hash
+    /// holds a family that [`Policy`] rates so, or is
+    /// [`Concern::QuantumVulnerableVariant`]. A short key or a broken hash
     /// gets none, whatever the algorithm.
     ///
     /// NIST IR 8547 lists the quantum-vulnerable algorithms NIST approves
@@ -411,7 +455,8 @@ impl Concern {
     /// dates, and the text says that NIST does not approve it. That holds
     /// for ElGamal, DHIES, ECIES, ECNR and SM2. DSA has no dates either:
     /// since FIPS 186-5, NIST approves it only for verifying signatures that
-    /// exist.
+    /// exist. Nor has a [`Variant`]: the text says that NIST no longer
+    /// approves it.
     ///
     /// # Examples
     ///
@@ -432,8 +477,15 @@ impl Concern {
     /// ```
     #[must_use]
     pub fn nist_transition(&self) -> Option<&'static str> {
-        let Self::QuantumVulnerable(algorithm) = self else {
-            return None;
+        let algorithm = match self {
+            Self::QuantumVulnerable(algorithm) => algorithm,
+            Self::QuantumVulnerableVariant(Variant::X931Signature) => {
+                return Some(NO_NEW_SIGNATURES);
+            }
+            Self::QuantumVulnerableVariant(Variant::Pkcs1Encryption) => {
+                return Some("no longer approved for key transport (SP 800-131A)");
+            }
+            Self::Weak(_) | Self::ShortKey | Self::RetiredProtocol(_) => return None,
         };
         // Every algorithm is named, so that a new one cannot get a text
         // nobody chose for it.
@@ -448,7 +500,7 @@ impl Concern {
             | Algorithm::EdDsa
             | Algorithm::Ecdh
             | Algorithm::Ecmqv => Some(TRANSITION_DATES),
-            Algorithm::Dsa => Some("no longer approved for new signatures (FIPS 186-5)"),
+            Algorithm::Dsa => Some(NO_NEW_SIGNATURES),
             // The tables are complete, and these are not in them.
             Algorithm::ElGamal
             | Algorithm::Dhies
@@ -1028,6 +1080,78 @@ mod tests {
             policy.verdict(Some(&Algorithm::Poly1305), &plain),
             Verdict::Fine
         );
+    }
+
+    #[test]
+    fn a_way_of_using_rsa_that_nist_no_longer_approves_gets_no_dates() {
+        let policy = Policy::default();
+        let padded = |padding| Parameters::default().with_padding(padding);
+        let over = |hash, padding| padded(padding).with_digest(Digest::new(hash));
+        let rsa = |parameters: &Parameters| policy.concern(&Algorithm::Rsa, parameters);
+
+        // X9.31 with its hash, and with one that could not be read.
+        for x931 in [
+            over(Algorithm::Sha2, Padding::X931),
+            padded(Padding::X931),
+            padded(Padding::X931).with_key_size(2048),
+        ] {
+            let concern = rsa(&x931).unwrap();
+            assert_eq!(
+                concern,
+                Concern::QuantumVulnerableVariant(Variant::X931Signature)
+            );
+            assert_eq!(concern.verdict(), Verdict::QuantumVulnerable);
+            assert_eq!(
+                concern.nist_transition(),
+                Some("no longer approved for new signatures (FIPS 186-5)")
+            );
+        }
+        let pkcs1 = rsa(&padded(Padding::Pkcs1)).unwrap();
+        assert_eq!(
+            pkcs1,
+            Concern::QuantumVulnerableVariant(Variant::Pkcs1Encryption)
+        );
+        assert_eq!(pkcs1.verdict(), Verdict::QuantumVulnerable);
+        assert_eq!(
+            pkcs1.nist_transition(),
+            Some("no longer approved for key transport (SP 800-131A)")
+        );
+
+        // PKCS #1 v1.5 padding is approved in a signature, and NIST names
+        // none of the others.
+        for other in [
+            over(Algorithm::Sha2, Padding::Pkcs1),
+            over(Algorithm::Sha2, Padding::Pss),
+            over(Algorithm::Sha2, Padding::Other("ISO9796-2".to_owned())),
+            padded(Padding::Oaep),
+            padded(Padding::NoPadding),
+            Parameters::default(),
+        ] {
+            let concern = rsa(&other);
+            assert_eq!(
+                concern,
+                Some(Concern::QuantumVulnerable(Algorithm::Rsa)),
+                "{other:?}"
+            );
+        }
+        // The same padding on another algorithm is no variant of RSA.
+        for padding in [Padding::X931, Padding::Pkcs1] {
+            assert_eq!(
+                policy.concern(&Algorithm::ElGamal, &padded(padding)),
+                Some(Concern::QuantumVulnerable(Algorithm::ElGamal))
+            );
+        }
+        // A broken hash and a short key come first.
+        assert_eq!(
+            rsa(&over(Algorithm::Sha1, Padding::X931)),
+            Some(Concern::Weak(Algorithm::Sha1))
+        );
+        for padding in [Padding::X931, Padding::Pkcs1] {
+            assert_eq!(
+                rsa(&padded(padding).with_key_size(1024)),
+                Some(Concern::ShortKey)
+            );
+        }
     }
 
     #[test]
