@@ -162,11 +162,11 @@ fn findings_group_into_one_component_per_asset() {
             "java/jca/cipher",
             "src/Legacy.java",
             3,
-            Some(Algorithm::Other("Blowfish/CBC/PKCS5Padding".to_owned())),
+            Some(Algorithm::Other("TWOFISH/CBC/PKCS5PADDING".to_owned())),
         )
         .with_functions(ciphering)
         .with_symbol("Cipher.getInstance")
-        .with_snippet("Cipher.getInstance(\"Blowfish/CBC/PKCS5Padding\")"),
+        .with_snippet("Cipher.getInstance(\"Twofish/CBC/PKCS5Padding\")"),
     ];
     let options = BomOptions::default()
         .with_component_name("payments-service")

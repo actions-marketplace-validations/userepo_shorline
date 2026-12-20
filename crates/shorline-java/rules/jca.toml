@@ -29,6 +29,8 @@
 #   curve_argument      which argument names the curve, counted from 0
 #   key_size_argument   which argument gives the key size or digest length;
 #                       it wins over a size the algorithm's name fixes
+#   truncated_from      512, for SHA-512 cut down to that size; with
+#                       `key_size_argument` only
 #   key_bytes_argument  which argument holds the bytes of the key; with
 #                       `kind = "key-material"` only
 #   key_length_argument which argument says how many of those bytes the key

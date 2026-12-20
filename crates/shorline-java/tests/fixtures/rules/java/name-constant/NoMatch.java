@@ -9,7 +9,11 @@ final class NotNames {
     static final String SHORT_HASH = "SHA";
 
     static final String GREETING = "hello";
-    static final String UNFAMILIAR = "Blowfish/CBC/PKCS5Padding";
+    static final String UNFAMILIAR = "Twofish/CBC/PKCS5Padding";
+    static final String EDITOR = "IDEA";
+    static final String PLUGINS = "idea/plugins";
+    static final String IMAGES = "blowfish/images";
+    static final String KEYS = "aes/keys";
     static final int SIZE = 2048;
     static final Object NOT_TEXT = "AES";
     static String changeable = "AES";

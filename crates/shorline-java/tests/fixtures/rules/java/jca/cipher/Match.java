@@ -65,8 +65,12 @@ final class SealedBox {
         return Cipher.getInstance("AES/SIC/NoPadding", "BC");
     }
 
-    Cipher unfamiliar() throws GeneralSecurityException {
+    Cipher forOldBackups() throws GeneralSecurityException {
         return Cipher.getInstance("Blowfish/CBC/PKCS5Padding");
+    }
+
+    Cipher unfamiliar() throws GeneralSecurityException {
+        return Cipher.getInstance("Twofish/CBC/PKCS5Padding", "BC");
     }
 
     Cipher unfamiliarPasswordScheme() throws GeneralSecurityException {

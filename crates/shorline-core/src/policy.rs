@@ -15,7 +15,9 @@ pub enum Verdict {
     /// Safe against known classical and quantum attacks.
     Fine,
     /// The analyzer could not tell which algorithm is used, or the code
-    /// names a protocol, such as TLS 1.2, that does not say.
+    /// names a protocol, such as TLS 1.2, that does not say. Or it could
+    /// tell, and the algorithm has no rating here: one with no family, such
+    /// as RIPEMD-160, or a SHA-512 cut down to too short a length.
     Unknown,
     /// Breakable by a quantum computer running Shor's algorithm.
     QuantumVulnerable,
@@ -115,6 +117,10 @@ impl Policy {
     ///
     /// Integrated encryption that encrypts with a cipher that is
     /// [`Verdict::WeakNow`] alone, such as 3DES, is too.
+    ///
+    /// SHA-512 cut down to fewer than 224 bits is [`Verdict::Unknown`] as a
+    /// hash of its own: it gives less than 112 bits of security against
+    /// collisions.
     #[must_use]
     pub fn verdict(&self, algorithm: Option<&Algorithm>, parameters: &Parameters) -> Verdict {
         let Some(algorithm) = algorithm else {
@@ -128,6 +134,7 @@ impl Policy {
             {
                 Verdict::Unknown
             }
+            (None, Algorithm::Sha2) if is_cut_short(parameters) => Verdict::Unknown,
             (None, _) => Verdict::Fine,
         }
     }
@@ -262,6 +269,13 @@ impl Policy {
             | Algorithm::Des
             | Algorithm::TripleDes
             | Algorithm::Rc2
+            | Algorithm::Blowfish
+            | Algorithm::Cast5
+            | Algorithm::Idea
+            | Algorithm::Skipjack
+            | Algorithm::Tea
+            | Algorithm::Xtea
+            | Algorithm::Rc5
             | Algorithm::Rc4 => Some(Concern::Weak(algorithm.clone())),
             Algorithm::Rsa
             | Algorithm::Dsa
@@ -313,6 +327,13 @@ fn has_known_hash(parameters: &Parameters) -> bool {
         .digest
         .as_ref()
         .is_some_and(|digest| !matches!(digest.algorithm, Algorithm::Other(_)))
+}
+
+/// Whether `parameters` are of a hash cut down to a length that gives less
+/// than 112 bits of security against collisions. A length that is not known
+/// is not taken for a short one.
+fn is_cut_short(parameters: &Parameters) -> bool {
+    parameters.truncated_from.is_some() && parameters.key_size.is_some_and(|bits| bits < 224)
 }
 
 /// Whether collisions in its hash do `algorithm` no harm.
@@ -444,6 +465,13 @@ impl Concern {
             | Algorithm::Des
             | Algorithm::TripleDes
             | Algorithm::Rc2
+            | Algorithm::Blowfish
+            | Algorithm::Cast5
+            | Algorithm::Idea
+            | Algorithm::Skipjack
+            | Algorithm::Tea
+            | Algorithm::Xtea
+            | Algorithm::Rc5
             | Algorithm::Rc4
             | Algorithm::Sha2
             | Algorithm::Sha3
@@ -940,6 +968,7 @@ mod tests {
                 Algorithm::TripleDes,
                 Algorithm::Des,
                 Algorithm::Rc2,
+                Algorithm::Blowfish,
                 Algorithm::Rc4,
             ] {
                 let weak = Parameters::default().with_cipher(cipher.clone());
@@ -998,6 +1027,68 @@ mod tests {
         assert_eq!(
             policy.verdict(Some(&Algorithm::Poly1305), &plain),
             Verdict::Fine
+        );
+    }
+
+    #[test]
+    fn a_cipher_with_a_64_bit_block_is_weak_now_in_every_use() {
+        let policy = Policy::default();
+        let plain = Parameters::default;
+        for cipher in [
+            Algorithm::Blowfish,
+            Algorithm::Cast5,
+            Algorithm::Idea,
+            Algorithm::Skipjack,
+            Algorithm::Tea,
+            Algorithm::Xtea,
+            Algorithm::Rc5,
+        ] {
+            // A longer key or another mode leaves the block as short.
+            for parameters in [
+                plain(),
+                plain().with_key_size(256),
+                plain().with_mode(Mode::Ctr),
+                plain().with_mode(Mode::Cmac),
+            ] {
+                let concern = policy.concern(&cipher, &parameters);
+                assert_eq!(concern, Some(Concern::Weak(cipher.clone())), "{cipher}");
+                assert_eq!(concern.unwrap().nist_transition(), None, "{cipher}");
+            }
+        }
+        // RC5-64 has a 128-bit block, and no family.
+        let rc5_64 = Algorithm::Other("RC5-64".to_owned());
+        assert_eq!(policy.verdict(Some(&rc5_64), &plain()), Verdict::Unknown);
+    }
+
+    #[test]
+    fn a_sha_512_cut_short_is_unknown_as_a_hash_alone() {
+        let policy = Policy::default();
+        let cut = |bits: Option<u32>| Parameters {
+            key_size: bits,
+            truncated_from: Some(512),
+            ..Parameters::default()
+        };
+        for (bits, verdict) in [
+            (Some(128), Verdict::Unknown),
+            (Some(223), Verdict::Unknown),
+            (Some(224), Verdict::Fine),
+            (Some(256), Verdict::Fine),
+            (None, Verdict::Fine),
+        ] {
+            assert_eq!(
+                policy.verdict(Some(&Algorithm::Sha2), &cut(bits)),
+                verdict,
+                "{bits:?}"
+            );
+        }
+        // In a scheme, the scheme's own verdict stands.
+        let mut digest = Digest::new(Algorithm::Sha2).with_bits(128);
+        digest.truncated_from = Some(512);
+        let over = Parameters::default().with_digest(digest);
+        assert_eq!(policy.verdict(Some(&Algorithm::Hmac), &over), Verdict::Fine);
+        assert_eq!(
+            policy.verdict(Some(&Algorithm::Rsa), &over),
+            Verdict::QuantumVulnerable
         );
     }
 
@@ -1099,7 +1190,7 @@ mod tests {
         );
         assert_eq!(
             policy.verdict(
-                Some(&Algorithm::Other("Blowfish".to_owned())),
+                Some(&Algorithm::Other("Twofish".to_owned())),
                 &Parameters::default()
             ),
             Verdict::Unknown

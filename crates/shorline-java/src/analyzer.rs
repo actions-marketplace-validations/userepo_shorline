@@ -212,6 +212,18 @@ struct RuleNames {
     engine_families: Vec<(Algorithm, Algorithm)>,
 }
 
+/// Checks the length `rule` says its hash is cut down from, where `fixed`
+/// is the algorithm it names. As in the name table, only SHA-512 is cut.
+fn check_cut(rule: &Rule, fixed: Option<&Named>) -> Result<(), String> {
+    let is_sha2 = fixed.is_some_and(|named| named.algorithm == Algorithm::Sha2);
+    match rule.truncated_from {
+        Some(from) if !is_sha2 || from != 512 => Err(format!(
+            "`truncated_from = {from}` is not SHA-2 cut down from SHA-512"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Code a rule might match: a call made on something, or a constructor.
 #[derive(Clone, Copy)]
 struct Candidate<'tree> {
@@ -376,20 +388,22 @@ impl Analyzer {
                     engine.algorithm
                 )));
             }
+            let fixed = match &rule.algorithm {
+                // A fixed name fails only when the table lacks it.
+                AlgorithmSource::Fixed(name) => Some(meaning(name).map_err(|_| {
+                    fault(format!(
+                        "algorithm `{name}` is not in the name table; a name with no \
+                         family goes in `unrated`"
+                    ))
+                })?),
+                AlgorithmSource::Unrated(name) => Some(unrated(name)?),
+                AlgorithmSource::Argument { .. }
+                | AlgorithmSource::Engine
+                | AlgorithmSource::Protocol(_) => None,
+            };
+            check_cut(rule, fixed.as_ref()).map_err(fault)?;
             rule_names.push(RuleNames {
-                fixed: match &rule.algorithm {
-                    // A fixed name fails only when the table lacks it.
-                    AlgorithmSource::Fixed(name) => Some(meaning(name).map_err(|_| {
-                        fault(format!(
-                            "algorithm `{name}` is not in the name table; a name with no \
-                             family goes in `unrated`"
-                        ))
-                    })?),
-                    AlgorithmSource::Unrated(name) => Some(unrated(name)?),
-                    AlgorithmSource::Argument { .. }
-                    | AlgorithmSource::Engine
-                    | AlgorithmSource::Protocol(_) => None,
-                },
+                fixed,
                 default_engine,
                 default_digest,
                 engine_families,
@@ -997,12 +1011,13 @@ impl<'tree> File<'_, 'tree> {
             parameters.curve = Some(self.analyzer.names.curve(&written));
         }
         // A size the code passes wins over one the name fixes, and one it
-        // passes but that cannot be read leaves the size unknown.
+        // passes but that cannot be read leaves the size unknown. What the
+        // size is cut down from is then for the rule to say.
         if let Some(index) = rule.key_size_argument
             && let Some(given) = argument(arguments, index)
         {
             parameters.key_size = self.number(given);
-            parameters.truncated_from = None;
+            parameters.truncated_from = rule.truncated_from;
         }
         if let Some(mode) = &rule.mode {
             parameters.mode = Some(mode.clone());
@@ -3450,7 +3465,7 @@ mod tests {
                     "java/bc/nist-named-curves",
                     "java/bc/ec-named-curve-table",
                     "java/bc/jce-ec-named-curve-table",
-                    "java/bc/scrypt",
+                    "java/bc/ed25519-sign",
                 ][..]
             )
         );
@@ -3468,9 +3483,9 @@ mod tests {
         );
         assert_eq!(
             ids.get(ids.len().saturating_sub(2)..),
-            Some(&["java/bc/ripemd160-digest", "java/name-constant"][..])
+            Some(&["java/bc/blake2s-digest", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 143);
+        assert_eq!(ids.len(), 175);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.
@@ -5004,7 +5019,7 @@ class A {
         g.initialize(2048);
     }
     void unfamiliarName() throws Exception {
-        KeyGenerator g = KeyGenerator.getInstance("Blowfish");
+        KeyGenerator g = KeyGenerator.getInstance("Twofish");
         g.init(128);
     }
     void otherMethod() throws Exception {
@@ -5024,7 +5039,7 @@ class A {
         assert_eq!(
             names_seen(source),
             [
-                "RSA", "RSA", "RSA", "DSA", "RSA", "unknown", "BLOWFISH", "AES", "AES", "RSA"
+                "RSA", "RSA", "RSA", "DSA", "RSA", "unknown", "TWOFISH", "AES", "AES", "RSA"
             ]
         );
     }
@@ -5743,7 +5758,13 @@ class A {
             " DH ",
             "Sha",
             "hello",
-            "Blowfish",
+            "Twofish",
+            "IDEA",
+            "tea",
+            "RC5",
+            "idea/plugins",
+            "blowfish/images",
+            "AES/GCM",
             "SHA256withNOTHING",
             "PSS",
             "DSS",
@@ -5754,7 +5775,14 @@ class A {
             assert_eq!(names_seen(&source), Vec::<String>::new(), "{value}");
         }
         // The spellings that mean only the algorithm are reported.
-        for value in ["RSAEncryption", "DiffieHellman", "SHA1", "ECDSA"] {
+        for value in [
+            "RSAEncryption",
+            "DiffieHellman",
+            "SHA1",
+            "ECDSA",
+            "Blowfish",
+            "IDEA/CBC/PKCS5Padding",
+        ] {
             let source = format!("class A {{ static final String NAME = \"{value}\"; }}\n");
             assert_eq!(names_seen(&source).len(), 1, "{value}");
         }
@@ -5911,12 +5939,12 @@ class A {
             [[new]]
             id = "test/made-up"
             classes = ["org.example.Thing"]
-            algorithm = "Blowfish"
+            algorithm = "Twofish"
         "#;
         let error = Analyzer::with_tables(rules, crate::NAMES).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "rule `test/made-up`: algorithm `Blowfish` is not in the name table; \
+            "rule `test/made-up`: algorithm `Twofish` is not in the name table; \
              a name with no family goes in `unrated`"
         );
 
@@ -5925,21 +5953,21 @@ class A {
             id = "test/made-up"
             classes = ["org.example.Thing"]
             engine_argument = 0
-            engine_family = { ECDH = "Blowfish" }
+            engine_family = { ECDH = "Twofish" }
         "#;
         let error = Analyzer::with_tables(scheme, crate::NAMES).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "rule `test/made-up`: algorithm `Blowfish` is not in the name table"
+            "rule `test/made-up`: algorithm `Twofish` is not in the name table"
         );
-        let hashed = scheme.replace("\"Blowfish\"", "\"ECIESwithSHA256\"");
+        let hashed = scheme.replace("\"Twofish\"", "\"ECIESwithSHA256\"");
         let error = Analyzer::with_tables(&hashed, crate::NAMES).unwrap_err();
         assert_eq!(
             error.to_string(),
             "rule `test/made-up`: scheme `ECIESwithSHA256` names more than a family"
         );
         let unlisted = scheme.replace(
-            "\"Blowfish\" }",
+            "\"Twofish\" }",
             "\"ECIES\" }\n            default_engine = \"DH\"",
         );
         let error = Analyzer::with_tables(&unlisted, crate::NAMES).unwrap_err();
@@ -5955,13 +5983,38 @@ class A {
             id = "test/made-up"
             classes = ["org.example.Thing"]
             engine_argument = 0
-            default_engine = "Blowfish"
+            default_engine = "Twofish"
         "#;
         let error = Analyzer::with_tables(default, crate::NAMES).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "rule `test/made-up`: algorithm `Blowfish` is not in the name table"
+            "rule `test/made-up`: algorithm `Twofish` is not in the name table"
         );
+    }
+
+    #[test]
+    fn a_rule_cuts_down_only_sha_512() {
+        let rules = |algorithm: &str, from: u32| {
+            format!(
+                "[[new]]\nid = \"test/cut\"\nclasses = [\"org.example.Cut\"]\n\
+                 {algorithm}\nkey_size_argument = 0\ntruncated_from = {from}\n"
+            )
+        };
+        let sha2 = "algorithm = \"SHA-512/256\"";
+        assert!(Analyzer::with_tables(&rules(sha2, 512), crate::NAMES).is_ok());
+        for (algorithm, from) in [
+            (sha2, 521),
+            ("algorithm = \"SHA3-512\"", 512),
+            ("unrated = \"ODD\"", 512),
+        ] {
+            let error = Analyzer::with_tables(&rules(algorithm, from), crate::NAMES).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "rule `test/cut`: `truncated_from = {from}` is not SHA-2 cut down from SHA-512"
+                )
+            );
+        }
     }
 
     #[test]
@@ -6405,7 +6458,7 @@ class A {
     new GCMSIVBlockCipher();
     new GCMSIVBlockCipher(new DESedeEngine());
     new GCMSIVBlockCipher(engine);
-    new GCMSIVBlockCipher(new BlowfishEngine());
+    new GCMSIVBlockCipher(new CamelliaEngine());
 }} }}
 "
         );
@@ -6423,7 +6476,7 @@ class A {
     fn an_inline_engine_no_rule_names_leaves_a_finding_with_no_algorithm() {
         let source = format!(
             "{BC}class A {{ void a(BlockCipher engine, Engines engines) {{
-    new CBCBlockCipher(new BlowfishEngine());
+    new CBCBlockCipher(new SerpentEngine());
     new CMac((BlockCipher) (TwofishEngine.newInstance()));
     new GCMBlockCipher(new BlockCipher() {{ }});
     new GMac(new GCMBlockCipher(new CamelliaEngine()));
@@ -6462,7 +6515,7 @@ class A {
         }
         assert_eq!(
             scan.findings.first().and_then(|f| f.snippet.as_deref()),
-            Some("new CBCBlockCipher(new BlowfishEngine())")
+            Some("new CBCBlockCipher(new SerpentEngine())")
         );
     }
 
@@ -6537,6 +6590,29 @@ class A {
             .map(Finding::variant_name)
             .collect();
         assert_eq!(names, ["SHA-512/256", "SHA-384"]);
+
+        // `SHA512tDigest` says what the size is cut down from.
+        let source = format!(
+            "{BC}class A {{ void a(int bits) {{
+        new SHA512tDigest(256);
+        new SHA512tDigest(224);
+        new SHA512tDigest(bits);
+        new HMac(new SHA512tDigest(256));
+        new RSADigestSigner(new SHA384Digest());
+    }}
+}}
+"
+        );
+        assert_eq!(
+            names_seen(&source),
+            [
+                "SHA-512/256",
+                "SHA-512/224",
+                "SHA-512/t",
+                "HMAC-SHA512/256",
+                "SHA384withRSA"
+            ]
+        );
     }
 
     #[test]
@@ -7240,7 +7316,7 @@ class A {
 class A {
     void a(String name) {
         new SecretKeySpec(new byte[32], name);
-        new SecretKeySpec(new byte[32], "Blowfish");
+        new SecretKeySpec(new byte[32], "Twofish");
     }
 }
 "#;
@@ -7248,7 +7324,7 @@ class A {
             keys(source),
             [
                 ("unknown".to_owned(), Confidence::Medium, Some(256)),
-                key("BLOWFISH", Some(256)),
+                key("TWOFISH", Some(256)),
             ]
         );
     }

@@ -74,6 +74,21 @@ pub enum Algorithm {
     Des,
     /// The RC2 block cipher.
     Rc2,
+    /// The Blowfish block cipher.
+    Blowfish,
+    /// The CAST5 block cipher, also called CAST-128.
+    Cast5,
+    /// The IDEA block cipher.
+    Idea,
+    /// The Skipjack block cipher.
+    Skipjack,
+    /// The TEA block cipher.
+    Tea,
+    /// The XTEA block cipher, TEA's successor.
+    Xtea,
+    /// The RC5 block cipher with its usual 64-bit block, RC5-32. With a
+    /// 128-bit block, as RC5-64, it is another cipher, with no family here.
+    Rc5,
     /// The RC4 stream cipher.
     Rc4,
     /// The ChaCha20 stream cipher.
@@ -149,6 +164,13 @@ impl Algorithm {
             Self::TripleDes,
             Self::Des,
             Self::Rc2,
+            Self::Blowfish,
+            Self::Cast5,
+            Self::Idea,
+            Self::Skipjack,
+            Self::Tea,
+            Self::Xtea,
+            Self::Rc5,
             Self::Rc4,
             Self::ChaCha20,
             Self::Hmac,
@@ -336,16 +358,21 @@ impl Algorithm {
             }
             Self::Sm2 if parameters.kdf.is_some() => Some(Primitive::Pke),
             Self::Sm2 if parameters.digest.is_some() => Some(Primitive::Signature),
-            Self::Aes | Self::TripleDes | Self::Des | Self::Rc2
-                if mode.is_some_and(is_authenticated) =>
-            {
-                Some(Primitive::Ae)
-            }
-            Self::Aes | Self::TripleDes | Self::Des | Self::Rc2
-                if matches!(mode, Some(Mode::Cmac | Mode::Gmac)) =>
-            {
-                Some(Primitive::Mac)
-            }
+            Self::Aes
+            | Self::TripleDes
+            | Self::Des
+            | Self::Rc2
+            | Self::Blowfish
+            | Self::Cast5
+            | Self::Idea
+            | Self::Skipjack
+            | Self::Tea
+            | Self::Xtea
+            | Self::Rc5 => Some(match mode {
+                Some(mode) if is_authenticated(mode) => Primitive::Ae,
+                Some(Mode::Cmac | Mode::Gmac) => Primitive::Mac,
+                _ => Primitive::BlockCipher,
+            }),
             Self::ChaCha20 if mode.is_some_and(is_poly1305) => Some(Primitive::Ae),
             Self::Rsa | Self::ElGamal | Self::Ecies | Self::Dhies => Some(Primitive::Pke),
             Self::Dsa | Self::Ecdsa | Self::EdDsa | Self::Ecnr | Self::MlDsa | Self::SlhDsa => {
@@ -355,7 +382,6 @@ impl Algorithm {
             Self::Md2 | Self::Md4 | Self::Md5 | Self::Sha1 | Self::Sha2 | Self::Sha3 => {
                 Some(Primitive::Hash)
             }
-            Self::Aes | Self::TripleDes | Self::Des | Self::Rc2 => Some(Primitive::BlockCipher),
             Self::Rc4 | Self::ChaCha20 => Some(Primitive::StreamCipher),
             Self::Hmac | Self::Poly1305 => Some(Primitive::Mac),
             Self::Hkdf
@@ -404,6 +430,13 @@ impl fmt::Display for Algorithm {
             Self::TripleDes => "3DES",
             Self::Des => "DES",
             Self::Rc2 => "RC2",
+            Self::Blowfish => "Blowfish",
+            Self::Cast5 => "CAST5",
+            Self::Idea => "IDEA",
+            Self::Skipjack => "Skipjack",
+            Self::Tea => "TEA",
+            Self::Xtea => "XTEA",
+            Self::Rc5 => "RC5",
             Self::Rc4 => "RC4",
             Self::ChaCha20 => "ChaCha20",
             Self::Hmac => "HMAC",
@@ -1004,8 +1037,8 @@ mod tests {
         for family in Algorithm::families() {
             assert_eq!(family.to_string().parse::<Algorithm>(), Ok(family));
         }
-        let error = "Blowfish".parse::<Algorithm>().unwrap_err();
-        assert_eq!(error.to_string(), "unknown algorithm family `Blowfish`");
+        let error = "Twofish".parse::<Algorithm>().unwrap_err();
+        assert_eq!(error.to_string(), "unknown algorithm family `Twofish`");
     }
 
     #[test]
@@ -1044,7 +1077,7 @@ mod tests {
         );
         assert_eq!(Algorithm::Ec.default_primitive(&plain), None);
         assert_eq!(
-            Algorithm::Other("Blowfish".to_owned()).default_primitive(&plain),
+            Algorithm::Other("Twofish".to_owned()).default_primitive(&plain),
             None
         );
     }
@@ -1277,6 +1310,13 @@ mod tests {
                 Algorithm::TripleDes,
                 Algorithm::Des,
                 Algorithm::Rc2,
+                Algorithm::Blowfish,
+                Algorithm::Cast5,
+                Algorithm::Idea,
+                Algorithm::Skipjack,
+                Algorithm::Tea,
+                Algorithm::Xtea,
+                Algorithm::Rc5,
             ] {
                 assert_eq!(
                     cipher.default_primitive(&mac),
@@ -1288,6 +1328,7 @@ mod tests {
         let cmac = Parameters::default().with_mode(Mode::Cmac);
         assert_eq!(Algorithm::Aes.variant_name(&cmac), "AES-CMAC");
         assert_eq!(Algorithm::TripleDes.variant_name(&cmac), "3DES-CMAC");
+        assert_eq!(Algorithm::Blowfish.variant_name(&cmac), "Blowfish-CMAC");
         assert_eq!(
             Algorithm::Rsa.default_primitive(&cmac),
             Some(Primitive::Pke)
@@ -1307,6 +1348,13 @@ mod tests {
                 Algorithm::TripleDes,
                 Algorithm::Des,
                 Algorithm::Rc2,
+                Algorithm::Blowfish,
+                Algorithm::Cast5,
+                Algorithm::Idea,
+                Algorithm::Skipjack,
+                Algorithm::Tea,
+                Algorithm::Xtea,
+                Algorithm::Rc5,
             ] {
                 assert_eq!(
                     cipher.default_primitive(&parameters),

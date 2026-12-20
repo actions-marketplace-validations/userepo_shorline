@@ -249,6 +249,13 @@ fn rule_id(concern: &Concern) -> Option<&'static str> {
             Algorithm::TripleDes => "weak-now/3des",
             Algorithm::Rc2 => "weak-now/rc2",
             Algorithm::Rc4 => "weak-now/rc4",
+            Algorithm::Blowfish
+            | Algorithm::Cast5
+            | Algorithm::Idea
+            | Algorithm::Skipjack
+            | Algorithm::Tea
+            | Algorithm::Xtea
+            | Algorithm::Rc5 => "weak-now/64-bit-block",
             _ => return None,
         },
         Concern::QuantumVulnerable(algorithm) => match algorithm {
@@ -407,6 +414,14 @@ const RULES: &[RuleText] = &[
         "RC4",
         "RC4's keystream is biased, which has been used to recover plaintext. RFC 7465 forbids \
          it in TLS.",
+        CIPHER_INSTEAD,
+    ),
+    weak(
+        "weak-now/64-bit-block",
+        "A cipher with a 64-bit block",
+        "Blowfish, CAST5, IDEA, Skipjack, TEA, XTEA and RC5 have a 64-bit block, so a key that \
+         encrypts much data leaks plaintext (Sweet32, 2016): after about 32 GB, blocks start to \
+         repeat. NIST approves none of them for encryption.",
         CIPHER_INSTEAD,
     ),
     weak(
@@ -739,7 +754,9 @@ struct ResultProperties {
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
-    use shorline_core::{Digest, KeyDerivation, Library, Location, Parameters, Protocol, RuleId};
+    use shorline_core::{
+        Digest, KeyDerivation, Library, Location, Mode, Parameters, Protocol, RuleId,
+    };
 
     use super::*;
 
@@ -843,7 +860,7 @@ mod tests {
         let listed: BTreeSet<&str> = RULES.iter().map(|rule| rule.id).collect();
         assert_eq!(reached, listed);
         assert_eq!(listed.len(), RULES.len());
-        assert_eq!(RULES.len(), 24);
+        assert_eq!(RULES.len(), 25);
     }
 
     #[test]
@@ -895,6 +912,45 @@ mod tests {
                 .replace("diffie-hellman", "dh");
             assert_eq!(id.rsplit('/').next(), Some(slug.as_str()), "{family}");
         }
+    }
+
+    #[test]
+    fn the_ciphers_with_a_64_bit_block_share_one_rule_that_names_each() {
+        let ciphers = [
+            Algorithm::Blowfish,
+            Algorithm::Cast5,
+            Algorithm::Idea,
+            Algorithm::Skipjack,
+            Algorithm::Tea,
+            Algorithm::Xtea,
+            Algorithm::Rc5,
+        ];
+        let cmac = plain().with_mode(Mode::Cmac);
+        for cipher in &ciphers {
+            let concern = Policy::default().concern(cipher, &cmac).unwrap();
+            assert_eq!(rule_id(&concern), Some("weak-now/64-bit-block"), "{cipher}");
+            let rule = &RULES[rule_index(&concern).unwrap()];
+            let problem = &rule.background()[0];
+            // Whole words, since XTEA ends in TEA.
+            let named = problem
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| word == cipher.to_string());
+            assert!(named, "{cipher}: {problem}");
+        }
+        let run = run(&[
+            call(Algorithm::Blowfish, plain().with_mode(Mode::Cbc), 1),
+            call(Algorithm::Ecies, plain().with_cipher(Algorithm::Idea), 2),
+        ]);
+        assert_eq!(
+            said(&run),
+            [
+                ("weak-now/64-bit-block", "Blowfish-CBC is weak now."),
+                (
+                    "weak-now/64-bit-block",
+                    "ECIESwithIDEA is weak now: it uses IDEA."
+                ),
+            ]
+        );
     }
 
     #[test]
@@ -971,7 +1027,7 @@ mod tests {
         let findings = [
             call(Algorithm::Aes, plain(), 1),
             call(Algorithm::Hmac, over(Algorithm::Sha1), 2),
-            call(Algorithm::Other("Blowfish".to_owned()), plain(), 3),
+            call(Algorithm::Other("Twofish".to_owned()), plain(), 3),
             finding(FindingKind::SourceCall, "src/Keys.java", 4),
             finding(FindingKind::NameConstant, "src/Names.java", 5).with_algorithm(Algorithm::Des),
             // A key for a weak algorithm: the call that uses it alerts.
@@ -981,7 +1037,7 @@ mod tests {
         let run = run(&findings);
         assert_eq!(run["results"], serde_json::json!([]));
         // The rules are listed all the same, so a rule keeps its place.
-        assert_eq!(run["tool"]["driver"]["rules"].as_array().unwrap().len(), 24);
+        assert_eq!(run["tool"]["driver"]["rules"].as_array().unwrap().len(), 25);
         assert_eq!(run["tool"]["driver"]["name"], "Shorline");
         assert_eq!(
             run["tool"]["driver"]["semanticVersion"],
@@ -1021,7 +1077,7 @@ mod tests {
                 "{id}"
             );
         }
-        let rsa = &run["tool"]["driver"]["rules"][10];
+        let rsa = &run["tool"]["driver"]["rules"][11];
         assert_eq!(rsa["id"], "quantum-vulnerable/rsa");
         assert_eq!(rsa["name"], "RSA is quantum-vulnerable");
         assert_eq!(
@@ -1035,11 +1091,11 @@ mod tests {
              ML-DSA (FIPS 204) or SLH-DSA (FIPS 205) for signatures."
         );
         // Nothing signed today is at risk from a recording.
-        let ecdsa = &run["tool"]["driver"]["rules"][17];
+        let ecdsa = &run["tool"]["driver"]["rules"][18];
         assert_eq!(ecdsa["id"], "quantum-vulnerable/ecdsa");
         assert!(!text_of(&ecdsa["help"]["text"]).contains("recorded"));
         // An algorithm NIST does not approve gets no date of its own.
-        let elgamal = &run["tool"]["driver"]["rules"][14];
+        let elgamal = &run["tool"]["driver"]["rules"][15];
         assert_eq!(elgamal["id"], "quantum-vulnerable/elgamal");
         assert_eq!(
             elgamal["help"]["text"],
@@ -1052,7 +1108,7 @@ mod tests {
              What to do: Move to ML-KEM (FIPS 203)."
         );
         // NIST's dates for the others are not DSA's.
-        let dsa = &run["tool"]["driver"]["rules"][11];
+        let dsa = &run["tool"]["driver"]["rules"][12];
         assert_eq!(dsa["id"], "quantum-vulnerable/dsa");
         assert_eq!(
             dsa["help"]["text"],
@@ -1072,7 +1128,7 @@ mod tests {
         let help = |policy: &Policy| {
             let written = sarif(&[], policy, "", MAX_RESULTS).unwrap();
             let log: Value = serde_json::from_str(&written.document).unwrap();
-            let rule = &log["runs"][0]["tool"]["driver"]["rules"][8];
+            let rule = &log["runs"][0]["tool"]["driver"]["rules"][9];
             assert_eq!(rule["id"], "weak-now/short-key");
             text_of(&rule["help"]["text"]).to_owned()
         };
