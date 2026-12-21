@@ -17,10 +17,12 @@ A sample with no wrong call shows that precision is high. It does not show that 
 | Build | `v0.1.0-rc.5`, the released Windows binary, checked against the release's `SHA256SUMS` |
 | 0.1.0 | Not measured again. A build of the 0.1.0 source reports the same findings in all 14 projects: its CBOM, SARIF and summary files differ from those of 0.1.0-rc.5 only in the version, the serial number and the time |
 | 0.1.1 | Not measured again. It changes only what Shorline says about NIST: the text of 15 rules in the SARIF file, and the `shorline:nist-transition` property of six algorithms in the CBOM. It reports the same findings as 0.1.0 |
+| 0.2.0-rc.1 | Measured again, on code already seen, so its figures stand beside the headline and are not part of it: see [0.2.0-rc.1, measured again](#020-rc1-measured-again) |
+| 0.2.0 | Not measured again. A build of the 0.2.0 source reports the same findings as 0.2.0-rc.1 in all 14 projects: its CBOM, SARIF and summary files differ from those of 0.2.0-rc.1 only in the version, the serial number and the time |
 | Projects | 14, each at its commit in [projects.tsv](projects.tsv) |
 | Calls checked for precision | 408: 164 that alert outside test code, 134 that alert in test code, 110 rated `fine` |
 | Files read for recall | 328 outside test code, holding 380 calls |
-| Every table the script prints | [results.md](results.md), for all three builds and each project, with the SHA-256 of every file it comes from |
+| Every table the script prints | [results.md](results.md), for all four builds and each project, with the SHA-256 of every file it comes from |
 
 ### Precision
 
@@ -30,13 +32,13 @@ Alerts outside test code. In the new projects, the draw took every one.
 | --- | ---: | ---: | --- | ---: | ---: |
 | **Held-back, measured a second time: the headline** | 36 | 36 | 90.4% to 100% | 34 | 2 |
 | Reserve: Tomcat, measured for the first time | 6 | 6 | - | 5 | 0 |
-| First: seven projects whose scans led to fixes | 67 | 67 | 94.6% to 100% | 66 | 9 |
-| All new projects | 109 | 109 | 96.6% to 100% | 105 | 11 |
+| First: seven projects whose scans led to fixes | 67 | 67 | 94.6% to 100% | 66 | 8 |
+| All new projects | 109 | 109 | 96.6% to 100% | 105 | 10 |
 | Known: used while Shorline was written | 55 | 55 | 93.5% to 100% | 50 | 1 |
 
-- **Without the defaults,** 34 of 34 are correct in the held-back projects (89.8% to 100%), and 98 of 98 in all new projects (96.2% to 100%).
+- **Without the defaults,** 34 of 34 are correct in the held-back projects (89.8% to 100%), and 99 of 99 in all new projects (96.3% to 100%).
 - **With keys the source shows to be under 2048 bits counted as wrong,** all new projects have 104 of 109, or 95.4% (89.7% to 98.0%). The five are the Jenkins calls above.
-- **Two of the 11 defaults lack the mark that says so.** Both are in CAS, where Lombok writes the setter that can change the name.
+- **Two of the 10 defaults lack the mark that says so.** Both are in CAS, where Lombok writes the setter that can change the name. One finding in WildFly Elytron has the mark and is no default: in PicketBox mode, the code replaces any name a setter gave.
 - **The first labeler could not settle seven of the 36 at 0.1.0-rc.3.** The second labeler did, so these rest on that one judgment. All are RSA or DH calls in Jenkins, the five above among them. The other two, `Connection` lines 176 and 178, use a key whose size the other side of the exchange picks.
 - **Most `weak-now` alerts are plain digests.** In all new projects, 51 of the 109 alerts are `weak-now`, and 40 of those are MD2, MD5 or SHA-1 used as a plain digest. They are correct by the rules below, and a team may still dismiss some of them, such as a checksum.
 
@@ -104,6 +106,47 @@ Counts only. Every call checked for precision is labeled `correct`.
 
 An alert for RSA or ECDSA is no defect in a project: both are normal choices today. It marks what has to change before a quantum computer can break them.
 
+### 0.2.0-rc.1, measured again
+
+**The headline above stays that of 0.1.0-rc.5.** 0.2.0-rc.1 was measured on the same 14 projects at the same commits, by the rules for a project scanned again. Every project had been seen by then, and some changes in 0.2.0 were written from calls that 0.1.0-rc.5 missed in them, so no figure here is one of unseen code.
+
+| Item | Value |
+| --- | --- |
+| Build | `v0.2.0-rc.1`, the released Windows binary, checked against the release's `SHA256SUMS` and its build attestation |
+| Alerts | The same 463 results in the 14 SARIF files as at 0.1.0-rc.5, with the same messages. The rules around them differ: four are new, and 15 have new text |
+| New in the CBOMs | 21 findings that 0.1.0-rc.5 did not list, all `fine` apart from two `unknown` BLAKE2b digests: 7 Argon2, 7 PBKDF2, 3 scrypt, 2 BLAKE2b, a concatenation KDF and an HMAC. Three of them take the place of a digest listed alone at the same line, as `new PKCS5S2ParametersGenerator(new SHA256Digest())` is now PBKDF2 over SHA-256 and no longer SHA-256 |
+| Changed in the CBOMs | Six `SecretKeyFactory` calls with a PBKDF2 name, `unknown` at 0.1.0-rc.5, are `fine`. One name constant in jjwt, `EcdhKeyAlgorithm.XDH_JCA_NAME`, whose value is `XDH`, is listed as XDH and no longer as ECDH |
+| Calls checked for precision | 412. The labels of 391 were copied, since nothing about the call changed; 21 were labeled anew. Of those, 7 changed only in NIST's text in the CBOM, and one in web3j because another finding on its line changed |
+
+**Precision.** The alerts are the calls of 0.1.0-rc.5, so the draw took the same ones. Each has the label it had there, copied or given anew:
+
+| Calls | Projects | Checked | Correct | 95% interval |
+| --- | --- | ---: | ---: | --- |
+| Alert, outside test code | Held-back | 36 | 36 | 90.4% to 100% |
+| Alert, outside test code | All new | 109 | 109 | 96.6% to 100% |
+| Alert, outside test code | Known | 55 | 55 | 93.5% to 100% |
+| Alert, in test code | All new | 119 | 119 | 96.9% to 100% |
+| Rated `fine`, outside test code | Held-back | 33 | 33 | 89.6% to 100% |
+| Rated `fine`, outside test code | All new | 91 | 91 | 95.9% to 100% |
+| Rated `fine`, outside test code | Known | 23 | 23 | 85.7% to 100% |
+
+- **Two findings are marked as defaults that are none.** One is the alert in WildFly Elytron, as at 0.1.0-rc.5. The other is a call rated `fine` in NiFi: it takes `PBKDF2WithHmacSHA1` unless the key file names another hash, and the other names are in a map in the same file, so no other code can set one.
+- **Details** over all 412 calls checked: 145 right, none wrong, 267 not reported.
+
+**Recall.** In the new projects, Shorline finds 97.7% of the calls and names the algorithm of 62.9%, against 95.3% and 60.5% at 0.1.0-rc.5:
+
+| Projects | Calls | Found | Share found | 95% interval | Named | Share named | 95% interval |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | --- |
+| Held-back | 96 | 95 | 99.0% | 97.4% to 100% | 68 | 70.7% | 58.3% to 83.5% |
+| First | 182 | 178 | 97.4% | 93.8% to 100% | 111 | 60.7% | 49.3% to 71.1% |
+| All new, with Tomcat | 294 | 288 | 97.7% | 95.3% to 99.5% | 186 | 62.9% | 55.5% to 70.7% |
+| Known | 86 | 74 | 85.1% | 74.4% to 94.6% | 41 | 51.6% | 35.2% to 68.7% |
+
+- **The seven calls found in the new projects that 0.1.0-rc.5 missed** are four Argon2 calls, two BLAKE2b digests and a PBKDF2 call through BouncyCastle's class, in NiFi, Spring Security and MINA SSHD. All seven are named. Shorline reports the four Argon2 calls without their type, which the method counts as a detail.
+- **Covered APIs:** Shorline found every call that goes through an API the README of 0.2.0-rc.1 says it reads: 288 of 288 in all new projects, of which it named 186 (64.4%).
+- **Why calls were not named:** `no-rule` falls from 13 to 6 in the new projects, and from 15 to 12 in the known ones. `parameter` (94 in the new projects) and `other-file` (8) do not change.
+- **The second labeler** checked 49 calls of this build without the first labels, and agreed on all 49.
+
 ### Earlier builds
 
 Alerts outside test code, and recall. A later build reports more calls, so its rows are not over the same alerts.
@@ -123,23 +166,25 @@ At 0.1.0-rc.3, the same five Jenkins calls counted as wrong leave 27 of 32, or 8
 | 0.1.0-rc.2 | 29 | 29 |
 | 0.1.0-rc.3 | 40 | 40 |
 | 0.1.0-rc.5 | 47 | 47 |
+| 0.2.0-rc.1 | 49 | 49 |
 
 They also listed the same 42 calls in the 38 files, across all 14 projects, that both read. Some calls are in more than one build's tenth, so the rows must not be added up. The second labels for 0.1.0-rc.5 were made twice, and the second set is the one counted: see [Changes after the first scan](#changes-after-the-first-scan).
 
 ### Where each figure comes from
 
-[results.md](results.md) is what `score.py` prints for the labels in this folder and the scans of the three builds, unchanged. The tables above take from it the counts of calls checked and correct with their intervals, and the shares of recall with theirs. The script does not print the other figures. They are counted from the label files and the scans, over the rows whose `build` is `0.1.0-rc.5`:
+[results.md](results.md) is what `score.py` prints for the labels in this folder and the scans of the four builds, unchanged. The tables above take from it the counts of calls checked and correct with their intervals, and the shares of recall with theirs. The script does not print the other figures. They are counted from the label files and the scans, over the rows whose `build` is `0.1.0-rc.5`, or `0.2.0-rc.1` for the figures of that build:
 
 | Figure | How it is counted |
 | --- | --- |
 | Places in the code | The distinct paths and lines of a row's calls in `precision.tsv` |
-| Defaults, and the two with no mark | Calls whose note in `precision.tsv` starts with `default`; the two also have the words `wrong mark`. The figures without the defaults use the same interval |
+| Defaults, and the marks that are off | Calls whose note in `precision.tsv` starts with `default`; the two with no mark also have the words `wrong mark`. A finding marked as a default that is none has a note that starts with `wrong mark`. The figures without the defaults use the same interval |
 | Plain digests | `weak-now` calls whose note has the words `plain digest` |
 | Keys under 2048 bits | The five Jenkins calls named under the headline, and `UsageStatisticsTest` line 113 in test code. The figures that count them as wrong use the same interval |
 | Calls found and named, and the causes | The `found`, `named` and `cause` columns of `recall.tsv`, over the rows of kind `call`, by the role of the project |
 | Calls named only by a default | Rows of `recall.tsv` with `named` set to `yes` whose note has the word `default` |
 | What is reported for a call found but not named | The components at the call's line in the project's CBOM |
 | The six first projects without CAS | The script's weighted shares, with CAS left out |
+| What 0.2.0-rc.1 changed | The SARIF results and the CBOM components of each project at 0.1.0-rc.5 and 0.2.0-rc.1, compared by path, line and symbol. A label counts as copied when its row at 0.2.0-rc.1 meets the rule for copying under [The projects](#the-projects), and a call as newly found when its row in `recall.tsv` has `found` set to `no` at 0.1.0-rc.5 and `yes` at 0.2.0-rc.1 |
 
 ## What is measured
 
@@ -215,7 +260,7 @@ A pattern matches one directory per part, from the repository's root: `*` matche
 | `uncertain` | The labeler cannot settle it. The second labeler settles it, giving a reason if it is wrong; if neither can, it counts as wrong, with the reason `unsettled` |
 
 - **One call may give several findings,** such as the agreement, KDF and cipher of one integrated-encryption engine. Each is judged alone; only an exact repeat is a double count.
-- **Details** (key size, curve, mode, padding, digest) are scored apart: `right`, `wrong` (any detail wrong) or `none` (none reported).
+- **Details** (key size, curve, mode, padding, digest, Argon2's type) are scored apart: `right`, `wrong` (any detail wrong) or `none` (none reported).
 - **A protocol is judged by the version the code asks for,** not by what a JDK then runs: current JDKs turn retired versions off for a client, and do not limit a server by the name.
 - **The policy is not on trial.** Precision covers finding the call and applying the policy as written. The labels give the algorithm of every call checked, for anyone who disputes the policy itself.
 
@@ -226,7 +271,7 @@ A pattern matches one directory per part, from the repository's root: `*` matche
 | The code can pass several names: a local set in several branches, the two sides of `?:`, or a method that returns one of several names | Each finding is judged alone. It is `correct` when some path through the file passes that name to that call. Which path runs in practice is not the question |
 | No path passes the name to the call, such as one that is always replaced first, or one set just before a `return` or a `throw` | `wrong`, with the reason `algorithm` |
 | A default: the name the code passes unless a caller, a setter or another file sets another | `correct` by the same test: some path through the file passes that name. The note has the word `default`, and says so when every caller in the project is seen to set another name |
-| The mark itself is off: a default that nothing outside the file can change, or a finding with no mark where something can | The mark does not change the label. The note has the words `wrong mark` |
+| The mark itself is off: a default that nothing outside the file can change, or a finding with no mark where something can | The mark does not change the label. The note has the words `wrong mark`. A finding marked as a default that is none is not counted as a default, so its note starts with `wrong mark` |
 | A name the code can pass and Shorline does not report | Nothing here: a missed name is a matter for recall |
 
 - **The results count the defaults,** and also give precision without them. They rest on a weaker claim than the rest: the algorithm is the one used unless someone picks another.
@@ -278,7 +323,7 @@ Counted apart, by kind, and not in recall:
    - `other`: the rest of the files that mention `java.security.`, `javax.crypto.` or `org.bouncycastle.`, or call any `getInstance(`.
 2. **Sample:** 25 `likely` and 10 `other` files for each project, drawn by hash, or all of a group that has fewer.
 3. **Label first.** The labeler reads each file and lists every call that counts, whether Shorline has a rule for it or not. Only then does the labeler open Shorline's output for that file. A call's line is the line where its expression starts, as Shorline reports it: for `MessageDigest` on one line and `.getInstance("SHA-1")` on the next, the line of `MessageDigest`, though javac's errors and stack traces give the line of `.getInstance`.
-4. **Found:** Shorline reports something at that line. A key built from bytes is no call, so one reported at that line does not count. **Named:** it reports the right algorithm there. A wrong algorithm counts as found, not named. `score.py score --scans` checks every `found` against the scan of its build. Where a call can select several algorithms:
+4. **Found:** Shorline reports something at that line. A key built from bytes is no call, so one reported at that line does not count. **Named:** it reports the right algorithm there. A wrong algorithm counts as found, not named. Argon2's type is a detail, like a key size or a curve: a call reported as Argon2 is named, whatever its type. `score.py score --scans` checks every `found` against the scan of its build. Where a call can select several algorithms:
    - It is named only when Shorline reports every name the file shows for it, and no wrong one. In a `switch` with cases for EC and DSA and RSA as the fallback, RSA alone is not enough. The note then has the word `partial`, and the cause is why the others were not read.
    - Names that only code outside the file can set do not count against it. So a call whose file shows one name, its default, is named when that default is reported. The note has the word `default`, and the results say how many calls are named only by a default.
 5. **Covered:** each call is also marked as going through an API that the README of the build measured says Shorline reads, or not. Recall is given over all calls and over covered calls.
@@ -326,6 +371,9 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
 | 15 Dec 2026 | The third rule on verdicts says which calls its second figure counts as wrong | It read as every key whose size Shorline does not report. The figure is there to show the keys that are weak in use. In the held-back projects at 0.1.0-rc.5, this reading gives 31 of 36. Counting every RSA, DSA or DH key with no size as wrong gives 24 of 36, with signatures left out. A key read from a file is left out so that the figure can be checked from the source file alone: two test alerts in CXF decode 1024-bit keys kept in files of the project, and do not count |
 | 15 Dec 2026 | The statement that both labelers were automated | This page said "by hand", which reads as the work of people |
 | 15 Dec 2026 | The 5% of disagreement that asks for new labels is taken in each build | The rule did not say, and the script took it over all builds together, where one build's disagreement could be lost. The two labelers had not disagreed on any label, so nothing was labeled again |
+| 20 Dec 2026 | For 0.2.0, the headline stays that of 0.1.0-rc.5, and the figures of 0.2.0-rc.1 stand beside it, marked as seen | Every project has now been seen. Some changes in 0.2.0 were written from calls that 0.1.0-rc.5 missed in the new projects, three of them in NiFi, a held-back project. So no figure of 0.2.0 is one of unseen code. This was decided on 18 Dec 2026, before any change in 0.2.0 was made |
+| 20 Dec 2026 | A finding marked as a default that is none is not counted as a default. The WildFly Elytron finding at `PasswordBasedEncryptionUtil` line 538 is labeled so at 0.1.0-rc.5 and 0.2.0-rc.1, and three RSA calls in Jenkins, Netty and Spring Security get notes with the key size the code shows, at every build that lists them | The second labeler, at 0.2.0-rc.1, read that mark as off, where the first labels had counted the finding as a default. It also gave key sizes that the third rule on verdicts asks for and the first labels left out. No label changed. The defaults at 0.1.0-rc.5 fall from 11 to 10 in the new projects, and none of the keys is under 2048 bits |
+| 20 Dec 2026 | Argon2's type is a detail: a call reported as Argon2 is named, whatever its type, and for precision the type is one of the details | Shorline 0.2.0-rc.1 reports Argon2 without its type, and the method did not say whether the type is part of the algorithm. The policy rates every type `fine`. The reading was chosen after the output of 0.2.0-rc.1 was seen, and it decides four of the seven calls newly named in the new projects |
 
 ## Running it
 
@@ -355,7 +403,7 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
    python3 accuracy/score.py score --scans ../accuracy-run/scans-0.1.0-rc.2
    ```
 
-[results.md](results.md) is the output of step 6 for the labels in this folder, with the scans of 0.1.0-rc.2, 0.1.0-rc.3 and 0.1.0-rc.5. `test_score.py` fails when it no longer gives the hashes of the script, the projects and the label files, so it is made again after any change to them.
+[results.md](results.md) is the output of step 6 for the labels in this folder, with the scans of 0.1.0-rc.2, 0.1.0-rc.3, 0.1.0-rc.5 and 0.2.0-rc.1. `test_score.py` fails when it no longer gives the hashes of the script, the projects and the label files, so it is made again after any change to them.
 
 The binaries named in it are the Windows releases. A binary for another system has another SHA-256 and should give the same scans: the Linux binary of 0.1.0-rc.5 gave the same SARIF and CBOM hashes for the three projects scanned with it, MINA SSHD, PDFBox and WildFly Elytron.
 

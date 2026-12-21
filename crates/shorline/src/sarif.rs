@@ -277,6 +277,7 @@ fn rule_id(concern: &Concern) -> Option<&'static str> {
             Algorithm::Ec => "quantum-vulnerable/ec",
             Algorithm::Ecdsa => "quantum-vulnerable/ecdsa",
             Algorithm::Ecdh => "quantum-vulnerable/ecdh",
+            Algorithm::Xdh => "quantum-vulnerable/xdh",
             Algorithm::Ecmqv => "quantum-vulnerable/ecmqv",
             Algorithm::Ecnr => "quantum-vulnerable/ecnr",
             Algorithm::Ecies => "quantum-vulnerable/ecies",
@@ -514,8 +515,15 @@ const RULES: &[RuleText] = &[
     quantum(
         "quantum-vulnerable/ecdh",
         "ECDH",
-        " (elliptic-curve Diffie-Hellman, X25519 and X448 included)",
+        " (elliptic-curve Diffie-Hellman)",
         Use::KeyEstablishment,
+    ),
+    quantum_dated(
+        "quantum-vulnerable/xdh",
+        "Key agreement with X25519 or X448",
+        "",
+        Use::KeyEstablishment,
+        XDH_DATES,
     ),
     quantum(
         "quantum-vulnerable/ecmqv",
@@ -574,6 +582,13 @@ const PKCS1_DATES: &str = "NIST no longer approves this padding for key transpor
 const UNLISTED: &str = "This algorithm is not among the quantum-vulnerable algorithms NIST \
                         approves. NIST IR 8547 deprecates those after 2030 and disallows them \
                         after 2035.";
+
+/// What `UNLISTED` says, for two algorithms that are in wide use: the alert
+/// is for what a quantum computer will do, not for a flaw they have now.
+const XDH_DATES: &str = "X25519 and X448 are widely used, and nothing breaks them today. A quantum \
+                         computer will, as it will ECDH on any curve. NIST's transition dates are \
+                         for the algorithms it approves. It does not approve these two, so they \
+                         have no date.";
 
 const RECORDED: &str = "What is encrypted today can be recorded and decrypted once such a \
                         computer exists, so data that must stay secret for years is at risk now.";
@@ -879,9 +894,13 @@ mod tests {
                             "no longer approved for new signatures (FIPS 186-5)",
                         ) => X931_DATES,
                         (_, "no longer approved for key transport (SP 800-131A)") => PKCS1_DATES,
-                        (_, text) => {
+                        (concern, text) => {
                             assert!(text.starts_with("not among"), "{family}: {text}");
-                            UNLISTED
+                            if *concern == Concern::QuantumVulnerable(Algorithm::Xdh) {
+                                XDH_DATES
+                            } else {
+                                UNLISTED
+                            }
                         }
                     };
                     assert_eq!(dates, expected, "{family}");
@@ -902,7 +921,7 @@ mod tests {
         let listed: BTreeSet<&str> = RULES.iter().map(|rule| rule.id).collect();
         assert_eq!(reached, listed);
         assert_eq!(listed.len(), RULES.len());
-        assert_eq!(RULES.len(), 27);
+        assert_eq!(RULES.len(), 28);
     }
 
     #[test]
@@ -936,6 +955,7 @@ mod tests {
             (Algorithm::Ec, "quantum-vulnerable/ec"),
             (Algorithm::Ecdsa, "quantum-vulnerable/ecdsa"),
             (Algorithm::Ecdh, "quantum-vulnerable/ecdh"),
+            (Algorithm::Xdh, "quantum-vulnerable/xdh"),
             (Algorithm::Ecmqv, "quantum-vulnerable/ecmqv"),
             (Algorithm::Ecnr, "quantum-vulnerable/ecnr"),
             (Algorithm::Ecies, "quantum-vulnerable/ecies"),
@@ -951,6 +971,7 @@ mod tests {
                 .to_lowercase()
                 .replace("triple des", "3des")
                 .replace("an elliptic-curve key", "ec")
+                .replace("key agreement with x25519 or x448", "xdh")
                 .replace("diffie-hellman", "dh");
             assert_eq!(id.rsplit('/').next(), Some(slug.as_str()), "{family}");
         }
@@ -1067,7 +1088,8 @@ mod tests {
             call(Algorithm::Rsa, plain().with_key_size(1024), 4),
             call(Algorithm::Rsa, over(Algorithm::Md5).with_key_size(1024), 5),
             call(Algorithm::Rsa, plain().with_key_size(2048), 6),
-            call(Algorithm::Ecdh, plain().with_curve("X25519"), 7),
+            call(Algorithm::Ecdh, plain().with_curve("secp256r1"), 7),
+            call(Algorithm::Xdh, plain().with_curve("X25519"), 8),
         ];
         let run = run(&findings);
         assert_eq!(
@@ -1087,8 +1109,9 @@ mod tests {
                 ("quantum-vulnerable/rsa", "RSA-2048 is quantum-vulnerable."),
                 (
                     "quantum-vulnerable/ecdh",
-                    "ECDH-X25519 is quantum-vulnerable."
+                    "ECDH-secp256r1 is quantum-vulnerable."
                 ),
+                ("quantum-vulnerable/xdh", "X25519 is quantum-vulnerable."),
             ]
         );
         let rules = run["tool"]["driver"]["rules"].as_array().unwrap();
@@ -1138,7 +1161,7 @@ mod tests {
         let run = run(&findings);
         assert_eq!(run["results"], serde_json::json!([]));
         // The rules are listed all the same, so a rule keeps its place.
-        assert_eq!(run["tool"]["driver"]["rules"].as_array().unwrap().len(), 27);
+        assert_eq!(run["tool"]["driver"]["rules"].as_array().unwrap().len(), 28);
         assert_eq!(run["tool"]["driver"]["name"], "Shorline");
         assert_eq!(
             run["tool"]["driver"]["semanticVersion"],
@@ -1208,6 +1231,23 @@ mod tests {
              that must stay secret for years is at risk now.\n\n\
              What to do: Move to ML-KEM (FIPS 203)."
         );
+        // Nor do X25519 and X448, and the help says that they are not broken.
+        let xdh = &run["tool"]["driver"]["rules"][22];
+        assert_eq!(xdh["id"], "quantum-vulnerable/xdh");
+        assert_eq!(
+            xdh["help"]["text"],
+            "Key agreement with X25519 or X448 can be broken by a large quantum computer running \
+             Shor's algorithm.\n\n\
+             X25519 and X448 are widely used, and nothing breaks them today. A quantum computer \
+             will, as it will ECDH on any curve. NIST's transition dates are for the algorithms \
+             it approves. It does not approve these two, so they have no date. What is encrypted \
+             today can be recorded and decrypted once such a computer exists, so data that must \
+             stay secret for years is at risk now.\n\n\
+             What to do: Move to ML-KEM (FIPS 203)."
+        );
+        let ecdh = &run["tool"]["driver"]["rules"][21];
+        assert_eq!(ecdh["id"], "quantum-vulnerable/ecdh");
+        assert!(!text_of(&ecdh["help"]["text"]).contains("X25519"));
         // NIST's dates for the others are not DSA's.
         let dsa = &run["tool"]["driver"]["rules"][14];
         assert_eq!(dsa["id"], "quantum-vulnerable/dsa");

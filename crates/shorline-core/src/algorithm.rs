@@ -38,8 +38,11 @@ pub enum Algorithm {
     Ecnr,
     /// Finite-field Diffie-Hellman key agreement.
     Dh,
-    /// Elliptic-curve Diffie-Hellman key agreement, X25519 and X448 included.
+    /// Elliptic-curve Diffie-Hellman key agreement, other than X25519 and X448.
     Ecdh,
+    /// Key agreement with X25519 or X448 (RFC 7748). Java's name for either
+    /// is XDH. The curve says which one it is, where that is known.
+    Xdh,
     /// Finite-field MQV key agreement, which combines static and ephemeral keys.
     Mqv,
     /// Elliptic-curve MQV key agreement.
@@ -148,6 +151,7 @@ impl Algorithm {
             Self::Ecnr,
             Self::Dh,
             Self::Ecdh,
+            Self::Xdh,
             Self::Mqv,
             Self::Ecmqv,
             Self::ElGamal,
@@ -198,8 +202,9 @@ impl Algorithm {
     /// The family's name narrowed by `parameters`, such as `RSA-2048` or `AES-256-GCM`.
     ///
     /// The parts appear in a fixed order: family, curve, key size, mode, padding.
-    /// The one exception is integrated encryption's block cipher, which
-    /// follows the family with its mode, the mode being the cipher's.
+    /// There are two exceptions. Integrated encryption's block cipher follows
+    /// the family with its mode, the mode being the cipher's. X25519 and X448
+    /// stand in the place of their family: `X25519`, `X448withSHA512KDF`.
     ///
     /// - SHA-2 and SHA-3 take the names their standards give each digest
     ///   length: `SHA-256`, `SHA3-256`, and `SHA-512/256` for SHA-512 cut
@@ -238,6 +243,14 @@ impl Algorithm {
             (Self::Sha2, Some(_)) => "SHA".to_owned(),
             (Self::Sha3, Some(_)) => "SHA3".to_owned(),
             _ => self.to_string(),
+        };
+        let mut curve = parameters.curve.as_deref();
+        let family = match curve {
+            Some(function @ ("X25519" | "X448")) if *self == Self::Xdh => {
+                curve = None;
+                function.to_owned()
+            }
+            _ => family,
         };
         let mut name = match (
             parameters.derivation,
@@ -282,7 +295,7 @@ impl Algorithm {
             name.push('-');
             name.push_str(part);
         };
-        if let Some(curve) = &parameters.curve {
+        if let Some(curve) = curve {
             push(curve);
         }
         // A password-based name holds the key size already.
@@ -380,7 +393,9 @@ impl Algorithm {
             Self::Dsa | Self::Ecdsa | Self::EdDsa | Self::Ecnr | Self::MlDsa | Self::SlhDsa => {
                 Some(Primitive::Signature)
             }
-            Self::Dh | Self::Ecdh | Self::Mqv | Self::Ecmqv => Some(Primitive::KeyAgree),
+            Self::Dh | Self::Ecdh | Self::Xdh | Self::Mqv | Self::Ecmqv => {
+                Some(Primitive::KeyAgree)
+            }
             Self::Md2 | Self::Md4 | Self::Md5 | Self::Sha1 | Self::Sha2 | Self::Sha3 => {
                 Some(Primitive::Hash)
             }
@@ -416,6 +431,7 @@ impl fmt::Display for Algorithm {
             Self::Ecnr => "ECNR",
             Self::Dh => "DH",
             Self::Ecdh => "ECDH",
+            Self::Xdh => "XDH",
             Self::Mqv => "MQV",
             Self::Ecmqv => "ECMQV",
             Self::ElGamal => "ElGamal",
@@ -1132,9 +1148,9 @@ mod tests {
                 "MQVwithSHA256CKDF",
             ),
             (
-                Algorithm::Ecdh,
+                Algorithm::Xdh,
                 over(Kdf::Hkdf).with_curve("X25519"),
-                "ECDHwithSHA256HKDF-X25519",
+                "X25519withSHA256HKDF",
             ),
             // Outside key agreement, the hash alone.
             (Algorithm::Sm2, over(Kdf::X963), "SM2withSHA256"),
@@ -1160,6 +1176,31 @@ mod tests {
     }
 
     #[test]
+    fn x25519_and_x448_are_named_without_their_family() {
+        let on = |curve: &str| Parameters::default().with_curve(curve);
+        for (parameters, name) in [
+            (Parameters::default(), "XDH"),
+            (on("X25519"), "X25519"),
+            (on("X448"), "X448"),
+            (
+                on("X448")
+                    .with_digest(Digest::new(Algorithm::Sha1))
+                    .with_kdf(Kdf::X963),
+                "X448withSHA1KDF",
+            ),
+            (Parameters::default().with_kdf(Kdf::X963), "XDHwithKDF"),
+            (Parameters::default().with_key_size(255), "XDH-255"),
+            // Any other curve is a part like the rest.
+            (on("secp256r1"), "XDH-secp256r1"),
+        ] {
+            assert_eq!(Algorithm::Xdh.variant_name(&parameters), name);
+        }
+        // The name of the function replaces this family's alone.
+        assert_eq!(Algorithm::Ec.variant_name(&on("X25519")), "EC-X25519");
+        assert_eq!(Algorithm::Ecdh.variant_name(&on("X25519")), "ECDH-X25519");
+    }
+
+    #[test]
     fn sm2_with_a_kdf_encrypts_and_the_new_families_have_one_use() {
         let sm3 = Digest::new(Algorithm::Other("SM3".to_owned()));
         let encryption = Parameters::default()
@@ -1178,7 +1219,7 @@ mod tests {
             Algorithm::Ecnr.default_primitive(&plain),
             Some(Primitive::Signature)
         );
-        for algorithm in [Algorithm::Mqv, Algorithm::Ecmqv] {
+        for algorithm in [Algorithm::Mqv, Algorithm::Ecmqv, Algorithm::Xdh] {
             assert_eq!(
                 algorithm.default_primitive(&plain),
                 Some(Primitive::KeyAgree)

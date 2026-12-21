@@ -73,7 +73,7 @@ fn finding(line: u32, algorithm: Algorithm, parameters: Parameters) -> Finding {
 
 /// One finding for every algorithm family, at parameters that exercise each field the writer sets.
 ///
-/// 51 assets: 49 families, a free-form name, and a call with no algorithm.
+/// 52 assets: 50 families, a free-form name, and a call with no algorithm.
 fn every_family() -> Vec<Finding> {
     let plain = Parameters::default;
     let bits = |bits| Parameters::default().with_key_size(bits);
@@ -85,7 +85,7 @@ fn every_family() -> Vec<Finding> {
         finding(3, Algorithm::Ecdsa, curve("secp256r1")),
         finding(4, Algorithm::EdDsa, curve("Ed25519")),
         finding(5, Algorithm::Dh, bits(2048)),
-        finding(6, Algorithm::Ecdh, curve("X25519").with_key_size(256)),
+        finding(6, Algorithm::Ecdh, curve("secp256r1").with_key_size(256)),
         finding(7, Algorithm::Md5, plain()),
         finding(8, Algorithm::Sha1, plain()),
         finding(9, Algorithm::Sha2, bits(256)),
@@ -130,6 +130,7 @@ fn every_family() -> Vec<Finding> {
         finding(48, Algorithm::Tea, plain()),
         finding(49, Algorithm::Xtea, plain()),
         finding(50, Algorithm::Rc5, plain()),
+        finding(51, Algorithm::Xdh, curve("X25519")),
     ];
     let unresolved = Finding::new(
         RuleId::new("java/jca/get-instance"),
@@ -144,7 +145,7 @@ fn every_family() -> Vec<Finding> {
 
 /// One finding for every value of every enumeration the writer maps to CycloneDX's.
 ///
-/// 37 assets: 11 primitives, 13 modes, 7 paddings, a signature over SHA-1, a
+/// 38 assets: 11 primitives, 13 modes, 8 paddings, a signature over SHA-1, a
 /// key from a password, SHA-512 cut to 224 and to 256 bits, key agreement
 /// through a KDF, and integrated encryption with a block cipher.
 fn every_value() -> Vec<Finding> {
@@ -232,7 +233,7 @@ fn an_empty_document_passes_the_official_schema() {
 fn a_document_with_every_family_passes_the_official_schema() {
     let document = document(&every_family(), &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 51);
+    assert_eq!(document["components"].as_array().unwrap().len(), 52);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 
@@ -297,7 +298,8 @@ fn the_document_for_the_java_fixtures_passes_the_official_schema() {
         "SM2withSHA256",
         "ECMQV",
         "ECNR",
-        "ECDH-X25519",
+        "X25519",
+        "XDH",
         "3DES-RFC3217",
         "ECIES",
         "DHIES",
@@ -352,7 +354,7 @@ fn a_document_with_libraries_passes_the_official_schema() {
 
     let document = document(&findings, &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 51 + 4);
+    assert_eq!(document["components"].as_array().unwrap().len(), 52 + 4);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 

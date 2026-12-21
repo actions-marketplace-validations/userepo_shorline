@@ -62,6 +62,9 @@ struct RawCurve {
     name: String,
     #[serde(default)]
     aliases: Vec<String>,
+    family: Option<String>,
+    #[serde(default)]
+    sizes: Vec<u32>,
 }
 
 /// Signature names that state no hash but sign a SHA-1 digest: the JDK's
@@ -74,8 +77,8 @@ const SHA1_BY_DEFAULT: [&str; 7] = [
 /// The key agreements BouncyCastle names before `with<hash><KDF>`, in lower
 /// case, and the table name each reads as. Cofactor (`ECCDH`), unified
 /// (`DHU`, `ECCDHU`, `X25519U`, `X448U`) and BSI's ECKA-EG agreement
-/// compute Diffie-Hellman secrets, so they read as DH or ECDH. MQV
-/// computes another secret, and keeps its own families.
+/// compute Diffie-Hellman secrets, so they read as DH, ECDH, X25519 or
+/// X448. MQV computes another secret, and keeps its own families.
 const KDF_AGREEMENTS: [(&str, &str); 13] = [
     ("dh", "dh"),
     ("dhu", "dh"),
@@ -136,6 +139,12 @@ pub(crate) struct NameTable {
     /// Each spelling of a curve the table knows, in lower case, and the
     /// name reports give it.
     curves: HashMap<String, String>,
+    /// The family of every key on a curve, by the name reports give the
+    /// curve, where only one family runs on it.
+    curve_families: HashMap<String, Algorithm>,
+    /// The family, a key size that picks a curve for a key of that
+    /// family, and the name reports give the curve.
+    curve_sizes: Vec<(Algorithm, u32, String)>,
 }
 
 impl NameTable {
@@ -178,11 +187,23 @@ impl NameTable {
         }
 
         let mut curves = HashMap::new();
+        let mut curve_families = HashMap::new();
+        let mut curve_sizes = Vec::new();
         for raw in file.curve {
             let fault = |reason: String| RuleError::Name {
                 name: raw.name.clone(),
                 reason,
             };
+            if let Some(family) = &raw.family {
+                let family: Algorithm =
+                    family.parse().map_err(|error| fault(format!("{error}")))?;
+                for size in &raw.sizes {
+                    curve_sizes.push((family.clone(), *size, raw.name.clone()));
+                }
+                curve_families.insert(raw.name.clone(), family);
+            } else if !raw.sizes.is_empty() {
+                return Err(fault("a curve's size needs its family".to_owned()));
+            }
             for spelling in std::iter::once(&raw.name).chain(&raw.aliases) {
                 if spelling.trim().is_empty() || spelling.trim() != spelling {
                     return Err(fault(
@@ -199,6 +220,8 @@ impl NameTable {
             by_name,
             ambiguous,
             curves,
+            curve_families,
+            curve_sizes,
         })
     }
 
@@ -231,6 +254,42 @@ impl NameTable {
             .get(&written.to_ascii_lowercase())
             .cloned()
             .unwrap_or_else(|| written.to_owned())
+    }
+
+    /// The family a key of `algorithm` on the curve of `parameters` has,
+    /// where the curve settles it and `algorithm` does not: an EC or ECDH
+    /// key on X25519 or X448 is XDH, and one on Ed25519 or Ed448 is EdDSA,
+    /// since EC and ECDH do not run on those curves. `None` where
+    /// `algorithm` stays.
+    pub(crate) fn curve_family(
+        &self,
+        algorithm: &Algorithm,
+        parameters: &Parameters,
+    ) -> Option<&Algorithm> {
+        if !matches!(algorithm, Algorithm::Ec | Algorithm::Ecdh) {
+            return None;
+        }
+        self.curve_families.get(parameters.curve.as_deref()?)
+    }
+
+    /// The curve a key of `algorithm` with the size in `parameters` is on,
+    /// where the size picks it: an XDH key of 255 or 256 bits is on X25519,
+    /// and one of 448 on X448, as BouncyCastle picks them. The JDK takes 255
+    /// and 448 alone. `None` where `parameters` names a curve already, or no
+    /// curve of the family has that size.
+    pub(crate) fn sized_curve(
+        &self,
+        algorithm: &Algorithm,
+        parameters: &Parameters,
+    ) -> Option<&str> {
+        if parameters.curve.is_some() {
+            return None;
+        }
+        let size = parameters.key_size?;
+        self.curve_sizes
+            .iter()
+            .find(|(family, bits, _)| family == algorithm && *bits == size)
+            .map(|(_, _, curve)| curve.as_str())
     }
 
     /// Reads `written`, a name in the given syntax, known to name an
@@ -1112,7 +1171,7 @@ mod tests {
         assert_eq!(reported(NameSyntax::Plain, "SHA3-512"), "SHA3-512");
         assert_eq!(reported(NameSyntax::Plain, "SHA-512/256"), "SHA-512/256");
         assert_eq!(reported(NameSyntax::Plain, "sha512/224"), "SHA-512/224");
-        assert_eq!(reported(NameSyntax::Plain, "X25519"), "ECDH-X25519");
+        assert_eq!(reported(NameSyntax::Plain, "X25519"), "X25519");
         assert_eq!(reported(NameSyntax::Plain, "Ed448"), "EdDSA-Ed448");
         assert_eq!(reported(NameSyntax::Plain, "ML-KEM-768"), "ML-KEM-768");
     }
@@ -2009,6 +2068,85 @@ mod tests {
         // A curve the table does not know keeps its spelling, trimmed.
         assert_eq!(table.curve("brainpoolP256r1"), "brainpoolP256r1");
         assert_eq!(table.curve(" brainpoolP256r1 "), "brainpoolP256r1");
+        assert_eq!(table.curve("x25519"), "X25519");
+        assert_eq!(table.curve("x448"), "X448");
+        for (oid, curve) in [
+            ("1.3.101.110", "X25519"),
+            ("1.3.101.111", "X448"),
+            ("1.3.101.112", "Ed25519"),
+            ("1.3.101.113", "Ed448"),
+        ] {
+            assert_eq!(table.curve(oid), curve, "{oid}");
+        }
+    }
+
+    #[test]
+    fn a_curve_of_one_family_settles_an_ec_or_ecdh_key() {
+        let table = table();
+        let on = |curve: &str| Parameters::default().with_curve(curve);
+        for algorithm in [Algorithm::Ec, Algorithm::Ecdh] {
+            for curve in ["X25519", "X448"] {
+                assert_eq!(
+                    table.curve_family(&algorithm, &on(curve)),
+                    Some(&Algorithm::Xdh),
+                    "{algorithm} {curve}"
+                );
+            }
+            for curve in ["Ed25519", "Ed448"] {
+                assert_eq!(
+                    table.curve_family(&algorithm, &on(curve)),
+                    Some(&Algorithm::EdDsa),
+                    "{algorithm} {curve}"
+                );
+            }
+            assert_eq!(table.curve_family(&algorithm, &on("secp256r1")), None);
+            assert_eq!(table.curve_family(&algorithm, &Parameters::default()), None);
+        }
+        // A family that names another use keeps it, and so does XDH.
+        for algorithm in [Algorithm::Ecdsa, Algorithm::EdDsa, Algorithm::Xdh] {
+            assert_eq!(table.curve_family(&algorithm, &on("X25519")), None);
+        }
+        assert_eq!(
+            entry_fault("[[curve]]\nname = \"a\"\nfamily = \"Twofish\""),
+            "unknown algorithm family `Twofish`"
+        );
+    }
+
+    #[test]
+    fn a_size_that_picks_a_curve_settles_the_curve_of_its_family() {
+        let table = table();
+        let sized = |bits: u32| Parameters::default().with_key_size(bits);
+        assert_eq!(
+            table.sized_curve(&Algorithm::Xdh, &sized(255)),
+            Some("X25519")
+        );
+        assert_eq!(
+            table.sized_curve(&Algorithm::Xdh, &sized(448)),
+            Some("X448")
+        );
+        assert_eq!(
+            table.sized_curve(&Algorithm::Xdh, &sized(256)),
+            Some("X25519")
+        );
+        assert_eq!(table.sized_curve(&Algorithm::Xdh, &sized(384)), None);
+        assert_eq!(
+            table.sized_curve(&Algorithm::Xdh, &Parameters::default()),
+            None
+        );
+        // A curve already named stays, and another family has no such size.
+        let named = sized(448).with_curve("X25519");
+        assert_eq!(table.sized_curve(&Algorithm::Xdh, &named), None);
+        for algorithm in [Algorithm::Ec, Algorithm::Ecdh, Algorithm::EdDsa] {
+            assert_eq!(
+                table.sized_curve(&algorithm, &sized(255)),
+                None,
+                "{algorithm}"
+            );
+        }
+        assert_eq!(
+            entry_fault("[[curve]]\nname = \"a\"\nsizes = [255]"),
+            "a curve's size needs its family"
+        );
     }
 
     #[test]
@@ -2115,16 +2253,18 @@ mod tests {
             ("ECCDHUwithSHA256KDF", "ECDHwithSHA256KDF"),
             ("DHUwithSHA1CKDF", "DHwithSHA1CKDF"),
             ("ECKAEGwithSHA1KDF", "ECDHwithSHA1KDF"),
-            // A curve the name fixes follows.
-            ("X25519withSHA256HKDF", "ECDHwithSHA256HKDF-X25519"),
-            ("X25519UwithSHA256KDF", "ECDHwithSHA256KDF-X25519"),
-            ("X448withSHA512CKDF", "ECDHwithSHA512CKDF-X448"),
-            ("XDHwithSHA384HKDF", "ECDHwithSHA384HKDF"),
+            // X25519 and X448 are no ECDH.
+            ("X25519withSHA256HKDF", "X25519withSHA256HKDF"),
+            ("X25519UwithSHA256KDF", "X25519withSHA256KDF"),
+            ("X448withSHA512CKDF", "X448withSHA512CKDF"),
+            ("XDHwithSHA384HKDF", "XDHwithSHA384HKDF"),
             // Bare forms.
             ("ECCDH", "ECDH"),
             ("ECDHC", "ECDH"),
             ("ECCDHU", "ECDH"),
             ("ECMQV", "ECMQV"),
+            ("XDH", "XDH"),
+            ("x448", "X448"),
         ] {
             assert_eq!(reported(written), name, "{written}");
         }

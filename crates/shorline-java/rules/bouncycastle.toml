@@ -194,7 +194,7 @@ functions = ["encrypt", "decrypt"]
 id = "java/bc/ies-engine"
 classes = ["org.bouncycastle.crypto.engines.IESEngine"]
 engine_argument = 0
-engine_family = { ECDH = "ECIES", DH = "DHIES" }
+engine_family = { ECDH = "ECIES", XDH = "ECIES", DH = "DHIES" }
 primitive = "pke"
 functions = ["encrypt", "decrypt"]
 
@@ -202,7 +202,7 @@ functions = ["encrypt", "decrypt"]
 id = "java/bc/old-ies-engine"
 classes = ["org.bouncycastle.crypto.engines.OldIESEngine"]
 engine_argument = 0
-engine_family = { ECDH = "ECIES", DH = "DHIES" }
+engine_family = { ECDH = "ECIES", XDH = "ECIES", DH = "DHIES" }
 primitive = "pke"
 functions = ["encrypt", "decrypt"]
 
@@ -210,7 +210,7 @@ functions = ["encrypt", "decrypt"]
 id = "java/bc/ethereum-ies-engine"
 classes = ["org.bouncycastle.crypto.engines.EthereumIESEngine"]
 engine_argument = 0
-engine_family = { ECDH = "ECIES", DH = "DHIES" }
+engine_family = { ECDH = "ECIES", XDH = "ECIES", DH = "DHIES" }
 primitive = "pke"
 functions = ["encrypt", "decrypt"]
 
@@ -655,7 +655,7 @@ primitive = "key-agree"
 [[new]]
 id = "java/bc/xdh-basic-agreement"
 classes = ["org.bouncycastle.crypto.agreement.XDHBasicAgreement"]
-algorithm = "ECDH"
+algorithm = "XDH"
 primitive = "key-agree"
 
 # Argument 0 is the X25519 or X448 agreement it runs twice.
@@ -664,6 +664,86 @@ id = "java/bc/xdh-unified-agreement"
 classes = ["org.bouncycastle.crypto.agreement.XDHUnifiedAgreement"]
 engine_argument = 0
 primitive = "key-agree"
+
+# The classes X25519 and X448 agreement runs, whose static methods code can
+# also call. `scalarMultBase` is what `generatePublicKey` runs. Their other
+# methods neither agree on a secret nor make a key.
+
+[[call]]
+id = "java/bc/x25519-calculate-agreement"
+classes = ["org.bouncycastle.math.ec.rfc7748.X25519"]
+method = "calculateAgreement"
+algorithm = "X25519"
+primitive = "key-agree"
+
+[[call]]
+id = "java/bc/x25519-scalar-mult"
+classes = ["org.bouncycastle.math.ec.rfc7748.X25519"]
+method = "scalarMult"
+algorithm = "X25519"
+primitive = "key-agree"
+
+[[call]]
+id = "java/bc/x25519-scalar-mult-base"
+classes = ["org.bouncycastle.math.ec.rfc7748.X25519"]
+method = "scalarMultBase"
+algorithm = "X25519"
+primitive = "key-agree"
+functions = ["keygen"]
+
+[[call]]
+id = "java/bc/x25519-generate-private-key"
+classes = ["org.bouncycastle.math.ec.rfc7748.X25519"]
+method = "generatePrivateKey"
+algorithm = "X25519"
+primitive = "key-agree"
+functions = ["keygen"]
+
+[[call]]
+id = "java/bc/x25519-generate-public-key"
+classes = ["org.bouncycastle.math.ec.rfc7748.X25519"]
+method = "generatePublicKey"
+algorithm = "X25519"
+primitive = "key-agree"
+functions = ["keygen"]
+
+[[call]]
+id = "java/bc/x448-calculate-agreement"
+classes = ["org.bouncycastle.math.ec.rfc7748.X448"]
+method = "calculateAgreement"
+algorithm = "X448"
+primitive = "key-agree"
+
+[[call]]
+id = "java/bc/x448-scalar-mult"
+classes = ["org.bouncycastle.math.ec.rfc7748.X448"]
+method = "scalarMult"
+algorithm = "X448"
+primitive = "key-agree"
+
+[[call]]
+id = "java/bc/x448-scalar-mult-base"
+classes = ["org.bouncycastle.math.ec.rfc7748.X448"]
+method = "scalarMultBase"
+algorithm = "X448"
+primitive = "key-agree"
+functions = ["keygen"]
+
+[[call]]
+id = "java/bc/x448-generate-private-key"
+classes = ["org.bouncycastle.math.ec.rfc7748.X448"]
+method = "generatePrivateKey"
+algorithm = "X448"
+primitive = "key-agree"
+functions = ["keygen"]
+
+[[call]]
+id = "java/bc/x448-generate-public-key"
+classes = ["org.bouncycastle.math.ec.rfc7748.X448"]
+method = "generatePublicKey"
+algorithm = "X448"
+primitive = "key-agree"
+functions = ["keygen"]
 
 [[new]]
 id = "java/bc/mqv-basic-agreement"
