@@ -4,7 +4,7 @@ How often Shorline is right, measured by reading the code of public Java project
 
 ## Results at 0.1.0-rc.5
 
-**Every alert checked outside test code is correct: 36 of 36 in the three held-back projects, with a 95% interval of 90.4% to 100%.** That is the headline, and the aim is 90%. The held-back projects are Jenkins, Netty and NiFi, which were not scanned until the first fixes were released; [The projects](#the-projects) has the other eleven and their roles. Three things to know before using the headline:
+**Every alert checked outside test code is correct: 36 of 36 in the three held-back projects, with a 95% interval of 90.4% to 100%.** That is the headline, and the aim is 90%. The held-back projects are Jenkins, Netty and NiFi, which were not scanned until the first fixes were released; [The projects](#the-projects) has the others and their roles. Three things to know before using the headline:
 
 - **Five of the 36 use a key under 2048 bits that Shorline does not call weak.** They are RSA and DH calls in Jenkins: `UsageStatistics` lines 136 and 308, and `Connection` lines 168, 174 and 186. Shorline cannot read their size, so it rates them `quantum-vulnerable`, which is what its policy says for an unknown size. Counted as wrong, they leave 31 of 36, or 86.1% (71.3% to 93.9%), which is below the aim.
 - **These projects are no longer unseen code.** Their first scan, at 0.1.0-rc.3, gave 32 of 32. They were then scanned with each fix, to see what it changed, and this is the second time they are measured. The fixes added four alerts in Netty, and those had been read in the source before the fixes were released.
@@ -78,9 +78,9 @@ Why calls were not named:
 
 | Cause | Held-back | First | Tomcat | Known |
 | --- | ---: | ---: | ---: | ---: |
-| `parameter`: the name comes from a parameter or a field | 27 | 59 | 8 | 31 |
+| `parameter`: the name comes from a parameter or a field | 27 | 58 | 8 | 31 |
 | `no-rule`: Shorline has no rule for the API | 4 | 8 | 1 | 15 |
-| `other-file`: the name is a constant in another file or library | 0 | 8 | 0 | 2 |
+| `other-file`: the name is a constant in another file or library | 0 | 9 | 0 | 2 |
 | All | 31 | 75 | 9 | 48 |
 
 ### By project
@@ -144,7 +144,7 @@ An alert for RSA or ECDSA is no defect in a project: both are normal choices tod
 
 - **The seven calls found in the new projects that 0.1.0-rc.5 missed** are four Argon2 calls, two BLAKE2b digests and a PBKDF2 call through BouncyCastle's class, in NiFi, Spring Security and MINA SSHD. All seven are named. Shorline reports the four Argon2 calls without their type, which the method counts as a detail.
 - **Covered APIs:** Shorline found every call that goes through an API the README of 0.2.0-rc.1 says it reads: 288 of 288 in all new projects, of which it named 186 (64.4%).
-- **Why calls were not named:** `no-rule` falls from 13 to 6 in the new projects, and from 15 to 12 in the known ones. `parameter` (94 in the new projects) and `other-file` (8) do not change.
+- **Why calls were not named:** `no-rule` falls from 13 to 6 in the new projects, and from 15 to 12 in the known ones. `parameter` (93 in the new projects) and `other-file` (9) do not change.
 - **The second labeler** checked 49 calls of this build without the first labels, and agreed on all 49.
 
 ### Earlier builds
@@ -211,18 +211,63 @@ They also listed the same 42 calls in the 38 files, across all 14 projects, that
 | `first` | New. Scanned first; its results may lead to fixes |
 | `held-back` | New. Not scanned until any fixes are released, so the numbers after a fix come from code no fix was made for |
 | `reserve` | New. Kept back longest: scanned once the fixes are done, as a check on code that none of them was made for |
+| `unseen` | New, chosen for 0.3.0 by [a rule of its own](#the-unseen-projects). Not scanned until 0.3.0-rc.1 is released, so no change in 0.3.0-rc.1 is made from its code |
+| `unseen-reserve` | New, chosen the same way. Kept for one round, if the results of the `unseen` projects lead to a fix: it is then scanned with the fixed build and with the released 0.2.0 |
 
 The headline is all new projects when the first results lead to no fixes. When they do, the headline is the held-back projects on the release with the fixes, with the earlier numbers beside it, and the first projects scanned again are marked as seen during the fixes. The reserve has a row of its own beside the headline.
+
+"All new projects" means those with the role `first`, `held-back` or `reserve`. The unseen projects have rows of their own, beside the headline of 0.1.0-rc.5.
 
 **A project scanned again with a later build** keeps its commit and the files drawn for recall:
 
 - **The draw is made again** over the new scan. A call's key leaves out the build, so a call keeps its place in the order. A new call can push an earlier one out of a group that has a limit.
+- **The draw also takes every finding that an earlier build lacks,** and every alert that it marks otherwise as a default, as the group `new`: see [Precision](#precision). It records each of them in `changes.tsv`, whatever group took it, with each named finding of the earlier build that the later one lacks, in test code too. For 0.3.0 and its release candidates the earlier build is 0.2.0-rc.1, the last one measured before it.
 - **A first label is copied from the last build labeled only when nothing about the call changed:** its group, path, line, rule, symbol and algorithm, the SARIF results on its line, its mark as a default, and its occurrence in the CBOM, apart from rules that other calls add to a component it shares. Every other call is labeled anew.
 - **The second labeler's tenth is drawn again** for the new build, so it can take calls whose first label was copied.
 - **Each call listed for recall gets a row for the new build,** with `found`, `named` and `covered` set from the new scan and the new build's README.
 - **The known projects are scanned again too.** Their row stays apart and is never the headline.
 
-Each commit is the head of the project's default branch when the list was made, early on 11 Dec 2026 (UTC), or, for the known projects, the commit already in use.
+Each commit is the head of the project's default branch when the list was made, early on 11 Dec 2026 (UTC), or, for the known projects, the commit already in use. The unseen projects are at the head of their default branch on the day their list was made.
+
+### The unseen projects
+
+**Why they are needed.** 0.3.0 reads more names, and its changes were picked from calls that 0.2.0-rc.1 could not name in the 14 projects. So figures from those projects flatter it. Projects never seen can show whether the new names are correct.
+
+**How they are chosen.** This rule was written before the list was fetched and before any of their code was read:
+
+1. **The list** is the 100 Java repositories with the most stars on GitHub, by GitHub's own search (`language:java`, sorted by stars), on the day the rule was written: early on 22 Dec 2026 (UTC).
+2. **Left out,** going by the repository's page and the files at its top:
+   - the 14 projects above, forks and archived repositories;
+   - a repository with no Maven or Gradle build at the top: no `pom.xml`, `build.gradle`, `build.gradle.kts`, `settings.gradle` or `settings.gradle.kts`;
+   - one that is no software project, such as a tutorial, a collection of examples or exercises, or a list of links.
+3. **The rest are put in order by hash,** as calls are: the purpose is `unseen` and the key is the repository as `OWNER/NAME`.
+4. **They are taken in that order.** Each is cloned, and its own directories for tests, examples, samples and benchmarks are listed from its file list, as for the 14.
+5. **Its lines of code are counted** that match the text of a `likely` file, outside test code and hidden directories. Imports and comments do not count. `score.py likely` gives the number. That listing and that count are the only look at its code.
+6. **The first four with 15 lines or more are pinned** in `projects.tsv`: three as `unseen` and the fourth as `unseen-reserve`. If the 100 run out first, the next 100 of the same day's list follow.
+
+[unseen.tsv](unseen.tsv) holds the list, the reason for each one left out, and the count of each one taken. The first 14 in the order were taken, and the 14th was the fourth to pass. The same four pass when only the directories that every project shares are left out.
+
+**How they are measured:**
+
+- **Each is scanned twice on one day,** once 0.3.0-rc.1 is released: with it, and with the released 0.2.0. Neither scan is made earlier, so nothing in 0.3.0-rc.1 can come from them.
+- **The sample is drawn from the scan of 0.3.0-rc.1.** The scan of 0.2.0 is its earlier build, so every finding 0.3.0 adds outside test code, for a call that selects an algorithm, gets a label.
+- **Recall is given at both builds,** over the same files and calls, so the difference is the number of calls that gain a name. With three projects that number is rough.
+- **If their results lead to a fix,** of any size, the three are marked as seen, and the fourth gets its one round: it is scanned on one day with the fixed build and with the released 0.2.0, and measured the same way.
+
+## What 0.3.0 has to meet
+
+These conditions were written before any scan of 0.3.0:
+
+- **No new finding is wrong.** One that a labeler calls `wrong`, in any project, is fixed before 0.3.0 is released, or the change that gave it is taken out. The same goes for a mark as a default that is off, on a new finding or on one whose mark changed. `changes.tsv` names the new findings, and `results.md` counts those labeled `wrong`. A fix means a new release candidate, and new labels for what it changes.
+- **The unseen projects meet the aim:** at least 90% of the alerts checked in their group `alert` are `correct`, pooled. That is the row of the unseen projects in the table of calls that alert, outside test code, in `results.md`; the groups `weak-now` and `new` stay out of it. With fewer than 20 alerts there, at most one may be wrong. Below that, the cause is fixed.
+- **No call loses a name that 0.2.0-rc.1 gives it,** or that 0.2.0 gives it in an unseen project, with one exception: a name that 0.2.0 may read wrongly, in a class that inherits another declaration of it. The draw lists every named finding that the earlier scan has and the later one lacks, as `lost` in `changes.tsv`. That takes in test code, and every kind that gets its name through the same reading: a call that selects an algorithm, a TLS context and a key built from bytes. Each one is read. These are no loss:
+  - the same algorithm under another name;
+  - a name that gains its curve: `EC` that becomes `EC-secp256r1`, or `EC` that becomes `X25519`;
+  - a name that becomes part of a fuller one on its line, as `SHA-256` in `PBKDF2-HMAC-SHA256`;
+  - the `EC` finding of a spec whose curve is now read and joins a generator in the same method: the generator's line then has the finding, with its curve.
+
+  Any other is a name that a call lost, and has to be the exception above.
+- **A fix that comes from the unseen projects** sends the fixed build to the `unseen-reserve` project, for its one round. That project has to meet the first three conditions by itself, not pooled with the others. If it does not, the change in 0.3.0 at fault is taken out, since no unseen project is left to test another fix. If no change in 0.3.0 is at fault, the release waits.
 
 ## Test code
 
@@ -243,11 +288,14 @@ A pattern matches one directory per part, from the repository's root: `*` matche
 | `alert-test` | Calls that alert, in test code | 15 |
 | `fine` | Calls rated `fine`, outside test code | 15 |
 | `weak-now` | Every `weak-now` call outside test code that `alert` did not take | All |
+| `new` | Every other finding outside test code that the scan of an earlier build lacks, and every other alert that it marks otherwise as a default. Drawn when the project has such a scan | All |
 
 - A wrong `weak-now` call is a wrong high-severity alert, so every one is checked. Those that `alert` did not take get a table of their own and stay out of the numbers for `alert`.
-- Calls that alert come from the SARIF file. Calls rated `fine` come from the CBOM, from components whose confidence is `high` or `default`: a default names the algorithm the code passes unless it is given another. The CBOM also lists keys built from bytes, as components whose asset type is `related-crypto-material`; `score.py` leaves those out, since a key spec is counted apart, in `recall.tsv`. And it lists name constants; `score.py` tells a call from a constant by its snippet: in a call, the symbol's last name is followed by `(`, such as `getInstance` for `Cipher.getInstance`, or `SHA256Digest` for `new SHA256Digest`, written with or without its package. It stops when an occurrence has no symbol or snippet, or when the snippet contradicts its component, such as a call in a component that holds only constants.
+- **The group `new` works the same way.** A release that reads more names adds findings, and where a group is full the draw would leave them out. A finding is the same in two scans when its path, line, symbol and algorithm are. An alert whose mark as a default changed is new too; for that, alerts are matched by path, line, rule and algorithm, which is how Shorline tells two alerts apart. The group takes calls that alert, calls rated `fine`, and calls with an algorithm that the policy does not rate, such as BLAKE2b. It takes no TLS context: one that asks for a retired version alerts as `weak-now`, so another group has it.
+- **The mark of a call that does not alert is checked apart.** An alert's text says when it is a default. The CBOM gives one mark for all calls of an algorithm, `default` only when every one of them is, so a scan of a project cannot show the mark of one call. For 0.3.0, each file with calls rated `fine` or not rated, outside test code, is therefore scanned alone, by both builds. Another file can matter to a call in two cases: this scan lacks a name that the project's scan gives the call, even if it has another, or it marks a name of the call as a default. For each such call a labeler looks in the code for the files its names come from, and the file is scanned again together with them. A mark that changed, or that a new finding has, is read in the code by the rule on marks below, and the results say how many there are and how many are off. This can still miss a mark where the files scanned together call the same algorithm more than once. The script for this step, and its place in [Running it](#running-it), come with the round of 0.3.0-rc.1.
+- Calls that alert come from the SARIF file. The others, rated `fine` or not rated, come from the CBOM, from components whose confidence is `high` or `default`: a default names the algorithm the code passes unless it is given another. The CBOM also lists keys built from bytes, as components whose asset type is `related-crypto-material`; the draw leaves those out, since a key spec is counted apart, in `recall.tsv`. Only the list of lost findings reads them. And it lists name constants; `score.py` tells a call from a constant by its snippet: in a call, the symbol's last name is followed by `(`, such as `getInstance` for `Cipher.getInstance`, or `SHA256Digest` for `new SHA256Digest`, written with or without its package. It stops when an occurrence has no symbol or snippet, or when the snippet contradicts its component, such as a call in a component that holds only constants.
 - **The draw is by hash,** so anyone can repeat it in any language. Items are sorted by the SHA-256, in hex, of the seed, a purpose and the item's key, joined by `|`, and the first are taken. The seed is in `score.py`.
-  - A call's key is its project, path, line, SARIF rule (`fine` for a call rated `fine`) and algorithm, joined by `|`, with `|2`, `|3` and so on added to repeats in the order of the SARIF file, or of the CBOM for calls rated `fine`. Its purpose is `precision`. Its id is the first 12 hex digits of the SHA-256 of its build and key, joined by `|`.
+  - A call's key is its project, path, line, SARIF rule (`fine` for a call rated `fine`, `unknown` for one not rated) and algorithm, joined by `|`, with `|2`, `|3` and so on added to repeats in the order of the SARIF file, or of the CBOM for calls that do not alert. Its purpose is `precision`. Its id is the first 12 hex digits of the SHA-256 of its build and key, joined by `|`.
   - A file's key is its path, and its purpose is `files|PROJECT|GROUP`.
   - The second labeler's tenth is drawn over the calls' ids with the purpose `check`, and over the files' paths with `check|PROJECT`. It takes a tenth, rounded up, of all the calls drawn for one project and build, whatever their group, and a tenth, rounded up, of the files drawn for the project.
 
@@ -269,7 +317,9 @@ A pattern matches one directory per part, from the repository's root: `*` matche
 | Case | Label |
 | --- | --- |
 | The code can pass several names: a local set in several branches, the two sides of `?:`, or a method that returns one of several names | Each finding is judged alone. It is `correct` when some path through the file passes that name to that call. Which path runs in practice is not the question |
-| No path passes the name to the call, such as one that is always replaced first, or one set just before a `return` or a `throw` | `wrong`, with the reason `algorithm` |
+| A name that a caller in the same file passes as an argument, through any number of methods or a constructor | `correct` by the same test: some path through the file passes that name to that call |
+| A name from a table, an enum or a constant, as in `NAMES[i]` or `suite.digest()` | `correct` when the code reads that table, enum or constant at the call and it holds the name. Which index, key or constant occurs at run time is not the question |
+| No path passes the name to the call, such as one that is always replaced first, or one set just before a `return` or a `throw`. The same goes for a name the code rules out, such as that of `Suite.OLD` where the code can only use `Suite.NEW` | `wrong`, with the reason `algorithm` |
 | A default: the name the code passes unless a caller, a setter or another file sets another | `correct` by the same test: some path through the file passes that name. The note has the word `default`, and says so when every caller in the project is seen to set another name |
 | The mark itself is off: a default that nothing outside the file can change, or a finding with no mark where something can | The mark does not change the label. The note has the words `wrong mark`. A finding marked as a default that is none is not counted as a default, so its note starts with `wrong mark` |
 | A name the code can pass and Shorline does not report | Nothing here: a missed name is a matter for recall |
@@ -304,7 +354,7 @@ Three rules on what one call is:
 
 - **A class built inline as the argument of another counted class is part of that call.** `new HMac(new SHA512Digest())` is one call, HMAC with SHA-512, and `new PKCS5S2ParametersGenerator(new SHA256Digest())` is one call, PBKDF2 with HMAC-SHA256. It is named only if the whole algorithm is.
 - **A spec given to a generator in the same method counts with the generator's call,** even on another line. A spec used any other way counts on its own.
-- **A call that can select several algorithms is one call.** Its `algorithm` lists every name the file shows for it, joined by ` or `, with `or parameter` added when code outside the file can set another. `parameter` alone means the file shows none.
+- **A call that can select several algorithms is one call.** Its `algorithm` lists every name the file shows for it, joined by ` or `, with `or parameter` added when code outside the file can set another. `parameter` alone means the file shows none. A constant of another file or of a library counts as a name the file shows.
 
 Counted apart, by kind, and not in recall:
 
@@ -374,6 +424,10 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
 | 20 Dec 2026 | For 0.2.0, the headline stays that of 0.1.0-rc.5, and the figures of 0.2.0-rc.1 stand beside it, marked as seen | Every project has now been seen. Some changes in 0.2.0 were written from calls that 0.1.0-rc.5 missed in the new projects, three of them in NiFi, a held-back project. So no figure of 0.2.0 is one of unseen code. This was decided on 18 Dec 2026, before any change in 0.2.0 was made |
 | 20 Dec 2026 | A finding marked as a default that is none is not counted as a default. The WildFly Elytron finding at `PasswordBasedEncryptionUtil` line 538 is labeled so at 0.1.0-rc.5 and 0.2.0-rc.1, and three RSA calls in Jenkins, Netty and Spring Security get notes with the key size the code shows, at every build that lists them | The second labeler, at 0.2.0-rc.1, read that mark as off, where the first labels had counted the finding as a default. It also gave key sizes that the third rule on verdicts asks for and the first labels left out. No label changed. The defaults at 0.1.0-rc.5 fall from 11 to 10 in the new projects, and none of the keys is under 2048 bits |
 | 20 Dec 2026 | Argon2's type is a detail: a call reported as Argon2 is named, whatever its type, and for precision the type is one of the details | Shorline 0.2.0-rc.1 reports Argon2 without its type, and the method did not say whether the type is part of the algorithm. The policy rates every type `fine`. The reading was chosen after the output of 0.2.0-rc.1 was seen, and it decides four of the seven calls newly named in the new projects |
+| 22 Dec 2026 | The roles `unseen` and `unseen-reserve`, the rule that chooses their projects, and the conditions 0.3.0 has to meet | The changes in 0.3.0 were picked from calls in the 14 projects, so those cannot show how it does on other code. All of this was written before any change in 0.3.0 was made |
+| 22 Dec 2026 | The group `new`, and `changes.tsv` | 0.3.0 will add findings, many of them rated `fine` in projects where the draw of `fine` calls is already full. Without the group most of those would get no label. The file records which findings are new, whatever group took them, and which ones the later build lost, so the conditions can be checked from the files |
+| 22 Dec 2026 | The rules on names that a caller passes, and on names from a table, an enum or a constant | 0.3.0 will report such names, and the rules did not name the cases. Written before any scan of it |
+| 22 Dec 2026 | For recall, a constant of another file or of a library counts as a name the file shows, and the label of one call in WildFly Elytron is corrected to match, at all four builds | The labels already treated ten of the eleven such calls so. The eleventh, `DigestAuthenticationMechanism` line 202, falls back to `MD5`, a constant of another file, and was labeled `parameter`. It is now `MD5 or parameter`, with the cause `other-file`. The call is found and not named either way, so no share changes. One call moves between two causes: in the first projects at 0.1.0-rc.5, `parameter` falls from 59 to 58 and `other-file` rises from 8 to 9 |
 
 ## Running it
 
@@ -389,6 +443,8 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
    ```sh
    python3 accuracy/score.py draw keycloak --scans ../accuracy-run/scans-0.1.0-rc.2 --clones ../accuracy-run/clones
    ```
+
+   A project already drawn for another build, or an unseen one, also needs `--earlier` with the folder of the earlier build's scans, which must be an older build. Such a draw also adds its rows to `changes.tsv`. The labels up to 0.2.0-rc.1 were drawn before this option, so they hold no `new` rows and `changes.tsv` holds no rows. To draw one of those builds again, start with an empty folder for `--labels`.
 
 4. Label `precision.tsv`. Read each file in `files.tsv`, list its calls and other uses in `recall.tsv`, and write its number of calls in `calls`, 0 for none. A file whose `calls` is empty counts as not read.
 5. Add the calls labeled `uncertain` to the second labeler's file, who then fills in the three `second-*.tsv` files:
@@ -415,11 +471,16 @@ All are tab-separated, with a header line, in `labels/`. An empty field keeps it
 
 | File | One row for | Columns |
 | --- | --- | --- |
-| `precision.tsv` | Each call drawn | `id`, `project`, `build`, `group`, `path`, `line`, `rule`, `symbol`, `algorithm`, `sarif_rule` (or `fine`), `label`, `reason`, `details`, `note` |
+| `precision.tsv` | Each call drawn | `id`, `project`, `build`, `group`, `path`, `line`, `rule`, `symbol`, `algorithm`, `sarif_rule` (or `fine`, or `unknown` for a call not rated), `label`, `reason`, `details`, `note` |
 | `files.tsv` | Each file drawn | `project`, `group`, `candidates` (the group's size), `path`, `calls` (the number of `call` rows for the file in `recall.tsv`, the same for every build) |
 | `recall.tsv` | Each call or use the first labeler lists | `project`, `build`, `path`, `line`, `kind` (`call` or a kind counted apart), `api`, `algorithm`, `covered`, `found`, `named`, `cause`, `note` |
 | `second-precision.tsv` | Each call the second labeler checks | `id`, `project`, `build`, `path`, `line`, `rule`, `symbol`, `algorithm`, `sarif_rule`, `label`, `reason`, `note` |
 | `second-files.tsv` | Each file the second labeler reads | `project`, `path`, `calls` |
 | `second-recall.tsv` | Each call or use the second labeler lists | `project`, `path`, `line`, `kind`, `api`, `algorithm` |
+| `changes.tsv` | Each draw given an earlier build's scans, and each finding that differs between the two | `project`, `build`, `earlier` (the earlier build), `change`, `id` (the finding's row in `precision.tsv`; empty for `compared` and `lost`), `path`, `line`, `symbol`, `algorithm`, `sarif_rule` |
+
+In `changes.tsv`, `change` is `compared` for the draw itself, `new` for a finding the earlier scan lacks, `mark` for an alert it marks otherwise as a default, and `lost` for a named finding the later scan lacks. The `new` and `mark` rows are outside test code. A `lost` row can be in test code and of any kind, and its `sarif_rule` holds the verdict the earlier scan gave. A call that the later scan names otherwise is one `lost` and one `new`. A draw that finds no difference still leaves its `compared` row.
 
 `draw` fills in everything but the labels. The files depend only on the commit, so a project scanned again with a later build keeps its files, and its calls get rows in `recall.tsv` for that build.
+
+[unseen.tsv](unseen.tsv) lies beside this page and is no label file. Its columns are `rank` (by stars), `repository`, `stars`, `left_out` (the reason, or `-`), `commit` (the head of the default branch that day) and `lines` (the count of step 5, or `-` for one that was not reached or was left out).

@@ -226,6 +226,12 @@ Samples drawn with the seed `shorline-accuracy-2026-12-11`.
 
 None.
 
+## New findings outside test code that no other group took
+
+New means that the scan of an earlier build lacks the finding, or marks the alert otherwise as a default. Only a draw given that scan takes any: the table of findings that differ counts those draws, and `changes.tsv` names them.
+
+None drawn.
+
 ## Details of the calls checked
 
 | Build | Right | Wrong | Not reported |
@@ -234,6 +240,10 @@ None.
 | 0.1.0-rc.3 | 105 | 0 | 243 |
 | 0.1.0-rc.5 | 139 | 0 | 269 |
 | 0.2.0-rc.1 | 145 | 0 | 267 |
+
+## Findings that differ from an earlier build
+
+None compared.
 
 ## Recall outside test code
 
@@ -330,19 +340,19 @@ Shares are weighted: a file stands for the files of its group that were not read
 
 | Build | Cause | Calls |
 | --- | --- | ---: |
-| 0.1.0-rc.2 | other-file | 10 |
-| 0.1.0-rc.2 | parameter | 85 |
+| 0.1.0-rc.2 | other-file | 11 |
+| 0.1.0-rc.2 | parameter | 84 |
 | 0.1.0-rc.2 | no-rule | 40 |
 | 0.1.0-rc.2 | name-missing | 5 |
-| 0.1.0-rc.3 | other-file | 10 |
-| 0.1.0-rc.3 | parameter | 126 |
+| 0.1.0-rc.3 | other-file | 11 |
+| 0.1.0-rc.3 | parameter | 125 |
 | 0.1.0-rc.3 | no-rule | 27 |
 | 0.1.0-rc.3 | name-missing | 3 |
-| 0.1.0-rc.5 | other-file | 10 |
-| 0.1.0-rc.5 | parameter | 125 |
+| 0.1.0-rc.5 | other-file | 11 |
+| 0.1.0-rc.5 | parameter | 124 |
 | 0.1.0-rc.5 | no-rule | 28 |
-| 0.2.0-rc.1 | other-file | 10 |
-| 0.2.0-rc.1 | parameter | 125 |
+| 0.2.0-rc.1 | other-file | 11 |
+| 0.2.0-rc.1 | parameter | 124 |
 | 0.2.0-rc.1 | no-rule | 18 |
 
 ## Crypto outside today's scope, in the files read
@@ -394,14 +404,15 @@ The SHA-256 of every file these tables come from. The same files give the same t
 
 | File | SHA-256 |
 | --- | --- |
-| `score.py` | `64964d005ca63977e3c6361170a1ee3d786b35fba94527647d9fe161b3acf038` |
-| `projects.tsv` | `41ae250e63a92fb306f7730036f556d858b368148f88eeca01fa0fbe12691c3b` |
+| `score.py` | `b5c5f8269f727245956871c058cd8712c3ca72037e709e3a0cd652439f06140f` |
+| `projects.tsv` | `83cc1b1117210827c306e08a143e18b2e6c294e093ca545ad201cf5c4006c79a` |
 | `labels/precision.tsv` | `d55efe9fbef11a450a33045ec44756bc09b2680a0cde67f850c686199ec1c24f` |
 | `labels/files.tsv` | `7a5d6c343c9f0dd0ec51b1fb98e1d3a2b7b6a4a21581ec3b4769b644c07804e6` |
-| `labels/recall.tsv` | `2d628d4b757b5cbf71ea779502997048c0d0632e8ae3424195ceb5f0d643af98` |
+| `labels/recall.tsv` | `c37948e37934296f4be880efcc830eedd892632b26bec7712ecc4fe7b557880f` |
 | `labels/second-precision.tsv` | `f5ea3493716894fd24c295bcd11f279c6694d76a8e5412773e12fd938ceae54c` |
 | `labels/second-files.tsv` | `4ef002a964ce63ab563d5a015bea8ef859f6c305894319d9986f05dc2d85864a` |
 | `labels/second-recall.tsv` | `7efeffd12d45b16f7deb7aaa59052091d0b4dc652e406841dab3dbc8ab66b0ba` |
+| `labels/changes.tsv` | `d347085367a367a49add81220d11565a96e7e8ff3757c1ebf251a53710956acf` |
 | The binary of `scans-0.1.0-rc.2`, `shorline 0.1.0-rc.2` | `8e334ac2fe8ca1c4e02dd7b5bfdb279c13519fbbf9e0e4f5982a8ba183f7348b` |
 | `scans-0.1.0-rc.2/keycloak.sarif` | `744f97ed3e39b8929afc2852dffde2d4bce2419588f3dd66fab0096db0a53793` |
 | `scans-0.1.0-rc.2/keycloak.cdx.json`, without its serial number and timestamp | `815d6efad07f1c861471bd517d4d558fffd196b4bbda9220e9745d3c49316fa6` |

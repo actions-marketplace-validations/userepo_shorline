@@ -3,11 +3,13 @@
 #   name    the project's short name, used for file names
 #   role    known: used while Shorline was written; first: new, scanned first;
 #           held-back: new, scanned after any fixes; reserve: new, kept back
-#           longest and scanned once the fixes are done
+#           longest and scanned once the fixes are done; unseen and
+#           unseen-reserve: new, chosen for 0.3.0 by a rule (see README.md)
 #   url     the repository
 #   commit  the commit scanned: the head of the default branch when this list
 #           was made, early on 11 Dec 2026 (UTC), or the commit already in
-#           use for the known projects
+#           use for the known projects; for the unseen ones, the head on
+#           the day unseen.tsv was made
 #   tests   directories of code for tests, examples, samples and benchmarks,
 #           beyond those every project shares (see README.md); `-` for none
 #
@@ -28,3 +30,7 @@ netty	held-back	https://github.com/netty/netty	77be586a4e3f50f0bc3ad037e7eef3d24
 nifi	held-back	https://github.com/apache/nifi	bcefa7f0e8397de33fa4cf47523d35965501c063	nifi-system-tests/ nifi-mock/ nifi-connector-mock-bundle/ **/nifi-*-test-utils/ **/nifi-mock-record-utils/ **/nifi-graph-test-clients/ nifi-registry/nifi-registry-core/nifi-registry-test/
 tomcat	reserve	https://github.com/apache/tomcat	cb2a2056543c4122ae99a1557e5d368f611744d3	test/ webapps/examples/ webapps/docs/
 cas	first	https://github.com/apereo/cas	a377ab699f8ee6f3267f10df7d9ed3a09e61e209	ci/
+wxjava	unseen	https://github.com/binarywang/WxJava	6a76e26430310406cd278469a818d53909489274	weixin-java-pay/src/main/java/com/github/binarywang/wxpay/example/
+hutool	unseen	https://github.com/chinabugotech/hutool	87ec11862baae72914df703e25939eb44a8a843c	-
+shardingsphere	unseen	https://github.com/apache/shardingsphere	cdf9e0b2a1e80bd521b0e2cce1b8f733fb1d6ae7	test/ examples/
+spring-boot	unseen-reserve	https://github.com/spring-projects/spring-boot	4f153f065644f55e201867b43911c63b482cc8ea	smoke-test/ system-test/ integration-test/ test-support/ documentation/ core/spring-boot-test*/ module/*-test/ module/spring-boot-restdocs/ module/spring-boot-resttestclient/ module/spring-boot-webtestclient/ **/src/dockerTest/ **/src/intTest/ **/src/systemTest/

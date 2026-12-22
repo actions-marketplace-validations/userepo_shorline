@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
 """Draws the samples of the accuracy run and computes its tables.
 
-    score.py draw PROJECT --scans DIR --clones DIR
+    score.py likely CLONE [--tests PATTERNS]
+        Counts the lines of code outside test code that match the text of
+        a file likely to hold a crypto call, for choosing a project.
+        PATTERNS are its test directories, as in projects.tsv.
+    score.py draw PROJECT --scans DIR --clones DIR [--earlier DIR]
         Adds PROJECT's sample to the label files: the calls to check for
         precision, the files to read for recall, and the tenth of each that
         a second labeler checks. A project is drawn once for each build.
+        --earlier gives the scans of an earlier build: each finding they
+        lack, and each alert they mark otherwise as a default, is drawn
+        too, outside test code. changes.tsv gets a row for each of those,
+        and for each named finding of the earlier build that this scan
+        lacks, of any kind and in test code too.
     score.py uncertain
         Adds every call labeled `uncertain` to the second labeler's file.
     score.py score [--scans DIR]...
@@ -13,9 +22,9 @@
         build's folder, it also checks each call marked found against the
         scan of its build.
 
-DIR for --scans holds NAME.sarif and NAME.cdx.json for each project, as
-run.sh writes them, all from one build; DIR for --clones holds each
-project's clone in NAME/.
+DIR for --scans and --earlier holds NAME.sarif and NAME.cdx.json for each
+project, as run.sh writes them, all from one build; DIR for --clones holds
+each project's clone in NAME/.
 Only the Python standard library is used. See README.md for the method.
 """
 
@@ -61,6 +70,11 @@ SHARED_TEST_PATTERNS = (
 
 NAME_CONSTANT_RULE = "java/name-constant"
 
+# How the text of an alert says that other code can set another name. The
+# CBOM has no such mark for one call: it marks a component as a default
+# only when every call in it is one.
+DEFAULT_MARK = " It is a default: "
+
 # The text that makes a file likely to hold a call that selects an
 # algorithm; each part is one kind of call that README.md counts. The list
 # comes from the JDK and BouncyCastle, not from Shorline's rules.
@@ -94,6 +108,10 @@ RECALL_COLUMNS = (
     "covered", "found", "named", "cause", "note",
 )
 SECOND_RECALL_COLUMNS = ("project", "path", "line", "kind", "api", "algorithm")
+CHANGES_COLUMNS = (
+    "project", "build", "earlier", "change", "id", "path", "line", "symbol",
+    "algorithm", "sarif_rule",
+)
 
 LABELS = ("correct", "wrong", "uncertain")
 REASONS = ("class", "algorithm", "verdict", "repeat", "other")
@@ -103,8 +121,17 @@ CAUSES = (
     "other-file", "parameter", "config", "no-rule", "name-missing",
     "wrong-name", "wrapper", "not-read", "bug",
 )
-GROUPS = ("alert", "alert-test", "fine", "weak-now")
+GROUPS = ("alert", "alert-test", "fine", "weak-now", "new")
+# The projects that are new and were scanned while 0.1.0 was made. The
+# unseen ones came later, and have rows of their own.
+NEW_ROLES = ("first", "held-back", "reserve")
+UNSEEN_ROLES = ("unseen", "unseen-reserve")
+ROLES = ("known", *NEW_ROLES, *UNSEEN_ROLES)
 YES_NO = ("yes", "no")
+# What a draw given an earlier build's scan records: that it compared the
+# two, each finding outside test code that is new or is an alert marked
+# otherwise as a default, and each named finding that the later scan lost.
+CHANGES = ("compared", "new", "mark", "lost")
 
 
 class Problem(Exception):
@@ -128,7 +155,7 @@ def read_projects(path):
     for row in rows:
         if row["name"] in projects:
             raise Problem(f"{path}: {row['name']} is listed more than once")
-        if row["role"] not in ("known", "first", "held-back", "reserve"):
+        if row["role"] not in ROLES:
             raise Problem(f"{path}: {row['name']} has role {row['role']!r}")
         if not re.fullmatch(r"[0-9a-f]{40}", row["commit"]):
             raise Problem(f"{path}: {row['name']} has no full commit")
@@ -213,6 +240,29 @@ def scan_build(scans, name):
     return sarif_version, sarif, cbom
 
 
+def release(build):
+    """The place of a build among the releases. A release candidate comes
+    before its release."""
+    parts = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", build)
+    if not parts:
+        raise Problem(f"{build} is no version of a release or a release candidate")
+    *version, candidate = parts.groups()
+    return (*map(int, version), math.inf if candidate is None else int(candidate))
+
+
+def in_release_order(builds):
+    """The builds as they were released. One that is no version of a release
+    goes last, by its text."""
+
+    def place(build):
+        try:
+            return 0, release(build), build
+        except Problem:
+            return 1, (), build
+
+    return sorted(builds, key=place)
+
+
 def properties(component):
     values = collections.defaultdict(list)
     for prop in component.get("properties", []):
@@ -233,18 +283,20 @@ def is_call(occurrence):
     return re.search(r"\b" + re.escape(last) + r"\s*\(", snippet) is not None
 
 
-def occurrences(cbom):
+def occurrences(cbom, keys=False):
     """Each place in the CBOM where an algorithm is called or named, or a
     protocol is selected: (path, line, component, occurrence, is_call).
 
     A key built from bytes is a component of its own, which is no call:
-    key specs are counted apart, in recall.tsv."""
+    key specs are counted apart, in recall.tsv. With `keys` they are
+    given too."""
+    kinds = (None, "algorithm", "protocol") + (("related-crypto-material",) if keys else ())
     places = []
     for component in cbom.get("components", []):
         if component.get("type") != "cryptographic-asset":
             continue
         asset_type = component.get("cryptoProperties", {}).get("assetType")
-        if asset_type not in (None, "algorithm", "protocol"):
+        if asset_type not in kinds:
             continue
         rules = set(properties(component)["shorline:rule"])
         for occurrence in component.get("evidence", {}).get("occurrences", []):
@@ -279,6 +331,7 @@ def alerts(sarif, cbom):
             "symbol": next(iter(at)) if len(at) == 1 else "",
             "algorithm": props.get("shorline:algorithm", ""),
             "sarif_rule": result["ruleId"],
+            "default": DEFAULT_MARK in result["message"]["text"],
         })
     return calls
 
@@ -288,12 +341,15 @@ def alerts(sarif, cbom):
 NAMED = (["high"], ["default"])
 
 
-def fine_calls(cbom):
-    """The calls rated `fine` that name their algorithm, plainly or as a default."""
+def rated_calls(cbom, verdict):
+    """The calls with this verdict that name their algorithm, plainly or as
+    a default. A protocol is no algorithm."""
     calls = []
     for path, line, component, occurrence, call in occurrences(cbom):
         props = properties(component)
-        if not call or props["shorline:confidence"] not in NAMED or props["shorline:verdict"] != ["fine"]:
+        if not call or props["shorline:confidence"] not in NAMED or props["shorline:verdict"] != [verdict]:
+            continue
+        if component.get("cryptoProperties", {}).get("assetType") == "protocol":
             continue
         rules = [rule for rule in props["shorline:rule"] if rule != NAME_CONSTANT_RULE]
         calls.append({
@@ -302,9 +358,90 @@ def fine_calls(cbom):
             "rule": rules[0] if len(rules) == 1 else "",
             "symbol": occurrence["symbol"],
             "algorithm": component["name"],
-            "sarif_rule": "fine",
+            "sarif_rule": verdict,
         })
     return calls
+
+
+def added(calls, cbom, earlier):
+    """Those of `calls`, which the CBOM lists, that the earlier CBOM does
+    not. A finding is the same when its path, line, symbol and algorithm
+    are; where the CBOM lists one more often, the last ones are new."""
+
+    def listed(document):
+        return collections.Counter(
+            (path, line, component["name"], occurrence["symbol"])
+            for path, line, component, occurrence, call in occurrences(document) if call
+        )
+
+    here = listed(cbom)
+    more = here - listed(earlier)
+    known = {tuple(place) for *place, _ in here}
+    symbols = collections.defaultdict(list)
+    for *place, symbol in more:
+        symbols[tuple(place)].append(symbol)
+    new = []
+    for call in reversed(calls):
+        place = (call["path"], call["line"], call["algorithm"])
+        # An alert that the CBOM names otherwise would never read as new.
+        if place not in known:
+            raise Problem(f"{call['path']}:{call['line']}: the scan reports {call['algorithm']}, "
+                          "but its CBOM lists no such call there")
+        # An alert on a line with several calls has no symbol: any may be its own.
+        for symbol in [call["symbol"]] if call["symbol"] else symbols[place]:
+            if more[(*place, symbol)]:
+                more[(*place, symbol)] -= 1
+                new.append(call)
+                break
+    return new[::-1]
+
+
+def lost_findings(cbom, earlier):
+    """The named findings of the earlier CBOM that this one lacks. Each kind
+    counts, and test code too: a call that selects an algorithm, a TLS
+    context and a key built from bytes all take their name through the same
+    reading, and a list needs no labels. A finding is the same when its
+    path, line, symbol and name are; `sarif_rule` holds its verdict."""
+
+    def named(document):
+        return [
+            {"path": path, "line": line, "symbol": occurrence["symbol"], "algorithm": component["name"],
+             "sarif_rule": "/".join(properties(component)["shorline:verdict"])}
+            for path, line, component, occurrence, call in occurrences(document, keys=True)
+            if call and properties(component)["shorline:confidence"] in NAMED
+        ]
+
+    def place(finding):
+        return finding["path"], finding["line"], finding["algorithm"], finding["symbol"]
+
+    left = collections.Counter(place(finding) for finding in named(cbom))
+    lost = []
+    for finding in named(earlier):
+        if left[place(finding)]:
+            left[place(finding)] -= 1
+        else:
+            lost.append(finding)
+    return lost
+
+
+def remarked(calls, earlier):
+    """Those of the alerts `calls` that the `earlier` alerts mark otherwise:
+    as a default where these do not, or the other way. An alert is the same
+    when its path, line, rule and algorithm are, which is how Shorline tells
+    two alerts apart. The symbol would not do: it comes from the CBOM, and
+    is empty where a line holds calls with several."""
+
+    def marks(alerts_):
+        return collections.Counter((place(call), call["default"]) for call in alerts_)
+
+    def place(call):
+        return call["path"], call["line"], call["sarif_rule"], call["algorithm"]
+
+    now, before = marks(calls), marks(earlier)
+    gained, lost = now - before, before - now
+    # One more of the same alert has no other mark that went away.
+    return [call for call in calls
+            if gained[(place(call), call["default"])] and lost[(place(call), not call["default"])]]
 
 
 # --- Label files ------------------------------------------------------------
@@ -400,6 +537,7 @@ def label_paths(labels):
         "second-precision": labels / "second-precision.tsv",
         "second-files": labels / "second-files.tsv",
         "second-recall": labels / "second-recall.tsv",
+        "changes": labels / "changes.tsv",
     }
 
 
@@ -438,6 +576,24 @@ def candidates(clone, project):
     return groups
 
 
+def likely_lines(clone, project):
+    """How many lines of code outside test code match LIKELY. An import and
+    a comment call nothing, and files in hidden directories are left out."""
+    count = 0
+    for path in java_files(clone):
+        if in_tests(path, project) or any(part.startswith(".") for part in path.split("/")):
+            continue
+        for line in (clone / path).read_text(encoding="utf-8", errors="replace").splitlines():
+            if LIKELY.search(line) and not line.lstrip().startswith(("import ", "//", "/*", "*")):
+                count += 1
+    return count
+
+
+def likely(args):
+    project = {"tests": [*SHARED_TEST_PATTERNS, *args.tests.split()]}
+    print(likely_lines(args.clone, project))
+
+
 def draw(args):
     projects = read_projects(args.projects)
     if args.project not in projects:
@@ -453,9 +609,18 @@ def draw(args):
         raise Problem(f"{clone} has changes")
     build, sarif, cbom = scan_build(args.scans, name)
     paths = label_paths(args.labels)
-    drawn = read_tsv(paths["precision"], PRECISION_COLUMNS)
+    # A draw that takes no call leaves a row in changes.tsv alone.
+    drawn = read_tsv(paths["precision"], PRECISION_COLUMNS) + read_tsv(paths["changes"], CHANGES_COLUMNS)
     if any(row["project"] == name and row["build"] == build for row in drawn):
         raise Problem(f"{name} is already drawn for {build}")
+    earlier_build, earlier_sarif, earlier = None, None, None
+    if args.earlier:
+        earlier_build, earlier_sarif, earlier = scan_build(args.earlier, name)
+        if release(earlier_build) >= release(build):
+            raise Problem(f"{name}: --earlier holds a scan of {earlier_build}, which is not older than {build}")
+    elif project["role"] in UNSEEN_ROLES or any(row["project"] == name for row in drawn):
+        # Rows are only ever added, so a group left out by mistake stays out.
+        raise Problem(f"{name} has an earlier scan to compare with: give its folder with --earlier")
 
     # The key leaves out the build, so a later build draws the same calls
     # where it reports them the same way; the id tells the builds apart.
@@ -463,10 +628,12 @@ def draw(args):
         return f"{name}|{call['path']}|{call['line']}|{call['sarif_rule']}|{call['algorithm']}"
 
     found = unique_keys(alerts(sarif, cbom), key_of)
-    fine = unique_keys(fine_calls(cbom), key_of)
+    fine = unique_keys(rated_calls(cbom, "fine"), key_of)
+    unrated = unique_keys(rated_calls(cbom, "unknown"), key_of)
     outside = [call for call in found if not in_tests(call["path"], project)]
     inside = [call for call in found if in_tests(call["path"], project)]
     fine = [call for call in fine if not in_tests(call["path"], project)]
+    unrated = [call for call in unrated if not in_tests(call["path"], project)]
 
     def take(calls, count, group):
         by_key = {call["key"]: call for call in calls}
@@ -481,8 +648,24 @@ def draw(args):
     ]
     rows += take(inside, ALERTS_IN_TESTS, "alert-test")
     rows += take(fine, FINE_OUTSIDE_TESTS, "fine")
+    new, marked, lost = [], [], []
+    if earlier is not None:
+        new = added(outside + fine + unrated, cbom, earlier)
+        marked = [call for call in remarked(outside, alerts(earlier_sarif, earlier)) if call not in new]
+        lost = lost_findings(cbom, earlier)
+    picked = {row["key"] for row in rows}
+    rows += [dict(call, group="new") for call in new + marked if call["key"] not in picked]
     for row in rows:
         row.update(id=digest(build, row["key"])[:12], project=name, build=build)
+    # A new finding that another group took has no other mark of being new.
+    changes = []
+    if earlier is not None:
+        ids = {row["key"]: row["id"] for row in rows}
+        compared = {"project": name, "build": build, "earlier": earlier_build}
+        changes.append(dict(compared, change="compared"))
+        changes += [dict(call, **compared, change="new", id=ids[call["key"]]) for call in new]
+        changes += [dict(call, **compared, change="mark", id=ids[call["key"]]) for call in marked]
+        changes += [dict(call, **compared, change="lost", id="") for call in lost]
 
     checked = blind_ids(rows)
     if len({row["id"] for row in rows}) != len(rows):
@@ -507,9 +690,18 @@ def draw(args):
             (paths["files"], FILES_COLUMNS, files),
             (paths["second-files"], SECOND_FILES_COLUMNS, [{"project": name, "path": path} for path in sorted(checked_files)]),
         ]
+    if earlier is not None:
+        batches.append((paths["changes"], CHANGES_COLUMNS, changes))
     append_all(batches)
     counts = collections.Counter(row["group"] for row in rows)
     print(f"{name} at {build}: " + ", ".join(f"{counts[group]} {group}" for group in GROUPS), file=sys.stderr)
+    if earlier is not None:
+        print(f"{name}: {plural(len(new) + len(marked), 'finding')} outside test code that the scan of "
+              f"{earlier_build} lacks or marks otherwise, all drawn", file=sys.stderr)
+        print(f"{name}: {plural(len(lost), 'named finding')} of {earlier_build} that this scan lacks, "
+              "test code included", file=sys.stderr)
+        for call in lost:
+            print(f"  lost: {call['path']}:{call['line']} {call['algorithm']}", file=sys.stderr)
     if new_files:
         print(f"{name}: candidate files {len(groups['likely'])} likely, {len(groups['other'])} other; "
               f"{len(files)} drawn", file=sys.stderr)
@@ -583,12 +775,13 @@ def final_labels(mine, theirs, warnings):
 
 
 def pools(projects):
-    """The groups of projects the tables pool: each role, and all new ones."""
+    """The groups of projects the tables pool: each role, and all new ones
+    but those that are unseen."""
     by_role = collections.defaultdict(list)
     for name, project in projects.items():
         by_role[project["role"]].append(name)
-    result = [(f"{role} projects", by_role[role]) for role in ("known", "first", "held-back", "reserve") if by_role[role]]
-    new = [name for name, project in projects.items() if project["role"] != "known"]
+    result = [(f"{role} projects", by_role[role]) for role in ROLES if by_role[role]]
+    new = [name for name, project in projects.items() if project["role"] in NEW_ROLES]
     result.append(("all new projects", new))
     return result
 
@@ -613,10 +806,15 @@ def precision_tables(rows, projects, out):
         "alert-test": "Precision of calls that alert, in test code",
         "fine": "Precision of calls rated fine, outside test code",
         "weak-now": "weak-now calls outside test code that the draw did not pick",
+        "new": "New findings outside test code that no other group took",
     }
-    builds = sorted({row["build"] for row in rows})
+    builds = in_release_order({row["build"] for row in rows})
     for group in GROUPS:
         out.append(f"## {titles[group]}\n")
+        if group == "new":
+            out.append("New means that the scan of an earlier build lacks the finding, or marks the alert otherwise "
+                       "as a default. Only a draw given that scan takes any: the table of findings that differ "
+                       "counts those draws, and `changes.tsv` names them.\n")
         labeled = [row for row in rows if row["group"] == group and row["final"]]
         lines = []
         for build in builds:
@@ -636,7 +834,7 @@ def precision_tables(rows, projects, out):
             out.extend(lines)
         else:
             # A header with no rows would not say whether rows are missing.
-            out.append("None.")
+            out.append("None drawn." if group == "new" else "None.")
         out.append("")
     out.append("## Details of the calls checked\n")
     out.append("| Build | Right | Wrong | Not reported |")
@@ -655,6 +853,32 @@ def precision_tables(rows, projects, out):
                 if reasons[(build, reason)]:
                     out.append(f"| {build} | {reason} | {reasons[(build, reason)]} |")
         out.append("")
+
+
+def changes_table(changes, precision, out):
+    """What the draws given an earlier build's scan found to differ. The new
+    findings are counted in whichever group took them."""
+    out.append("## Findings that differ from an earlier build\n")
+    draws = collections.Counter((row["build"], row["earlier"]) for row in changes if row["change"] == "compared")
+    if not draws:
+        # No draw so far was given an earlier scan.
+        out.append("None compared.\n")
+        return
+    out.append("New findings are those outside test code that the earlier scan lacks, with the alerts it marks "
+               "otherwise as a default. Each one is drawn for a label, in the group that took it. Lost findings are "
+               "the named ones of the earlier scan that the later one lacks, of any kind and in test code too; "
+               "a call that the later scan names otherwise is one lost and one new.\n")
+    out.append("| Build | Earlier build | Projects | New | Marked otherwise | Labeled | Wrong | Lost |")
+    out.append("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    final = {row["id"]: row["final"] for row in precision}
+    for build in in_release_order({build for build, _ in draws}):
+        for earlier in in_release_order({before for later, before in draws if later == build}):
+            rows = [row for row in changes if (row["build"], row["earlier"]) == (build, earlier)]
+            counts = collections.Counter(row["change"] for row in rows)
+            labels = [final[row["id"]] for row in rows if row["change"] in ("new", "mark")]
+            out.append(f"| {build} | {earlier} | {draws[(build, earlier)]} | {counts['new']} | {counts['mark']} "
+                       f"| {sum(1 for label in labels if label)} | {labels.count('wrong')} | {counts['lost']} |")
+    out.append("")
 
 
 def recall_strata(files, recall, build, names, covered_only, scanned=frozenset()):
@@ -714,7 +938,7 @@ def bootstrap(strata, column, label):
 
 
 def recall_tables(files, recall, projects, scanned, out):
-    builds = sorted({row["build"] for row in recall} | {built for _, built in scanned})
+    builds = in_release_order({row["build"] for row in recall} | {built for _, built in scanned})
     out.append("## Recall outside test code\n")
     out.append("Shares are weighted: a file stands for the files of its group that were not read.\n")
     out.append("| Projects | Build | Files read | Calls listed | Found | Named | Found, covered APIs | Named, covered APIs |")
@@ -784,7 +1008,7 @@ def agreement_tables(precision, second_precision, recall, second_files, second_r
     out.append("## Agreement between the two labelers\n")
     out.append("| Labels | Build | Checked by both | Agreed | Agreed, share |")
     out.append("| --- | --- | ---: | ---: | ---: |")
-    builds = sorted({row["build"] for row in precision})
+    builds = in_release_order({row["build"] for row in precision})
     for label in ("correct", "wrong"):
         # A row for each build: a call scanned again can be in two of them.
         for build in builds:
@@ -925,6 +1149,31 @@ def found_problems(recall, scans, warnings):
     return problems
 
 
+def check_changes(changes, precision):
+    """Refuses rows of changes.tsv that no draw writes: the table counts
+    them, and a new finding is found in precision.tsv by its id."""
+    check_values(changes, "change", CHANGES, "changes.tsv")
+    drawn = {row["id"]: (row["project"], row["build"]) for row in precision}
+    compared, seen = {}, set()
+    for row in changes:
+        draw = (row["project"], row["build"])
+        where = f"changes.tsv: {row['project']} at {row['build']}"
+        if row["change"] == "compared":
+            if draw in compared:
+                raise Problem(f"{where} is compared twice")
+            compared[draw] = row["earlier"]
+            continue
+        if compared.get(draw) != row["earlier"]:
+            raise Problem(f"{where} has a row with no row before it that says the two builds were compared")
+        if row["change"] == "lost":
+            continue
+        if drawn.get(row["id"]) != draw:
+            raise Problem(f"{where}: {row['id']} is not in precision.tsv for that project and build")
+        if row["id"] in seen:
+            raise Problem(f"{where}: {row['id']} is there twice")
+        seen.add(row["id"])
+
+
 def score(args):
     projects = read_projects(args.projects)
     paths = label_paths(args.labels)
@@ -934,11 +1183,14 @@ def score(args):
     recall = read_tsv(paths["recall"], RECALL_COLUMNS)
     second_files = read_tsv(paths["second-files"], SECOND_FILES_COLUMNS)
     second_recall = read_tsv(paths["second-recall"], SECOND_RECALL_COLUMNS)
+    changes = read_tsv(paths["changes"], CHANGES_COLUMNS)
 
     for where, rows in (("precision.tsv", precision), ("second-precision.tsv", second_precision),
                         ("files.tsv", files), ("recall.tsv", recall),
-                        ("second-files.tsv", second_files), ("second-recall.tsv", second_recall)):
+                        ("second-files.tsv", second_files), ("second-recall.tsv", second_recall),
+                        ("changes.tsv", changes)):
         check_values(rows, "project", projects, where)
+    check_changes(changes, precision)
     check_values(precision, "group", GROUPS, "precision.tsv")
     check_values(precision, "label", LABELS, "precision.tsv", required=False)
     check_values(precision, "details", DETAILS, "precision.tsv", required=False)
@@ -1033,7 +1285,7 @@ def score(args):
     for row in files:
         if row["calls"] == "":
             continue
-        for build in sorted({r["build"] for r in recall if r["project"] == row["project"]}):
+        for build in in_release_order({r["build"] for r in recall if r["project"] == row["project"]}):
             listed = sum(
                 1 for r in recall
                 if r["project"] == row["project"] and r["path"] == row["path"] and r["build"] == build and r["kind"] == "call"
@@ -1063,6 +1315,7 @@ def score(args):
     out = ["# Accuracy of Shorline\n", f"Samples drawn with the seed `{SEED}`.\n"]
     project_table(projects, precision, files, out)
     precision_tables(precision, projects, out)
+    changes_table(changes, precision, out)
     scanned = {(row["project"], row["build"]) for row in precision}
     recall_tables(read_files, recall, projects, scanned, out)
     agreement_tables(precision, second_precision, recall, second_files, second_recall, out, warnings)
@@ -1081,13 +1334,18 @@ def main(argv=None):
     drawing.add_argument("project")
     drawing.add_argument("--scans", type=pathlib.Path, required=True)
     drawing.add_argument("--clones", type=pathlib.Path, required=True)
+    drawing.add_argument("--earlier", type=pathlib.Path,
+                         help="a folder of an earlier build's scans; each finding they lack or mark otherwise is drawn")
+    counting = commands.add_parser("likely", help="count the lines of code likely to hold a crypto call")
+    counting.add_argument("clone", type=pathlib.Path)
+    counting.add_argument("--tests", default="", help="the project's test directories, as in projects.tsv")
     commands.add_parser("uncertain", help="add uncertain calls to the second labeler's file")
     scoring = commands.add_parser("score", help="check the labels and print the tables")
     scoring.add_argument("--scans", type=pathlib.Path, action="append", default=[],
                          help="a folder of one build's scans; give one for each build")
     args = parser.parse_args(argv)
     try:
-        {"draw": draw, "uncertain": uncertain, "score": score}[args.command](args)
+        {"likely": likely, "draw": draw, "uncertain": uncertain, "score": score}[args.command](args)
     except Problem as problem:
         print(f"error: {problem}", file=sys.stderr)
         return 1

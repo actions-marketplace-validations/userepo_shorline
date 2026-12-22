@@ -103,9 +103,11 @@ CBOM = {
 }
 
 
-def result(rule_id, path, line, rule, algorithm):
+def result(rule_id, path, line, rule, algorithm, default=False):
+    note = " It is a default: code elsewhere can pick another algorithm." if default else ""
     return {
         "ruleId": rule_id,
+        "message": {"text": f"{algorithm} is weak or quantum-vulnerable.{note}"},
         "locations": [{"physicalLocation": {
             "artifactLocation": {"uri": path, "uriBaseId": "%SRCROOT%"},
             "region": {"startLine": line},
@@ -213,6 +215,7 @@ class DrawTest(Fixture):
         files = sorted((row["group"], row["path"], row["candidates"]) for row in self.rows("files.tsv"))
         self.assertEqual(files, [("likely", LEDGER, "2"), ("likely", SEAL, "2"), ("other", VAULT, "1")])
         self.assertEqual(len(self.rows("second-files.tsv")), 1)
+        self.assertFalse((self.labels / "changes.tsv").exists())
 
     def test_a_project_is_drawn_once_and_the_same_way_each_time(self):
         self.draw()
@@ -388,6 +391,355 @@ class DrawTest(Fixture):
         self.assertIn("a name constant reads as a call", err)
 
 
+class NewFindingsTest(Fixture):
+    """The findings of a scan that an earlier build's scan lacks."""
+
+    def setUp(self):
+        super().setUp()
+        self.later = self.scan_folder("scans-later", "10.0.0", "cd" * 32)
+
+    def write(self, folder, change):
+        """Changes the folder's CBOM and SARIF file with `change`."""
+        cbom, sarif = (json.loads((folder / name).read_text(encoding="utf-8"))
+                       for name in ("harbor.cdx.json", "harbor.sarif"))
+        change(cbom["components"], sarif["runs"][0]["results"])
+        (folder / "harbor.cdx.json").write_text(json.dumps(cbom), encoding="utf-8")
+        (folder / "harbor.sarif").write_text(json.dumps(sarif), encoding="utf-8")
+
+    def draw_later(self, *more):
+        code, _, err = run(*self.common(), "draw", "harbor", "--scans", self.later, "--clones", self.clones,
+                           "--earlier", self.scans, *more)
+        self.assertEqual(code, 0, err)
+        return sorted((row["group"], row["path"], row["line"], row["algorithm"], row["sarif_rule"])
+                      for row in self.rows("precision.tsv")), err
+
+    def changes(self):
+        """The rows of changes.tsv, each new finding with the group that took it."""
+        groups = {row["id"]: row["group"] for row in self.rows("precision.tsv")}
+        rows = self.rows("changes.tsv")
+        self.assertEqual({(row["project"], row["build"], row["earlier"]) for row in rows}, {("harbor", "10.0.0", "9.9.9")})
+        return [(row["change"], groups.get(row["id"], row["id"]), row["path"], row["line"], row["algorithm"],
+                 row["sarif_rule"]) for row in rows]
+
+    def test_a_finding_the_earlier_scan_lacks_is_drawn_when_no_other_group_takes_it(self):
+        def change(components, results):
+            components.append(component("SHA-384", "fine", ["java/jca/message-digest"], [
+                (VAULT, 5, "MessageDigest.getInstance", "MessageDigest.getInstance(NAME);")], "default"))
+            components.append(component("BLAKE2B", "unknown", ["java/jca/message-digest"], [
+                (VAULT, 6, "MessageDigest.getInstance", "MessageDigest.getInstance(NAME);")]))
+            components.append(component("EC", "quantum-vulnerable", ["java/jca/key-factory"], [
+                (VAULT, 7, "KeyFactory.getInstance", "KeyFactory.getInstance(NAME);")]))
+            components.append(component("SHA-1", "weak-now", ["java/jca/message-digest"], [
+                (VAULT, 8, "MessageDigest.getInstance", "MessageDigest.getInstance(NAME);")]))
+            results.append(result("quantum-vulnerable/ec", VAULT, 7, "java/jca/key-factory", "EC"))
+            results.append(result("weak-now/sha-1", VAULT, 8, "java/jca/message-digest", "SHA-1"))
+
+        self.write(self.later, change)
+        with mock.patch.multiple(score, ALERTS_OUTSIDE_TESTS=0, ALERTS_IN_TESTS=0, FINE_OUTSIDE_TESTS=0):
+            rows, err = self.draw_later()
+        self.assertEqual(rows, [
+            ("new", VAULT, "5", "SHA-384", "fine"),
+            ("new", VAULT, "6", "BLAKE2B", "unknown"),
+            ("new", VAULT, "7", "EC", "quantum-vulnerable/ec"),
+            ("weak-now", LEDGER, "5", "SHA-1", "weak-now/sha-1"),
+            ("weak-now", VAULT, "8", "SHA-1", "weak-now/sha-1"),
+        ])
+        self.assertIn("harbor: 4 findings outside test code that the scan of 9.9.9 lacks or marks otherwise, all drawn", err)
+        self.assertIn("3 new", err)
+        self.assertIn("harbor: 0 named findings of 9.9.9 that this scan lacks, test code included", err)
+        # The record names the one that another group took too.
+        self.assertEqual(self.changes(), [
+            ("compared", "", "", "", "", ""),
+            ("new", "new", VAULT, "7", "EC", "quantum-vulnerable/ec"),
+            ("new", "weak-now", VAULT, "8", "SHA-1", "weak-now/sha-1"),
+            ("new", "new", VAULT, "5", "SHA-384", "fine"),
+            ("new", "new", VAULT, "6", "BLAKE2B", "unknown"),
+        ])
+
+    def test_a_new_finding_another_group_takes_is_drawn_once(self):
+        self.write(self.later, lambda components, _: components.append(
+            component("SHA-384", "fine", ["java/jca/message-digest"], [
+                (VAULT, 5, "MessageDigest.getInstance", "MessageDigest.getInstance(NAME);")])))
+        rows, _ = self.draw_later()
+        self.assertEqual([row[0] for row in rows if row[1] == VAULT], ["fine"])
+        self.assertEqual(self.changes()[1:], [("new", "fine", VAULT, "5", "SHA-384", "fine")])
+
+    def test_a_new_finding_in_test_code_a_protocol_and_a_call_with_no_name_are_not_new_findings(self):
+        def change(components, _):
+            components.append(component("SHA-384", "fine", ["java/jca/message-digest"], [
+                (SEAL_TEST, 9, "MessageDigest.getInstance", "MessageDigest.getInstance(NAME);")]))
+            components.append(component("BLAKE2B", "unknown", ["java/jca/message-digest"], [
+                (SEAL_TEST, 10, "MessageDigest.getInstance", "MessageDigest.getInstance(NAME);")]))
+            protocol = component("TLS 1.3", "unknown", ["java/jsse/ssl-context"], [
+                (VAULT, 5, "SSLContext.getInstance", "SSLContext.getInstance(NAME);")])
+            components.append(dict(protocol, cryptoProperties={"assetType": "protocol"}))
+            components.append(component("unknown", "unknown", ["java/jca/message-digest"], [
+                (VAULT, 6, "MessageDigest.getInstance", "MessageDigest.getInstance(other);")], "medium"))
+
+        self.write(self.later, change)
+        rows, err = self.draw_later()
+        self.assertNotIn("new", [row[0] for row in rows])
+        self.assertIn("harbor: 0 findings outside test code that the scan of 9.9.9 lacks", err)
+        # A comparison that finds nothing is on record too.
+        self.assertEqual(self.changes(), [("compared", "", "", "", "", "")])
+
+    def test_one_more_of_the_same_finding_on_a_line_is_one_new_finding(self):
+        def twice(components, results):
+            places = components[2]["evidence"]["occurrences"]
+            places.append(dict(places[0], location=LEDGER, line=5))
+            places.append(dict(places[0], location=LEDGER, line=5))
+            results.append(dict(results[1]))
+            results.append(dict(results[1]))
+
+        def once(components, results):
+            places = components[2]["evidence"]["occurrences"]
+            places.append(dict(places[0]))
+            results.append(dict(results[1]))
+
+        self.write(self.scans, once)
+        self.write(self.later, twice)
+        _, err = self.draw_later()
+        self.assertIn("harbor: 1 finding outside test code", err)
+        # The last of them is the new one.
+        later, earlier = (score.load_json(folder / "harbor.cdx.json") for folder in (self.later, self.scans))
+        calls = [{"path": LEDGER, "line": 5, "algorithm": "SHA-1", "symbol": "MessageDigest.getInstance", "key": key}
+                 for key in ("first", "second", "third")]
+        self.assertEqual([call["key"] for call in score.added(calls, later, earlier)], ["third"])
+
+    def test_an_alert_on_a_line_with_two_calls_is_told_by_its_algorithm(self):
+        def change(components, results):
+            components.append(component("EC", "quantum-vulnerable", ["java/jca/key-factory"], [
+                (LEDGER, 5, "KeyFactory.getInstance", "KeyFactory.getInstance(NAME);")]))
+            results.append(result("quantum-vulnerable/ec", LEDGER, 5, "java/jca/key-factory", "EC"))
+
+        self.write(self.later, change)
+        with mock.patch.multiple(score, ALERTS_OUTSIDE_TESTS=0, ALERTS_IN_TESTS=0, FINE_OUTSIDE_TESTS=0):
+            rows, _ = self.draw_later()
+        self.assertEqual([row[1:4] for row in rows if row[0] == "new"], [(LEDGER, "5", "EC")])
+
+    def test_a_draw_that_needs_an_earlier_scan_stops_without_one(self):
+        self.draw()
+        code, _, err = run(*self.common(), "draw", "harbor", "--scans", self.later, "--clones", self.clones)
+        self.assertEqual(code, 1)
+        self.assertIn("harbor has an earlier scan to compare with", err)
+        code, _, err = run(*self.common(), "draw", "harbor", "--scans", self.later, "--clones", self.clones,
+                           "--earlier", self.later)
+        self.assertEqual(code, 1)
+        self.assertIn("--earlier holds a scan of 10.0.0, which is not older than 10.0.0", err)
+        self.assertEqual({row["build"] for row in self.rows("precision.tsv")}, {"9.9.9"})
+
+    def test_a_draw_that_takes_no_call_is_on_record_too(self):
+        for folder in (self.scans, self.later):
+            self.write(folder, lambda components, results: (components.clear(), results.clear()))
+        rows, _ = self.draw_later()
+        self.assertEqual(rows, [])
+        self.assertEqual(self.changes(), [("compared", "", "", "", "", "")])
+        draw = [*self.common(), "draw", "harbor", "--clones", self.clones, "--scans"]
+        code, _, err = run(*draw, self.later, "--earlier", self.scans)
+        self.assertEqual(code, 1)
+        self.assertIn("harbor is already drawn for 10.0.0", err)
+        # A later build has this one to compare with.
+        code, _, err = run(*draw, self.scan_folder("scans-last", "11.0.0", "ef" * 32))
+        self.assertEqual(code, 1)
+        self.assertIn("harbor has an earlier scan to compare with", err)
+        self.assertEqual(len(self.rows("changes.tsv")), 1)
+        code, _, err = run(*self.common(), "score")
+        self.assertEqual(code, 0, err)
+
+    def test_two_folders_given_the_wrong_way_round_are_refused(self):
+        code, _, err = run(*self.common(), "draw", "harbor", "--scans", self.scans, "--clones", self.clones,
+                           "--earlier", self.later)
+        self.assertEqual(code, 1)
+        self.assertIn("--earlier holds a scan of 10.0.0, which is not older than 9.9.9", err)
+        self.assertFalse((self.labels / "precision.tsv").exists())
+
+    def test_an_alert_whose_mark_as_a_default_changed_is_a_new_finding(self):
+        def mark(default):
+            def change(_, results):
+                results[1] = result("weak-now/sha-1", LEDGER, 5, "java/jca/message-digest", "SHA-1", default)
+                results[2] = result("quantum-vulnerable/rsa", SEAL_TEST, 5, "java/jca/signature", "SHA256withRSA", default)
+            return change
+
+        cases = [(False, True, 1), (True, True, 0), (True, False, 1), (False, False, 0)]
+        for number, (before, now, count) in enumerate(cases):
+            self.labels = self.root / f"labels-{number}"
+            self.write(self.scans, mark(before))
+            self.write(self.later, mark(now))
+            with mock.patch.multiple(score, ALERTS_OUTSIDE_TESTS=0, ALERTS_IN_TESTS=0, FINE_OUTSIDE_TESTS=0):
+                rows, err = self.draw_later()
+            self.assertIn(f"harbor: {count} finding", err)
+            # The group for weak-now calls takes it first.
+            self.assertEqual([row[:4] for row in rows], [("weak-now", LEDGER, "5", "SHA-1")])
+            self.assertEqual(self.changes()[1:], [("mark", "weak-now", LEDGER, "5", "SHA-1", "weak-now/sha-1")] * count)
+        # Drawn as new where no other group takes it.
+        self.labels = self.root / "labels-new"
+        self.write(self.later, lambda _, results: results.__setitem__(
+            0, result("quantum-vulnerable/rsa", SEAL, 5, "java/jca/signature", "SHA256withRSA", True)))
+        with mock.patch.multiple(score, ALERTS_OUTSIDE_TESTS=0, ALERTS_IN_TESTS=0, FINE_OUTSIDE_TESTS=0):
+            rows, _ = self.draw_later()
+        self.assertEqual([row[:4] for row in rows if row[0] == "new"], [("new", SEAL, "5", "SHA256withRSA")])
+        self.assertIn(("mark", "new", SEAL, "5", "SHA256withRSA", "quantum-vulnerable/rsa"), self.changes())
+
+    def test_a_finding_the_later_scan_lacks_is_listed_as_lost(self):
+        def earlier(components, results):
+            components.append(component("SHA-384", "fine", ["java/jca/message-digest"], [
+                (VAULT, 5, "MessageDigest.getInstance", "MessageDigest.getInstance(NAME);"),
+                (SEAL_TEST, 9, "MessageDigest.getInstance", "MessageDigest.getInstance(NAME);")], "default"))
+            components.append(component("BLAKE2B", "unknown", ["java/jca/message-digest"], [
+                (VAULT, 6, "MessageDigest.getInstance", "MessageDigest.getInstance(NAME);")]))
+            components.append(component("EC", "quantum-vulnerable", ["java/jca/key-factory"], [
+                (VAULT, 7, "KeyFactory.getInstance", "KeyFactory.getInstance(NAME);")]))
+            results.append(result("quantum-vulnerable/ec", VAULT, 7, "java/jca/key-factory", "EC"))
+            # A TLS context and a key built from bytes are read as a call's name is.
+            components.append(dict(component("TLS 1.2", "unknown", ["java/jsse/ssl-context"], [
+                (VAULT, 9, "SSLContext.getInstance", "SSLContext.getInstance(NAME);")]),
+                cryptoProperties={"assetType": "protocol"}))
+            components.append(dict(component("AES key", "fine", ["java/jca/secret-key-spec"], [
+                (VAULT, 10, "new SecretKeySpec", "new SecretKeySpec(bytes, NAME);")], "default"),
+                cryptoProperties={"assetType": "related-crypto-material"}))
+            # Nothing named is lost with these: a call, a key and a TLS context with no name, and a constant.
+            components.append(component("unknown", "unknown", ["java/jca/message-digest"], [
+                (VAULT, 8, "MessageDigest.getInstance", "MessageDigest.getInstance(other);")], "medium"))
+            components.append(dict(component("unknown key", "unknown", ["java/jca/secret-key-spec"], [
+                (VAULT, 11, "new SecretKeySpec", "new SecretKeySpec(bytes, other);")], "medium"),
+                cryptoProperties={"assetType": "related-crypto-material"}))
+            components.append(dict(component("unknown protocol", "unknown", ["java/jsse/ssl-context"], [
+                (VAULT, 12, "SSLContext.getInstance", "SSLContext.getInstance(other);")], "medium"),
+                cryptoProperties={"assetType": "protocol"}))
+            components.append(component("MD5", "weak-now", ["java/name-constant"], [
+                (VAULT, 13, "Vault.NAME", 'static final String NAME = "MD5";')], "low"))
+            components.append(component("SHA3-256", "fine", ["java/jca/message-digest", "java/name-constant"], [
+                (VAULT, 14, "Vault.OTHER", 'static final String OTHER = "SHA3-256";'),
+                (SEAL_TEST, 10, "MessageDigest.getInstance", "MessageDigest.getInstance(OTHER);")]))
+
+        def later(components, _):
+            # The same call under another name is one lost and one new.
+            components.append(component("SHA-512", "fine", ["java/jca/message-digest"], [
+                (VAULT, 5, "MessageDigest.getInstance", "MessageDigest.getInstance(NAME);")]))
+            # The call stays and its constant goes.
+            components.append(component("SHA3-256", "fine", ["java/jca/message-digest"], [
+                (SEAL_TEST, 10, "MessageDigest.getInstance", "MessageDigest.getInstance(OTHER);")]))
+            # The same name on the same line of another file, or with another symbol, is another finding.
+            components.append(component("SHA-384", "fine", ["java/jca/message-digest"], [
+                (VAULT, 9, "MessageDigest.getInstance", "MessageDigest.getInstance(NAME);")]))
+            components.append(component("EC", "quantum-vulnerable", ["java/jca/key-pair-generator"], [
+                (VAULT, 7, "KeyPairGenerator.getInstance", "KeyPairGenerator.getInstance(NAME);")]))
+
+        self.write(self.scans, earlier)
+        self.write(self.later, later)
+        _, err = self.draw_later()
+        self.assertIn("harbor: 6 named findings of 9.9.9 that this scan lacks, test code included\n"
+                      f"  lost: {VAULT}:5 SHA-384\n  lost: {SEAL_TEST}:9 SHA-384\n  lost: {VAULT}:6 BLAKE2B\n"
+                      f"  lost: {VAULT}:7 EC\n  lost: {VAULT}:9 TLS 1.2\n  lost: {VAULT}:10 AES key\n", err)
+        self.assertEqual(self.changes()[1:], [
+            ("new", "fine", VAULT, "5", "SHA-512", "fine"),
+            ("new", "fine", VAULT, "9", "SHA-384", "fine"),
+            ("lost", "", VAULT, "5", "SHA-384", "fine"),
+            ("lost", "", SEAL_TEST, "9", "SHA-384", "fine"),
+            ("lost", "", VAULT, "6", "BLAKE2B", "unknown"),
+            ("lost", "", VAULT, "7", "EC", "quantum-vulnerable"),
+            ("lost", "", VAULT, "9", "TLS 1.2", "unknown"),
+            ("lost", "", VAULT, "10", "AES key", "fine"),
+        ])
+        self.assertEqual({row["symbol"] for row in self.rows("changes.tsv") if row["change"] == "lost"},
+                         {"MessageDigest.getInstance", "KeyFactory.getInstance", "SSLContext.getInstance", "new SecretKeySpec"})
+
+    def test_one_less_of_the_same_finding_on_a_line_is_one_lost(self):
+        def twice(components, _):
+            places = components[2]["evidence"]["occurrences"]
+            places.append(dict(places[0]))
+
+        self.write(self.scans, twice)
+        self.draw_later()
+        self.assertEqual(self.changes()[1:], [("lost", "", LEDGER, "5", "SHA-1", "weak-now")])
+        # The other way round nothing is lost.
+        self.assertEqual(score.lost_findings(*(score.load_json(folder / "harbor.cdx.json")
+                                               for folder in (self.scans, self.later))), [])
+
+    def test_an_alert_that_the_cbom_names_otherwise_stops_the_draw(self):
+        def alert(_, results):
+            results.append(result("quantum-vulnerable/ec", LEDGER, 5, "java/jca/key-factory", "EC"))
+
+        def both(components, results):
+            alert(components, results)
+            components.append(component("EC", "quantum-vulnerable", ["java/jca/key-factory"], [
+                (LEDGER, 5, "KeyFactory.getInstance", "KeyFactory.getInstance(NAME);")]))
+
+        # With no such call in either CBOM, and where only the other scan's CBOM lists it.
+        for number, changes in enumerate(((alert, None), (alert, both))):
+            folders = []
+            for change, build in zip(changes, ("10.0.0", "9.9.9")):
+                folders.append(self.scan_folder(f"case-{number}-{build}", build, "cd" * 32))
+                if change:
+                    self.write(folders[-1], change)
+            self.labels = self.root / f"labels-{number}"
+            code, _, err = run(*self.common(), "draw", "harbor", "--scans", folders[0], "--clones", self.clones,
+                               "--earlier", folders[1])
+            self.assertEqual(code, 1, number)
+            self.assertIn(f"{LEDGER}:5: the scan reports EC, but its CBOM lists no such call there", err)
+            self.assertFalse((self.labels / "precision.tsv").exists())
+
+    def test_a_changed_mark_is_found_where_the_line_gains_a_call(self):
+        """The alert's symbol is empty where the line has calls with several."""
+        self.write(self.later, lambda components, results: (
+            components.append(component("unknown", "unknown", ["java/jca/key-factory"], [
+                (SEAL, 5, "KeyFactory.getInstance", "KeyFactory.getInstance(other);")], "medium")),
+            results.__setitem__(0, result("quantum-vulnerable/rsa", SEAL, 5, "java/jca/signature", "SHA256withRSA", True)),
+        ))
+        with mock.patch.multiple(score, ALERTS_OUTSIDE_TESTS=0, ALERTS_IN_TESTS=0, FINE_OUTSIDE_TESTS=0):
+            self.draw_later()
+        self.assertEqual([(row["group"], row["symbol"]) for row in self.rows("precision.tsv") if row["path"] == SEAL],
+                         [("new", "")])
+        self.assertEqual(self.changes()[1:], [("mark", "new", SEAL, "5", "SHA256withRSA", "quantum-vulnerable/rsa")])
+
+    def test_the_mark_is_the_text_that_shorline_writes(self):
+        """A new wording would leave every alert unmarked, with no error."""
+        source = pathlib.Path(score.__file__).resolve().parents[1] / "crates" / "shorline" / "src" / "sarif.rs"
+        self.assertIn("{problem}" + score.DEFAULT_MARK, source.read_text(encoding="utf-8"))
+
+    def test_one_more_or_one_less_of_an_alert_does_not_make_the_others_new(self):
+        def call(default, key):
+            return {"path": LEDGER, "line": 5, "algorithm": "SHA-1", "sarif_rule": "weak-now/sha-1",
+                    "default": default, "key": key}
+
+        cases = [
+            ([False], [False, False], []),
+            ([True], [True, False], []),
+            ([True, False], [False], []),
+            ([False, False], [False, True], ["1"]),
+            ([True], [False], ["0"]),
+            ([], [True], []),
+        ]
+        for before, now, expected in cases:
+            calls = [call(default, str(number)) for number, default in enumerate(now)]
+            found = score.remarked(calls, [call(default, "") for default in before])
+            self.assertEqual([one["key"] for one in found], expected, (before, now))
+
+    def test_an_unseen_project_is_compared_at_its_first_draw_and_pooled_apart(self):
+        text = self.projects.read_text(encoding="utf-8").replace("\tfirst\t", "\tunseen\t")
+        self.projects.write_text(text, encoding="utf-8", newline="\n")
+        code, _, err = self.draw()
+        self.assertEqual(code, 1)
+        self.assertIn("harbor has an earlier scan to compare with", err)
+        self.draw_later()
+        named = score.read_projects(self.projects)
+        self.assertEqual(score.pools(named), [("unseen projects", ["harbor"]), ("all new projects", [])])
+
+
+class LikelyTest(Fixture):
+    def test_the_count_takes_calls_and_leaves_out_imports_comments_tests_and_hidden_files(self):
+        clone = self.clones / "harbor"
+        (clone / PLAIN).write_text(
+            "import org.bouncycastle.crypto.Digest;\n"
+            "// Cipher.getInstance(name)\n"
+            "/* Cipher.getInstance(name)\n"
+            " * Cipher.getInstance(name) */\n"
+            "class Plain { Object c = Cipher.getInstance(name), d = Mac.getInstance(name); }\n",
+            encoding="utf-8")
+        self.assertEqual(run(*self.common(), "likely", clone, "--tests", "bench/")[:2], (0, "4\n"))
+        self.assertEqual(run(*self.common(), "likely", clone)[:2], (0, "5\n"))
+
+
 class ScoreTest(Fixture):
     def label(self, second_label="correct", found_vault=False, mark_found_wrongly=False):
         self.draw()
@@ -509,18 +861,19 @@ class ScoreTest(Fixture):
 
     def test_two_builds_are_checked_each_against_its_own_scans(self):
         self.label()
-        later = self.scan_folder("scans-later", "8.8.8", "cd" * 32)
-        code, _, err = run(*self.common(), "draw", "harbor", "--scans", later, "--clones", self.clones)
+        later = self.scan_folder("scans-later", "10.0.0", "cd" * 32)
+        code, _, err = run(*self.common(), "draw", "harbor", "--scans", later, "--clones", self.clones,
+                           "--earlier", self.scans)
         self.assertEqual(code, 0, err)
         precision = self.rows("precision.tsv")
         for row in precision:
-            if row["build"] == "8.8.8":
+            if row["build"] == "10.0.0":
                 row.update(label="wrong", reason="class", details="none")
         write_tsv(self.labels / "precision.tsv", score.PRECISION_COLUMNS,
                   [[row[c] for c in score.PRECISION_COLUMNS] for row in precision])
         second = self.rows("second-precision.tsv")
         for row in second:
-            if row["build"] == "8.8.8":
+            if row["build"] == "10.0.0":
                 row.update(label="wrong", reason="class")
         write_tsv(self.labels / "second-precision.tsv", score.SECOND_PRECISION_COLUMNS,
                   [[row[c] for c in score.SECOND_PRECISION_COLUMNS] for row in second])
@@ -536,26 +889,84 @@ class ScoreTest(Fixture):
         def score_with(later_seal, *folders):
             write_tsv(self.labels / "recall.tsv", score.RECALL_COLUMNS,
                       rows("9.9.9", ["yes", "yes", ""], ["yes", "no", "wrong-name"])
-                      + rows("8.8.8", later_seal, ["yes", "yes", ""]))
+                      + rows("10.0.0", later_seal, ["yes", "yes", ""]))
             args = [arg for folder in folders for arg in ("--scans", folder)]
             return run(*self.common(), "score", *args)
 
         code, out, err = score_with(["yes", "no", "no-rule"], self.scans, later)
         self.assertEqual(code, 0, err)
         self.assertNotIn("warning", err)
-        for line in ("| 9.9.9 | algorithm | 1 |", "| 8.8.8 | class | 4 |",
-                     "| 9.9.9 | wrong-name | 1 |", "| 8.8.8 | no-rule | 1 |",
-                     "| 9.9.9 | keystore | 1 |", "| 8.8.8 | keystore | 1 |",
+        for line in ("| 9.9.9 | algorithm | 1 |", "| 10.0.0 | class | 4 |",
+                     "| 9.9.9 | wrong-name | 1 |", "| 10.0.0 | no-rule | 1 |",
+                     "| 9.9.9 | keystore | 1 |", "| 10.0.0 | keystore | 1 |",
                      "| The binary of `scans`, `shorline 9.9.9` |",
-                     "| The binary of `scans-later`, `shorline 8.8.8` |",
+                     "| The binary of `scans-later`, `shorline 10.0.0` |",
                      f"| `scans-later/harbor.sarif` | `{sha(later / 'harbor.sarif', text=False)}` |"):
             self.assertIn(line, out)
+        # Each table gives the builds as they were released, not by their text.
+        for first, then in (("| 9.9.9 | algorithm | 1 |", "| 10.0.0 | class | 4 |"),
+                            ("| 9.9.9 | wrong-name | 1 |", "| 10.0.0 | no-rule | 1 |")):
+            self.assertLess(out.index(first), out.index(then), first)
         code, _, err = score_with(["no", "no", "bug"], self.scans, later)
         self.assertEqual(code, 1)
-        self.assertIn(f"{SEAL}:5 is marked found=no, but the scan of 8.8.8 has there", err)
+        self.assertIn(f"{SEAL}:5 is marked found=no, but the scan of 10.0.0 has there", err)
         code, _, err = score_with(["no", "no", "bug"], self.scans)
         self.assertEqual(code, 0, err)
-        self.assertIn("no scan of harbor at 8.8.8 was given, so the found marks of 3 calls went unchecked", err)
+        self.assertIn("no scan of harbor at 10.0.0 was given, so the found marks of 3 calls went unchecked", err)
+
+    def test_the_findings_that_differ_are_counted_with_their_labels(self):
+        self.label()
+        later = self.scan_folder("scans-later", "10.0.0", "cd" * 32)
+        cbom = json.loads((later / "harbor.cdx.json").read_text(encoding="utf-8"))
+        del cbom["components"][3]["evidence"]["occurrences"][1]
+        cbom["components"].append(component("SHA-384", "fine", ["java/jca/message-digest"], [
+            (VAULT, 5, "MessageDigest.getInstance", "MessageDigest.getInstance(NAME);"),
+            (VAULT, 6, "MessageDigest.getInstance", "MessageDigest.getInstance(NAME);"),
+            (VAULT, 7, "MessageDigest.getInstance", "MessageDigest.getInstance(NAME);")]))
+        (later / "harbor.cdx.json").write_text(json.dumps(cbom), encoding="utf-8")
+        code, _, err = run(*self.common(), "draw", "harbor", "--scans", later, "--clones", self.clones,
+                           "--earlier", self.scans)
+        self.assertEqual(code, 0, err)
+        precision = self.rows("precision.tsv")
+        new = [row for row in precision if row["build"] == "10.0.0" and row["path"] == VAULT]
+        self.assertEqual(len(new), 3)
+        new[0].update(label="wrong", reason="algorithm", details="none")
+        new[1].update(label="correct", details="right")
+        write_tsv(self.labels / "precision.tsv", score.PRECISION_COLUMNS,
+                  [[row[c] for c in score.PRECISION_COLUMNS] for row in precision])
+        table = ("## Findings that differ from an earlier build\n\n"
+                 "New findings are those outside test code that the earlier scan lacks, with the alerts it marks "
+                 "otherwise as a default. Each one is drawn for a label, in the group that took it. Lost findings are "
+                 "the named ones of the earlier scan that the later one lacks, of any kind and in test code too; "
+                 "a call that the later scan names otherwise is one lost and one new.\n\n"
+                 "| Build | Earlier build | Projects | New | Marked otherwise | Labeled | Wrong | Lost |\n"
+                 "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+                 "| 10.0.0 | 9.9.9 | 1 | 3 | 0 | 2 | 1 | 1 |\n\n## Recall")
+        code, out, err = run(*self.common(), "score")
+        self.assertEqual(code, 0, err)
+        self.assertIn(table, out)
+        self.assertIn(f"| `labels/changes.tsv` | `{sha(self.labels / 'changes.tsv')}` |", out)
+
+        changes = self.rows("changes.tsv")
+        columns = score.CHANGES_COLUMNS
+
+        def problem(rows):
+            write_tsv(self.labels / "changes.tsv", columns, [[row[c] for c in columns] for row in rows])
+            code, _, err = run(*self.common(), "score")
+            self.assertEqual(code, 1)
+            return err
+
+        self.assertEqual([row["change"] for row in changes], ["compared", "new", "new", "new", "lost"])
+        self.assertIn("harbor at 10.0.0 is compared twice", problem(changes + changes[:1]))
+        self.assertIn("has a row with no row before it that says the two builds were compared", problem(changes[1:]))
+        self.assertIn("has a row with no row before it", problem([changes[0], dict(changes[4], earlier="8.8.8")]))
+        self.assertIn(f"{changes[1]['id']} is there twice", problem(changes + changes[1:2]))
+        self.assertIn("has change 'gone'", problem([changes[0], dict(changes[4], change="gone")]))
+        old = next(row["id"] for row in precision if row["build"] == "9.9.9")
+        for other in ("", "0123456789ab", old):
+            err = problem([changes[0], dict(changes[1], id=other), *changes[2:]])
+            self.assertIn(f"{other} is not in precision.tsv for that project and build", err)
+        self.assertIn("has project 'nowhere'", problem([dict(changes[0], project="nowhere")]))
 
     def test_scans_given_twice_or_missing_are_refused(self):
         self.label()
@@ -604,7 +1015,10 @@ class ScoreTest(Fixture):
         self.label()
         code, out, err = run(*self.common(), "score")
         self.assertEqual(code, 0, err)
-        self.assertIn("## weak-now calls outside test code that the draw did not pick\n\nNone.\n\n## Details", out)
+        self.assertIn("## weak-now calls outside test code that the draw did not pick\n\nNone.\n\n"
+                      "## New findings outside test code that no other group took\n\nNew means ", out)
+        self.assertIn("the table of findings that differ counts those draws, and `changes.tsv` names them.\n\nNone drawn.\n\n## Details", out)
+        self.assertIn("## Findings that differ from an earlier build\n\nNone compared.\n\n## Recall", out)
         self.assertIn("## Precision of calls that alert, outside test code\n\n| Projects | Build |", out)
         self.assertTrue(out.endswith("|\n"), out[-40:])
         self.assertFalse(out.endswith("\n\n"))
@@ -626,7 +1040,7 @@ class ScoreTest(Fixture):
 
     def test_scans_of_another_build_say_that_nothing_was_checked(self):
         self.label()
-        other = self.scan_folder("scans-other", "8.8.8", "cd" * 32)
+        other = self.scan_folder("scans-other", "10.0.0", "cd" * 32)
         code, _, err = run(*self.common(), "score", "--scans", other)
         self.assertEqual(code, 0, err)
         self.assertIn("no scan of harbor at 9.9.9 was given, so the found marks of 3 calls went unchecked", err)
@@ -731,12 +1145,13 @@ class ScoreTest(Fixture):
 
     def test_a_build_drawn_with_no_recall_rows_gives_a_warning(self):
         self.label()
-        later = self.scan_folder("scans-later", "8.8.8", "cd" * 32)
-        code, _, err = run(*self.common(), "draw", "harbor", "--scans", later, "--clones", self.clones)
+        later = self.scan_folder("scans-later", "10.0.0", "cd" * 32)
+        code, _, err = run(*self.common(), "draw", "harbor", "--scans", later, "--clones", self.clones,
+                           "--earlier", self.scans)
         self.assertEqual(code, 0, err)
         code, _, err = run(*self.common(), "score")
         self.assertEqual(code, 0, err)
-        self.assertIn("harbor is scanned with 8.8.8 and its files hold calls, but recall.tsv has no rows", err)
+        self.assertIn("harbor is scanned with 10.0.0 and its files hold calls, but recall.tsv has no rows", err)
         self.assertNotIn("harbor is scanned with 9.9.9", err)
         # A build that reports no call for the project is known from its scans.
         silent = self.scan_folder("scans-silent", "7.7.7", "ef" * 32)
@@ -806,6 +1221,32 @@ class ResultsTest(unittest.TestCase):
             self.assertEqual(given.get(title), sha(path), f"results.md is not the output for {title}: make it again")
 
 
+class UnseenTest(unittest.TestCase):
+    def test_the_unseen_projects_are_the_first_four_of_the_list_that_pass(self):
+        """unseen.tsv and projects.tsv follow the rule in README.md: the
+        repositories not left out are taken in the order of their hash,
+        until four have 15 lines or more."""
+        here = pathlib.Path(score.__file__).resolve().parent
+        columns = ("rank", "repository", "stars", "left_out", "commit", "lines")
+        rows = score.read_tsv(here / "unseen.tsv", columns)
+        self.assertEqual([row["rank"] for row in rows], [str(rank) for rank in range(1, len(rows) + 1)])
+        self.assertEqual(len(rows) % 100, 0)
+        kept = {row["repository"]: row for row in rows if row["left_out"] == "-"}
+        order = [kept[name] for name in score.draw_order("unseen", kept)]
+        taken = [row for row in order if row["lines"] != "-"]
+        self.assertEqual(taken, order[:len(taken)])
+        self.assertEqual({row["lines"] for row in rows if row["left_out"] != "-"}, {"-"})
+        passed = [row for row in taken if int(row["lines"]) >= 15]
+        self.assertEqual(len(passed), 4)
+        self.assertEqual(taken[-1], passed[-1])
+        projects = score.read_projects(here / "projects.tsv").values()
+        pinned = [(project["role"], project["url"], project["commit"])
+                  for project in projects if project["role"] in score.UNSEEN_ROLES]
+        roles = ["unseen"] * 3 + ["unseen-reserve"]
+        self.assertEqual(pinned, [(role, f"https://github.com/{row['repository']}", row["commit"])
+                                  for role, row in zip(roles, passed)])
+
+
 class MathTest(unittest.TestCase):
     def test_patterns(self):
         cases = [
@@ -821,6 +1262,17 @@ class MathTest(unittest.TestCase):
         ]
         for path, pattern, expected in cases:
             self.assertEqual(score.matches(path, pattern), expected, (path, pattern))
+
+    def test_builds_are_in_the_order_of_their_release(self):
+        builds = ["0.1.0-rc.2", "0.1.0-rc.10", "0.1.0", "0.2.0-rc.1", "0.2.0", "0.10.0-rc.1", "1.0.0"]
+        self.assertEqual(sorted(reversed(builds), key=score.release), builds)
+        for build in ("0.2", "0.2.0-beta.1", "v0.2.0", "0.2.0+dirty", ""):
+            with self.assertRaises(score.Problem):
+                score.release(build)
+        # In the tables, a build that is no version goes last.
+        mixed = ["main", "0.2.0", "0.10.0-rc.1", "0.2.0-rc.1", "0.1.0-rc.10", "dev", "0.1.0-rc.2"]
+        self.assertEqual(score.in_release_order(mixed),
+                         ["0.1.0-rc.2", "0.1.0-rc.10", "0.2.0-rc.1", "0.2.0", "0.10.0-rc.1", "dev", "main"])
 
     def test_wilson(self):
         low, high = score.wilson(9, 10)
