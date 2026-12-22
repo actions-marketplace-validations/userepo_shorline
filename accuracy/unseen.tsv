@@ -1,0 +1,101 @@
+rank	repository	stars	left_out	commit	lines
+1	NationalSecurityAgency/ghidra	103668	-	d5f0e68a7a38f6f969edbc6ed18218255dfd021c	-
+2	iluwatar/java-design-patterns	94994	no software project: examples of design patterns	4cabb204f240240bea319605a5ffa46ded728001	-
+3	macrozheng/mall	85116	-	dcaa93b3150352e5044708d7211b5bed0af4509f	0
+4	spring-projects/spring-boot	82029	-	4f153f065644f55e201867b43911c63b482cc8ea	23
+5	elastic/elasticsearch	79627	-	ba420540456aff7fdec95aedbc810d1b7ab3b921	-
+6	doocs/advanced-java	79192	no Maven or Gradle build at the top	9ea42df9fa11f9db5617e9e0b863316f36939818	-
+7	MisterBooo/LeetCodeAnimation	76714	no Maven or Gradle build at the top	e853d7a5a893292b9d4636c78c080daf11552c81	-
+8	TheAlgorithms/Java	67626	no software project: examples of algorithms	c902f5b65a3eb9008eaf0e666a19b05223d6f483	-
+9	termux/termux-app	67609	-	e61a5bec9cb0a4b69476c35d08381a3ab94c6c4d	1
+10	kdn251/interviews	65562	no Maven or Gradle build at the top	03fdcb2703ce72dc0606748733d0c13f09d41d21	-
+11	spring-projects/spring-framework	60366	-	fd5db19a18adc89b37b1c0be89d0167698660b5b	-
+12	dbeaver/dbeaver	52777	-	bfc9e493c7f18d4b324d7d29bca359c9c448a041	-
+13	skylot/jadx	52419	-	63356dd4742b4703e991d12e261ce2eb35bd5a77	-
+14	google/guava	51933	-	832ebe347da49dea6603b9034fe7556336122bee	-
+15	jeecgboot/JeecgBoot	48856	no Maven or Gradle build at the top	909c80430912d03b9ebd090b64919a3e187cf183	-
+16	ReactiveX/RxJava	48128	-	7dac81ba55b56ed1c49e9850099cc44ced4e5c95	-
+17	ashishps1/awesome-system-design-resources	44031	no Maven or Gradle build at the top	a2b05176b75e3baa90cc975d3c993b353a8f96f9	-
+18	lysine-dev/retrofit	43938	-	15c73375c1bd118fcb8ddab24b77c95585b13269	0
+19	apache/dubbo	41570	-	20a725c0e8a65f23b8b9914d2d5cb8adb9f150f3	-
+20	TeamNewPipe/NewPipe	41546	-	9cc925afef5f1dea39831cfcee470cce768c31d4	0
+21	YunaiV/ruoyi-vue-pro	41099	-	7fce9b493990478e9cca9a628ae2c53b3d75b35d	-
+22	halo-dev/halo	40801	-	800cb339e1eb33e954b2a083003460c35db25cc1	-
+23	keycloak/keycloak	38492	one of the 14	f88f0ab26a87db708cde54db7ebe341672fbec37	-
+24	alibaba/arthas	37652	-	6534e4c99598520fa94ecfbce375450e4724374f	-
+25	yuliskov/SmartTube	37439	-	004262a120d95d906e7746d002360b1096e67dea	-
+26	eugenp/tutorials	37294	no software project: tutorials	8c5c5b628b3c265a456ed645a16a91a8761199f1	-
+27	doocs/leetcode	36827	no Maven or Gradle build at the top	66ed8d2f6053526d0c8f7aee5ae0e6ec6d1bbb87	-
+28	geekxh/hello-algorithm	36108	no Maven or Gradle build at the top	60a2b5f56d4d982c12fa2e04b6005fc27cb8d903	-
+29	airbnb/lottie-android	35811	-	05ea92e90381eb8a8ae06855ea2b74f322bebbec	-
+30	netty/netty	35080	one of the 14	f2888510626f83f03334d2f84f63f8c02ecc279c	-
+31	bumptech/glide	34991	-	b0c5039ab21cad79064838a12f7840091f682d59	-
+32	SeleniumHQ/selenium	34678	no Maven or Gradle build at the top	1ec0a19470b0126c774bae1d406dee78978baedd	-
+33	apache/kafka	34530	one of the 14	4f214d37168af99f388158734defa98d9c686982	-
+34	zxing/zxing	34411	-	2a59436247e911de1a0e768f41d2147a629b0358	-
+35	xkcoding/spring-boot-demo	33997	no software project: tutorial with examples	87a142f9604c1a5365b4d24d22c2c11c26a9d5ab	-
+36	alibaba/nacos	33591	-	972100bfcc30d5c7ac9904c9be262c8a88eb894d	-
+37	Blankj/AndroidUtilCode	33576	-	7b4caf9e5440046b3fefb63b6b6e2ead7ebaf809	-
+38	alibaba/easyexcel	33483	archived	aae9c61ab603c04331333782eedd2896d7bc5386	-
+39	binarywang/WxJava	33243	-	6a76e26430310406cd278469a818d53909489274	44
+40	floci-io/floci	32655	-	17e2af9a945d642dbd8c99a4166b19b6b606ea1b	-
+41	conductor-oss/conductor	32604	-	2c1efd15087552403bc8081e5fe59b24e9cb5c87	-
+42	TelegramMessenger/Telegram-Android	30766	-	4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7	-
+43	opendataloader-project/opendataloader-pdf	30745	no Maven or Gradle build at the top	3b64084804dd111275d4acc94f3f44b0daad983a	-
+44	xuxueli/xxl-job	30719	-	693d27640be76d02ed7214ede57ce75f7f9ebb71	-
+45	kestra-io/kestra	30559	-	ffa3283251a170acdbece8199e30ea074346ae9f	-
+46	ityouknow/spring-boot-examples	30389	no Maven or Gradle build at the top	53c8c8d6d0b957e9d4ae02f99d5993d5e699d522	-
+47	Anuken/Mindustry	30204	-	40da0047a1b78bd11d384ca5ea82e5722b84e0b5	-
+48	chinabugotech/hutool	30202	-	87ec11862baae72914df703e25939eb44a8a843c	21
+49	apolloconfig/apollo	29833	-	3e4d1524fc13e8edd4cb34ec2eb3d6294fa2907f	1
+50	alibaba/canal	29748	-	89ce385dd94a8d48bf5916ed914b8be67da2e172	10
+51	alibaba/spring-cloud-alibaba	29147	-	d2ad666db1917ba44b8ad3db8a1e5a29063f5c2f	-
+52	wuyouzhuguli/SpringAll	28878	no Maven or Gradle build at the top	614d2578d9495acf53cc02f2dee9c6131cc5e51a	-
+53	ashishps1/awesome-low-level-design	28587	no Maven or Gradle build at the top	965c735744c4b8c538e986b55557ca9438700fc1	-
+54	OtterMind/Chat2DB	28388	no Maven or Gradle build at the top	96428d5a6598fc3a78f7fb47553f47ce4e71b02a	-
+55	alibaba/druid	28125	-	fa8dc9912637a2f729eef9f55356621fec18d40e	-
+56	lenve/vhr	27992	no Maven or Gradle build at the top	28a9f8a5b5619234b9d6d99389f9046dd79c99d5	-
+57	iBotPeaches/Apktool	27680	-	b27469cf68eb53aded5086193a16a105a2347766	-
+58	OpenAPITools/openapi-generator	26925	-	961a46c7de6d0f052491af58a1b8085bf3e57e09	-
+59	jenkinsci/jenkins	26862	one of the 14	5254f3c018106831faf35514d28b0f4bb726ccc1	-
+60	crossoverJie/JCSprout	26753	no software project: study notes with examples	fc4c6e5f6d1772c2aec4c0f94cb3c8e7eb04018f	-
+61	apache/flink	26536	-	b8fbc86c602802e92a791d2302bd96f6cbf7c5ae	-
+62	qiurunze123/miaosha	26531	no software project: study notes with examples	e58017658e549b63fc4db2160d2325ccd7f8435b	-
+63	bazelbuild/bazel	26233	no Maven or Gradle build at the top	ceccd7c3304b8b86ea4050b50a9ff344024e8129	-
+64	apache/incubator-seata	25997	-	ab415559d5863d353910f386d486ab272a1321e6	-
+65	libgdx/libgdx	25644	-	4cac8d9389b4deff4f6ea265b9cd30f9c8c9cac1	-
+66	alibaba/fastjson	25532	archived	c942c83443117b73af5ad278cc780270998ba3e1	-
+67	JakeWharton/butterknife	25287	-	fcdebedf3276096db2f51bf6372b849b5a9c75ed	-
+68	hollischuang/toBeTopJavaer	25246	no Maven or Gradle build at the top	4173f8a806c130d2ae6c71b678a06bb63c9213bb	-
+69	scwang90/SmartRefreshLayout	25067	-	224db48f8af897a930b810a6b6fc55af8cef0d57	-
+70	apache/skywalking	25050	-	7039396d712fbd345db18c102d480b69aa8e3967	-
+71	dataease/dataease	24798	-	1b297d20696924b1854bf4e26a2da92caabd07db	-
+72	greenrobot/EventBus	24658	-	0194926b3bcf70cc0d7bfd3c5da16708dd5ab876	-
+73	proxyee-down-org/proxyee-down	24556	archived	a8f1709f1603ef0c92e4818261842cb4eb804f79	-
+74	Netflix/Hystrix	24474	-	5ce3bc58c38e7ca60ef2fe0e516e390e294ad941	-
+75	redisson/redisson	24446	-	79031f991780fb264fc150029111b328a1bf2f4d	-
+76	kunal-kushwaha/DSA-Bootcamp-Java	24307	no Maven or Gradle build at the top	6bc4d8bf8ac5e434ac9083e1c01210e42f2a762c	-
+77	google/gson	24247	-	e44a74aa314719656369f5f6773fe0d358f8a8cd	0
+78	EnterpriseQualityCoding/FizzBuzzEnterpriseEdition	23974	no software project: example, as its page says	4922c077c07a3744ae67ee8a932786f15bf57411	-
+79	comet-ml/opik	23690	no Maven or Gradle build at the top	4fe67c920a63ac1415b1b1511528dcd72bd27e3c	-
+80	openjdk/jdk	23637	no Maven or Gradle build at the top	ef846a6cfb5bd82ca0a366d6b56944bad6bec379	-
+81	alibaba/Sentinel	23145	-	a3f40ba8e900c8489bd520274739f17235a7721c	0
+82	doocs/source-code-hunter	23119	no Maven or Gradle build at the top	169cc95216e0b61389faed9d9aabb6fe2079831b	-
+83	thingsboard/thingsboard	22815	-	39cfb43148107b9ad923507c249021a77f81b41e	-
+84	apache/rocketmq	22679	-	08d1e4f62a73ccbd264987756988b1fd50bddffc	-
+85	google/ExoPlayer	21924	-	dd430f7053a1a3958deea3ead6a0565150c06bfc	5
+86	elunez/eladmin	21874	no Maven or Gradle build at the top	3930839e728e82092f83def937ce54855b7928a7	-
+87	oracle/graal	21776	no Maven or Gradle build at the top	702311ed3e40ac19f975f70407a9d6535e6aa216	-
+88	CarGuo/GSYVideoPlayer	21526	-	5312cb8f0c8a8717c01acf22da90e3d46a199ee5	-
+89	brettwooldridge/HikariCP	21264	-	a4d93f4f85517f90e632b795486d7102e933d7ff	0
+90	apache/shardingsphere	20850	-	cdf9e0b2a1e80bd521b0e2cce1b8f733fb1d6ae7	16
+91	mybatis/mybatis-3	20429	-	b5f9844693e53d45f1add2e4be961acbca0d8458	-
+92	linlinjava/litemall	20426	-	a1ef964a718b7277925b19ea26afe78ea3a1d325	-
+93	didi/DoKit	20402	no Maven or Gradle build at the top	626827cddb2feb2f3aee87a52a064b4e5ca2bed4	-
+94	yudaocode/SpringBoot-Labs	20100	no software project: tutorials with examples	6c12efaed06d12907a0f40dd2ad1f7020aec8798	-
+95	YunaiV/yudao-cloud	19933	-	b6da427e9c890a7f1b988b02041cace52d5b6ab9	-
+96	ReactiveX/RxAndroid	19872	-	35cc1292b86a95a3f16ffcdb93e002b04790bd80	-
+97	dromara/Sa-Token	19138	-	5310534e17133c1da4e9eb297e2240fdfcc8e537	-
+98	antlr/antlr4	19066	-	f78555a0a2325036d14bb8c36ad4e78c262b1840	-
+99	williamfiset/algorithms	18926	no Maven or Gradle build at the top	da35c189bf2e5c4cc1586871f15b9a8013c45fe1	-
+100	dianping/cat	18911	-	e815e74d4c2dd74edac831241f1253fcc7d25381	-

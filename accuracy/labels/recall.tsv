@@ -244,7 +244,7 @@ wildfly-elytron	0.1.0-rc.2	password/impl/src/main/java/org/wildfly/security/pass
 wildfly-elytron	0.1.0-rc.2	password/impl/src/main/java/org/wildfly/security/password/impl/OneTimePasswordImpl.java	185	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		
 wildfly-elytron	0.1.0-rc.2	password/impl/src/main/java/org/wildfly/security/password/impl/OneTimePasswordImpl.java	187	call	MessageDigest.getInstance	SHA-384	yes	yes	yes		
 wildfly-elytron	0.1.0-rc.2	password/impl/src/main/java/org/wildfly/security/password/impl/OneTimePasswordImpl.java	189	call	MessageDigest.getInstance	SHA-512	yes	yes	yes		
-wildfly-elytron	0.1.0-rc.2	http/digest/src/main/java/org/wildfly/security/http/digest/DigestAuthenticationMechanism.java	202	call	MessageDigest.getInstance	parameter	yes	yes	no	parameter	algorithm of the HTTP Digest mechanism
+wildfly-elytron	0.1.0-rc.2	http/digest/src/main/java/org/wildfly/security/http/digest/DigestAuthenticationMechanism.java	202	call	MessageDigest.getInstance	MD5 or parameter	yes	yes	no	other-file	algorithm of the HTTP Digest mechanism; the fallback is HttpConstants.MD5, a constant of another file
 wildfly-elytron	0.1.0-rc.2	http/oidc/src/main/java/org/wildfly/security/http/oidc/Oidc.java	486	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		SHA256, a constant in the same file
 wildfly-elytron	0.1.0-rc.2	sasl/base/src/main/java/org/wildfly/security/sasl/util/UsernamePasswordHashUtil.java	56	call	MessageDigest.getInstance	MD5	yes	yes	yes		MD5, a constant in the same file
 wildfly-elytron	0.1.0-rc.2	credential/source/impl/src/main/java/org/wildfly/security/credential/source/impl/LocalKerberosCredentialSource.java	70	other	GSSManager.getInstance	Kerberos					
@@ -761,7 +761,7 @@ wildfly-elytron	0.1.0-rc.3	password/impl/src/main/java/org/wildfly/security/pass
 wildfly-elytron	0.1.0-rc.3	password/impl/src/main/java/org/wildfly/security/password/impl/OneTimePasswordImpl.java	185	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		
 wildfly-elytron	0.1.0-rc.3	password/impl/src/main/java/org/wildfly/security/password/impl/OneTimePasswordImpl.java	187	call	MessageDigest.getInstance	SHA-384	yes	yes	yes		
 wildfly-elytron	0.1.0-rc.3	password/impl/src/main/java/org/wildfly/security/password/impl/OneTimePasswordImpl.java	189	call	MessageDigest.getInstance	SHA-512	yes	yes	yes		
-wildfly-elytron	0.1.0-rc.3	http/digest/src/main/java/org/wildfly/security/http/digest/DigestAuthenticationMechanism.java	202	call	MessageDigest.getInstance	parameter	yes	yes	no	parameter	algorithm of the HTTP Digest mechanism
+wildfly-elytron	0.1.0-rc.3	http/digest/src/main/java/org/wildfly/security/http/digest/DigestAuthenticationMechanism.java	202	call	MessageDigest.getInstance	MD5 or parameter	yes	yes	no	other-file	algorithm of the HTTP Digest mechanism; the fallback is HttpConstants.MD5, a constant of another file
 wildfly-elytron	0.1.0-rc.3	http/oidc/src/main/java/org/wildfly/security/http/oidc/Oidc.java	486	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		SHA256, a constant in the same file
 wildfly-elytron	0.1.0-rc.3	sasl/base/src/main/java/org/wildfly/security/sasl/util/UsernamePasswordHashUtil.java	56	call	MessageDigest.getInstance	MD5	yes	yes	yes		MD5, a constant in the same file
 wildfly-elytron	0.1.0-rc.3	credential/source/impl/src/main/java/org/wildfly/security/credential/source/impl/LocalKerberosCredentialSource.java	70	other	GSSManager.getInstance	Kerberos					
@@ -1278,7 +1278,7 @@ wildfly-elytron	0.1.0-rc.5	password/impl/src/main/java/org/wildfly/security/pass
 wildfly-elytron	0.1.0-rc.5	password/impl/src/main/java/org/wildfly/security/password/impl/OneTimePasswordImpl.java	185	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		
 wildfly-elytron	0.1.0-rc.5	password/impl/src/main/java/org/wildfly/security/password/impl/OneTimePasswordImpl.java	187	call	MessageDigest.getInstance	SHA-384	yes	yes	yes		
 wildfly-elytron	0.1.0-rc.5	password/impl/src/main/java/org/wildfly/security/password/impl/OneTimePasswordImpl.java	189	call	MessageDigest.getInstance	SHA-512	yes	yes	yes		
-wildfly-elytron	0.1.0-rc.5	http/digest/src/main/java/org/wildfly/security/http/digest/DigestAuthenticationMechanism.java	202	call	MessageDigest.getInstance	parameter	yes	yes	no	parameter	algorithm of the HTTP Digest mechanism
+wildfly-elytron	0.1.0-rc.5	http/digest/src/main/java/org/wildfly/security/http/digest/DigestAuthenticationMechanism.java	202	call	MessageDigest.getInstance	MD5 or parameter	yes	yes	no	other-file	algorithm of the HTTP Digest mechanism; the fallback is HttpConstants.MD5, a constant of another file
 wildfly-elytron	0.1.0-rc.5	http/oidc/src/main/java/org/wildfly/security/http/oidc/Oidc.java	486	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		SHA256, a constant in the same file
 wildfly-elytron	0.1.0-rc.5	sasl/base/src/main/java/org/wildfly/security/sasl/util/UsernamePasswordHashUtil.java	56	call	MessageDigest.getInstance	MD5	yes	yes	yes		MD5, a constant in the same file
 wildfly-elytron	0.1.0-rc.5	credential/source/impl/src/main/java/org/wildfly/security/credential/source/impl/LocalKerberosCredentialSource.java	70	other	GSSManager.getInstance	Kerberos					
@@ -1890,7 +1890,7 @@ wildfly-elytron	0.2.0-rc.1	password/impl/src/main/java/org/wildfly/security/pass
 wildfly-elytron	0.2.0-rc.1	password/impl/src/main/java/org/wildfly/security/password/impl/OneTimePasswordImpl.java	185	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		
 wildfly-elytron	0.2.0-rc.1	password/impl/src/main/java/org/wildfly/security/password/impl/OneTimePasswordImpl.java	187	call	MessageDigest.getInstance	SHA-384	yes	yes	yes		
 wildfly-elytron	0.2.0-rc.1	password/impl/src/main/java/org/wildfly/security/password/impl/OneTimePasswordImpl.java	189	call	MessageDigest.getInstance	SHA-512	yes	yes	yes		
-wildfly-elytron	0.2.0-rc.1	http/digest/src/main/java/org/wildfly/security/http/digest/DigestAuthenticationMechanism.java	202	call	MessageDigest.getInstance	parameter	yes	yes	no	parameter	algorithm of the HTTP Digest mechanism
+wildfly-elytron	0.2.0-rc.1	http/digest/src/main/java/org/wildfly/security/http/digest/DigestAuthenticationMechanism.java	202	call	MessageDigest.getInstance	MD5 or parameter	yes	yes	no	other-file	algorithm of the HTTP Digest mechanism; the fallback is HttpConstants.MD5, a constant of another file
 wildfly-elytron	0.2.0-rc.1	http/oidc/src/main/java/org/wildfly/security/http/oidc/Oidc.java	486	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		SHA256, a constant in the same file
 wildfly-elytron	0.2.0-rc.1	sasl/base/src/main/java/org/wildfly/security/sasl/util/UsernamePasswordHashUtil.java	56	call	MessageDigest.getInstance	MD5	yes	yes	yes		MD5, a constant in the same file
 wildfly-elytron	0.2.0-rc.1	credential/source/impl/src/main/java/org/wildfly/security/credential/source/impl/LocalKerberosCredentialSource.java	70	other	GSSManager.getInstance	Kerberos					
