@@ -3,24 +3,34 @@
 //!
 //! Java's rules are followed as far as one file shows them. A name refers
 //! to the nearest declaration around it: a local or a parameter hides a
-//! field, and a nested type's field hides an outer one. Declarations in
-//! other files, such as static imports, are not seen, so a name that only
-//! they declare refers to nothing here.
+//! field, and a nested type's field hides an outer one.
 //!
-//! What a type inherits is not followed either, even from a type of this
-//! file. Where a nested type inherits a field or a member type, and a type
-//! around it declares one of the same name, Java means the inherited one;
-//! here the name is taken to mean the outer one.
+//! What a type inherits and what other files declare is not looked at here.
+//! Where that matters, as for a name an argument is read from, the search in
+//! [`crate::search`] starts from what is found here and adds the rest. What
+//! it needs of the file is gathered here too, as [`Declarations`].
+//!
+//! Which variable an assignment changes is told from this file's scopes
+//! alone. In a nested type that inherits a field, an assignment to it by a
+//! name that a type around it declares too is taken to change the outer one.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use tree_sitter::Node;
 
+use crate::analyzer::{last_type_name, literal_text, scoped_parts, unwrapped};
+use crate::declarations::{BodyIndex, Declarations, Field, FieldValue, Home, TypeBody};
+use crate::search::{Answer, Nearest, Search, Sources};
+
 /// The most type names before the field in a path such as
 /// `Outer.Inner.FIELD`. Real paths are short; the bound keeps the work
 /// for one path small.
 pub(crate) const MAX_PATH_TYPES: usize = 8;
+
+/// The most levels of the syntax tree a type's name may take, as
+/// `a.b.Outer<T>.Inner` does. The same bound for the same reason.
+const MAX_TYPE_STEPS: usize = 32;
 
 /// The most enclosing type names a constant's symbol shows.
 const MAX_SYMBOL_TYPES: usize = 8;
@@ -108,9 +118,8 @@ pub(crate) struct Variable<'tree> {
     /// For a parameter, the body of its method or constructor, where its
     /// value comes in.
     entry: Option<Node<'tree>>,
-    /// For a field, whether code in other files can assign it: it is
-    /// neither `private` nor `final`.
-    is_shared: bool,
+    /// For a field, where it can be assigned.
+    assigned: Assigned,
     /// For a field, whether it is `static`.
     is_static: bool,
 }
@@ -325,6 +334,8 @@ pub(crate) enum TypeContext {
 pub(crate) struct Frame<'tree> {
     pub(crate) node: Node<'tree>,
     context: TypeContext,
+    /// The innermost type body around this node, itself included.
+    body: Option<BodyIndex>,
     /// The innermost block-like node around this one, itself included.
     block: Option<Node<'tree>>,
     /// Whether this node is inside a part of the file that did not parse,
@@ -336,6 +347,8 @@ pub(crate) struct Frame<'tree> {
 #[derive(Debug, Default)]
 pub(crate) struct Names<'tree> {
     types: Vec<TypeDecl>,
+    /// What the search over the files of the tree needs of this one.
+    declarations: Declarations,
     /// Member types by the type they belong to and their name; `None`
     /// where the file declares two of one name there.
     members: HashMap<(TypeIndex, String), Option<TypeIndex>>,
@@ -385,6 +398,8 @@ struct FieldFacts {
     is_string: bool,
     /// Whether they are `static`.
     is_static: bool,
+    /// Whether they are `private`.
+    is_private: bool,
 }
 
 /// Where the fields of one declaration can be assigned.
@@ -393,7 +408,9 @@ enum Assigned {
     /// Nowhere: they keep the value they are declared with, being
     /// `static final` or of an interface.
     Never,
-    /// In this file only: they are `private` or `final`.
+    /// In the type they belong to only, as it is set up: they are `final`.
+    SettingUp,
+    /// In this file only: they are `private`.
     InFile,
     /// In other files too.
     Anywhere,
@@ -404,12 +421,14 @@ impl FieldFacts {
         // The grammar gives every field of an interface or an annotation
         // type, which is static and final whatever it says, a declaration
         // kind of its own.
+        let is_private = has_modifiers(declaration, &["private"]);
         let assigned = if declaration.kind() == "constant_declaration"
             || has_modifiers(declaration, &["static", "final"])
         {
             Assigned::Never
-        } else if has_modifiers(declaration, &["private"]) || has_modifiers(declaration, &["final"])
-        {
+        } else if has_modifiers(declaration, &["final"]) {
+            Assigned::SettingUp
+        } else if is_private {
             Assigned::InFile
         } else {
             Assigned::Anywhere
@@ -424,6 +443,7 @@ impl FieldFacts {
             assigned,
             is_string,
             is_static: has_modifiers(declaration, &["static"]),
+            is_private,
         }
     }
 }
@@ -501,12 +521,66 @@ impl<'tree> Names<'tree> {
         } else {
             parent.and_then(|frame| frame.block)
         };
+        let body = if is_type_body(node.kind()) {
+            Some(self.body(node, frames, source))
+        } else {
+            parent.and_then(|frame| frame.body)
+        };
         Frame {
             node,
             context,
+            body,
             block,
             in_error: node.is_error() || parent.is_some_and(|frame| frame.in_error),
         }
+    }
+
+    /// Records the type body `node`, with what its declaration says; `frames`
+    /// are its ancestors.
+    fn body(&mut self, node: Node<'tree>, frames: &[Frame<'tree>], source: &[u8]) -> BodyIndex {
+        let declared = frames.last();
+        let holder = frames
+            .len()
+            .checked_sub(2)
+            .and_then(|index| frames.get(index));
+        let mut body = TypeBody {
+            range: node.byte_range(),
+            around: declared.and_then(|frame| frame.body),
+            ..TypeBody::default()
+        };
+        let Some(declared) = declared else {
+            return self.declarations.add_body("", Home::Local, body);
+        };
+        body.supertypes = match holder.map(|frame| frame.context) {
+            // The body of an enum constant extends the enum.
+            Some(TypeContext::Body(of)) if declared.node.kind() == "enum_constant" => self
+                .types
+                .get(of.0)
+                .map(|ty| vec![ty.name.as_str().into()])
+                .into_iter()
+                .collect(),
+            _ => supertypes(declared.node, source),
+        };
+        body.has_unseen_supertype = is_made_on_object(declared.node);
+        let TypeContext::Declaration(index) = declared.context else {
+            return self.declarations.add_body("", Home::Local, body);
+        };
+        body.is_private = has_modifiers(declared.node, &["private"]);
+        let (name, scope) = self.types.get(index.0).map_or((String::new(), 0..0), |ty| {
+            (ty.name.clone(), ty.scope.clone())
+        });
+        body.scope = scope;
+        let home = match holder.map(|frame| frame.node.kind()) {
+            Some("program") => Home::Top,
+            Some(kind) if is_type_body(kind) || kind == "enum_body_declarations" => Home::Member,
+            _ => Home::Local,
+        };
+        self.declarations.add_body(&name, home, body)
+    }
+
+    /// What the file declares for the search over the files of the tree.
+    pub(crate) fn take_declarations(&mut self) -> Declarations {
+        std::mem::take(&mut self.declarations)
     }
 
     /// Where the name of the type `frame` declares means that type;
@@ -599,6 +673,17 @@ impl<'tree> Names<'tree> {
             // in the enum's body.
             "catch_formal_parameter" | "enum_constant" => {
                 if let (Some(name), Some(scope)) = (node.child_by_field_name("name"), range_of(1)) {
+                    if node.kind() == "enum_constant"
+                        && let Some(body) = up(1).and_then(|frame| frame.body)
+                    {
+                        let field = Field {
+                            is_private: false,
+                            value: FieldValue::Other,
+                            variable: VariableIndex(self.variables.len()),
+                        };
+                        self.declarations
+                            .add_field(body, &text(name, source), field);
+                    }
                     self.other(name, scope, source);
                 }
             }
@@ -770,7 +855,7 @@ impl<'tree> Names<'tree> {
             declaration: None,
             is_string: false,
             entry: None,
-            is_shared: false,
+            assigned: Assigned::Never,
             is_static: false,
         };
         match parent.node.kind() {
@@ -813,12 +898,20 @@ impl<'tree> Names<'tree> {
                 }
                 variable.declaration = Some(parent.node);
                 variable.is_string = facts.is_string;
+                variable.assigned = facts.assigned;
+                if let Some(owner) = parent.body {
+                    let field = Field {
+                        is_private: facts.is_private,
+                        value: self.constant_value(facts, initializer, owner, source),
+                        variable: VariableIndex(self.variables.len()),
+                    };
+                    self.declarations.add_field(owner, &variable.name, field);
+                }
                 if let TypeContext::Body(owner) =
                     at(2).map_or(TypeContext::None, |frame| frame.context)
                 {
                     if facts.assigned != Assigned::Never {
                         variable.kind = VariableKind::Field;
-                        variable.is_shared = facts.assigned == Assigned::Anywhere;
                         variable.is_static = facts.is_static;
                     }
                     variable.owner = Some(owner);
@@ -836,6 +929,50 @@ impl<'tree> Names<'tree> {
             _ => {}
         }
         self.variables.push(variable);
+    }
+
+    /// What a field declared with `initializer` in the type body `owner`
+    /// holds, as far as code of another file can rely on it: the text of a
+    /// `static final String`, or the name of another constant.
+    fn constant_value(
+        &self,
+        facts: FieldFacts,
+        initializer: Option<Node<'tree>>,
+        owner: BodyIndex,
+        source: &[u8],
+    ) -> FieldValue {
+        let Some(value) = initializer
+            .filter(|_| facts.assigned == Assigned::Never && facts.is_string)
+            .map(unwrapped)
+        else {
+            return FieldValue::Other;
+        };
+        match value.kind() {
+            "string_literal" => literal_text(value, source)
+                .map_or(FieldValue::Other, |text| FieldValue::Text(text.into())),
+            // A local around the type could be what the name means, and
+            // only the scan of this file sees locals.
+            "identifier" | "field_access"
+                if self
+                    .declarations
+                    .body(owner)
+                    .is_some_and(|body| body.is_reachable) =>
+            {
+                if value.kind() == "identifier" {
+                    return FieldValue::Name(vec![text(value, source).into()]);
+                }
+                path_parts(value, source).map_or(FieldValue::Other, |(types, name)| {
+                    FieldValue::Name(
+                        types
+                            .into_iter()
+                            .chain(std::iter::once(name))
+                            .map(Into::into)
+                            .collect(),
+                    )
+                })
+            }
+            _ => FieldValue::Other,
+        }
     }
 
     /// Records a method, under its name and number of parameters, or
@@ -907,7 +1044,7 @@ impl<'tree> Names<'tree> {
             declaration: None,
             is_string: false,
             entry: None,
-            is_shared: false,
+            assigned: Assigned::Never,
             is_static: false,
         });
     }
@@ -1285,9 +1422,18 @@ pub(crate) struct Resolved<'tree> {
 }
 
 impl<'tree> Resolved<'tree> {
-    /// The variable the identifier `used` refers to, when the file declares it.
+    /// The variable the identifier `used` refers to by scope, when the file
+    /// declares it. In a type nested in another, an inherited field can be
+    /// what it means instead: see [`crate::search`].
     pub(crate) fn variable(&self, used: Node<'_>) -> Option<VariableIndex> {
         self.meanings.get(&used.id()).copied()
+    }
+
+    /// The same, with where it is declared.
+    pub(crate) fn nearest(&self, used: Node<'_>) -> Option<Nearest> {
+        let variable = self.variable(used)?;
+        let place = self.declared(variable)?.declared.start_byte();
+        Some(Nearest { variable, place })
     }
 
     /// Whether the identifier `used` names a type this file declares, where
@@ -1299,6 +1445,25 @@ impl<'tree> Resolved<'tree> {
     /// What the file declares as `variable`.
     pub(crate) fn declared(&self, variable: VariableIndex) -> Option<&Variable<'tree>> {
         self.names.variables.get(variable.0)
+    }
+
+    /// Whether `variable` is one that `Type.NAME` can mean: a constant or a
+    /// `static` field.
+    pub(crate) fn is_static(&self, variable: VariableIndex) -> bool {
+        self.declared(variable)
+            .is_some_and(|declared| match declared.kind {
+                VariableKind::Constant => true,
+                VariableKind::Field => declared.is_static,
+                _ => false,
+            })
+    }
+
+    /// Whether `variable` is a field that only the type it belongs to can
+    /// set, being `final`.
+    pub(crate) fn is_final(&self, variable: VariableIndex) -> bool {
+        self.declared(variable).is_some_and(|declared| {
+            matches!(declared.assigned, Assigned::Never | Assigned::SettingUp)
+        })
     }
 
     /// Every variable the file declares, in the order of the file.
@@ -1371,7 +1536,7 @@ impl<'tree> Resolved<'tree> {
                 }
                 Reading {
                     values,
-                    is_open: declared.is_shared
+                    is_open: declared.assigned == Assigned::Anywhere
                         || self.names.assigned_elsewhere.contains(&declared.name),
                 }
             }
@@ -1578,10 +1743,17 @@ impl<'tree> Resolved<'tree> {
     /// name alone or on `this` directly in its type's body, outside any
     /// class nested there. It is not sure when a method of that name takes
     /// a variable number of arguments, or when the call passes arguments
-    /// and the method's type extends a class.
-    pub(crate) fn own_method(&self, call: Node<'_>, source: &[u8]) -> Option<&Method<'tree>> {
+    /// and the method's type extends a class. Nor is it when the type's
+    /// name could mean another type, as `search` tells.
+    pub(crate) fn own_method(
+        &self,
+        call: Node<'_>,
+        source: &[u8],
+        search: &Search<'_>,
+        sources: Sources,
+    ) -> Option<&Method<'tree>> {
         // What a method with no body returns is not written here.
-        self.called_method(call, source)
+        self.called_method(call, source, search, sources)
             .filter(|method| method.is_fixed && method.body.is_some())
     }
 
@@ -1589,13 +1761,25 @@ impl<'tree> Resolved<'tree> {
     /// return, when one method is sure to be meant. A subclass may replace
     /// that method, but only with one that returns the same type or one
     /// that extends it.
-    pub(crate) fn returned_type(&self, call: Node<'_>, source: &[u8]) -> Option<Node<'tree>> {
-        self.called_method(call, source)?.returned
+    pub(crate) fn returned_type(
+        &self,
+        call: Node<'_>,
+        source: &[u8],
+        search: &Search<'_>,
+    ) -> Option<Node<'tree>> {
+        self.called_method(call, source, search, Sources::Tree)?
+            .returned
     }
 
     /// The method of this file that `call` names, as [`Self::own_method`]
     /// has it, but also one with no body or one a subclass can replace.
-    fn called_method(&self, call: Node<'_>, source: &[u8]) -> Option<&Method<'tree>> {
+    fn called_method(
+        &self,
+        call: Node<'_>,
+        source: &[u8],
+        search: &Search<'_>,
+        sources: Sources,
+    ) -> Option<&Method<'tree>> {
         let name = text(call.child_by_field_name("name")?, source);
         if self.names.variadic.contains(&name) {
             return None;
@@ -1621,10 +1805,19 @@ impl<'tree> Resolved<'tree> {
         let reaches = match call.child_by_field_name("object") {
             None => in_own_body(),
             Some(object) if object.kind() == "this" => in_own_body(),
-            // A variable of the type's name would be what it means.
             Some(object) if object.kind() == "identifier" => {
-                !self.meanings.contains_key(&object.id())
-                    && self.type_meanings.get(&object.id()) == Some(&method.owner)
+                // A type the name reaches only by inheritance is not one
+                // that the file declares around the call.
+                let is_near = self.variable(object).is_none()
+                    && self.type_meanings.get(&object.id()) == Some(&method.owner);
+                let (name, place) = (text(object, source), object.start_byte());
+                match search.own_type(&name, place, self.nearest(object)) {
+                    Answer::Sure(body) => {
+                        body == method.members && (is_near || sources == Sources::Tree)
+                    }
+                    Answer::Unsure => false,
+                    Answer::Cut => is_near,
+                }
             }
             Some(_) => false,
         };
@@ -1748,13 +1941,7 @@ impl<'tree> Resolved<'tree> {
             owner = (*self.names.members.get(&(owner, name.clone()))?)?;
         }
         let variable = *self.names.fields.get(&(owner, field.to_owned()))?;
-        let declared = self.declared(variable)?;
-        let is_static = match declared.kind {
-            VariableKind::Constant => true,
-            VariableKind::Field => declared.is_static,
-            _ => false,
-        };
-        is_static.then_some(variable)
+        self.is_static(variable).then_some(variable)
     }
 
     /// How reports name a field: `Crypto.TRANSFORMATION`, or
@@ -1776,6 +1963,79 @@ impl<'tree> Resolved<'tree> {
         parts.reverse();
         Some(parts.join("."))
     }
+}
+
+/// Whether `declared` makes an object of an inner class on another object, as
+/// in `outer.new Inner() { … }`. `Inner` is then a member of the type of
+/// `outer`, whatever else has that name.
+fn is_made_on_object(declared: Node<'_>) -> bool {
+    declared.kind() == "object_creation_expression"
+        && declared.child(0).is_some_and(|first| first.kind() != "new")
+}
+
+/// The types that the declaration `declared` of a type body extends or
+/// implements, each as the names it is written with.
+fn supertypes(declared: Node<'_>, source: &[u8]) -> Vec<Vec<Box<str>>> {
+    // `new Base() { … }`
+    let is_named = declared.kind() == "object_creation_expression" && !is_made_on_object(declared);
+    let mut found: Vec<Node<'_>> = is_named
+        .then(|| declared.child_by_field_name("type"))
+        .flatten()
+        .into_iter()
+        .collect();
+    let mut walker = declared.walk();
+    for clause in declared.named_children(&mut walker) {
+        let list = match clause.kind() {
+            "superclass" => Some(clause),
+            "super_interfaces" | "extends_interfaces" => {
+                let mut walker = clause.walk();
+                clause
+                    .named_children(&mut walker)
+                    .find(|child| child.kind() == "type_list")
+            }
+            _ => None,
+        };
+        if let Some(list) = list {
+            let mut walker = list.walk();
+            found.extend(list.named_children(&mut walker));
+        }
+    }
+    found
+        .into_iter()
+        .filter_map(|written| type_names(written, source))
+        .collect()
+}
+
+/// The names a type is written with, without its type arguments and
+/// annotations: `Outer` and `Inner` in `Outer<String>.Inner`.
+fn type_names(written: Node<'_>, source: &[u8]) -> Option<Vec<Box<str>>> {
+    let mut names = Vec::new();
+    let mut current = written;
+    for _ in 0..MAX_TYPE_STEPS {
+        let next = match current.kind() {
+            "type_identifier" => {
+                names.push(text(current, source).into());
+                names.reverse();
+                return Some(names);
+            }
+            "scoped_type_identifier" => {
+                names.push(text(last_type_name(current)?, source).into());
+                scoped_parts(current).0
+            }
+            "generic_type" | "annotated_type" => {
+                let mut walker = current.walk();
+                current.named_children(&mut walker).find(|child| {
+                    matches!(
+                        child.kind(),
+                        "type_identifier" | "scoped_type_identifier" | "generic_type"
+                    )
+                })
+            }
+            _ => None,
+        };
+        current = next?;
+    }
+    None
 }
 
 pub(crate) fn is_type_declaration(kind: &str) -> bool {

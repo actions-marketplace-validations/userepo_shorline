@@ -16,6 +16,13 @@ else counts as missing. In the section of the version checked, text after a
 comment, on the line that closes it, fails: put it on a line of its own.
 -->
 
+## Unreleased
+
+- **Constants of other files:** a call given a constant that another scanned file declares, such as `Signature.getInstance(Algorithms.SEAL)`, was `unknown`. Shorline now reads the constant: a `static final String`, or a field of an interface, named with its class, through a static import, or inherited. The same goes for TLS versions, and for the names of keys and curves. A file that `--exclude` leaves out still gives its constants.
+- **Baselines:** a call that now has a name is a new use to a baseline from 0.2 when that name alerts. Look at what the gate reports, then write the baseline again.
+- **Wrong names in nested classes:** in a class nested in another, a name could mean a constant, or a class, that the inner class inherits. Shorline read the one the outer class declares, which could be the wrong algorithm. Where the two differ, the algorithm is now `unknown`.
+- **Library:** `Scan` has two new fields, `declarations` and `sought`. Collect the first in a `DeclarationIndex` and pass it to `Analyzer::rescan` to read the constants of other files. `Analyzer::declarations` reads those of a file that is not scanned.
+
 ## 0.2.0
 
 - **Key derivation:** a key-derivation function is now a finding of its own, with its hash: `HKDF-SHA256`, `PBKDF2-HMAC-SHA1`. Shorline finds the JDK's `KDF`, and BouncyCastle's classes for HKDF, KDF1, KDF2, the concatenation KDF, the key-wrapping keys of CMS, PBKDF1, PBKDF2, PKCS #12 and OpenSSL's derivation.

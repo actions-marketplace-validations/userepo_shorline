@@ -15,6 +15,7 @@ use shorline_core::{
 };
 use tree_sitter::{Language, Node, ParseOptions, ParseState, Parser, Tree};
 
+use crate::declarations::{DeclarationIndex, Declarations, Import, ImportKind, Sought};
 use crate::modules::ModuleTable;
 use crate::names::{NameTable, Named, hash_digest, protocol};
 use crate::rules::{
@@ -24,6 +25,7 @@ use crate::scope::{
     Frame, Method, Names, Resolved, VariableIndex, VariableKind, is_type_declaration, leftmost,
     path_parts, qualified_name,
 };
+use crate::search::{Answer, Meant, Search, Sources};
 
 /// The longest matched source text a finding carries, in characters.
 const MAX_SNIPPET_CHARS: usize = 200;
@@ -107,6 +109,10 @@ pub struct Scan {
     /// The rules still ran over what did parse, so `findings` may be
     /// incomplete rather than empty.
     pub syntax_errors: bool,
+    /// What the file declares, for the [`DeclarationIndex`] of its tree.
+    pub declarations: Declarations,
+    /// What the scan looked for in other files.
+    pub sought: Sought,
 }
 
 /// A Java file that declares a class with the name of one some rule
@@ -470,6 +476,37 @@ impl Analyzer {
             })
     }
 
+    /// What the Java file at `path` declares, when it may be something of
+    /// `sought`; for a file of the tree that is not scanned.
+    ///
+    /// `read` gives the file's content. The file is parsed only when it is
+    /// named like a type that was sought, or its text holds the name of a
+    /// field that was. One that cannot be read or parsed gives `None`, with
+    /// no warning. A type in a file of another name is missed, unless the
+    /// file holds such a field.
+    pub fn declarations(
+        &self,
+        path: &Path,
+        sought: &Sought,
+        read: impl FnOnce() -> io::Result<Vec<u8>>,
+    ) -> Option<Declarations> {
+        let is_named = path
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .is_some_and(|stem| sought.names_file(stem));
+        let source = read().ok()?;
+        if !is_named && !sought.is_in(&source) {
+            return None;
+        }
+        let tree = self.tree(&source).ok()?;
+        let root = tree.root_node();
+        let mut declarations = self.outline(root, &source).names.take_declarations();
+        let imports = Imports::read(root, &source, &self.modules);
+        declarations.place(path, imports.package.as_deref(), imports.written);
+        declarations.leave_out();
+        Some(declarations)
+    }
+
     /// Scans one Java file.
     ///
     /// `path` is recorded in each finding's location and is not opened;
@@ -483,6 +520,9 @@ impl Analyzer {
     /// whole package or module brings in no class of a name that
     /// `class_files` has in the file's own package and directory.
     ///
+    /// A constant of another file is not read: [`Analyzer::rescan`] does
+    /// that.
+    ///
     /// # Errors
     ///
     /// Returns [`ScanError`] when the parser cannot be set up, produces no
@@ -493,6 +533,57 @@ impl Analyzer {
         source: &[u8],
         class_files: &ClassFiles,
     ) -> Result<Scan, ScanError> {
+        self.rescan(path, source, class_files, &DeclarationIndex::default())
+    }
+
+    /// Scans one Java file as [`Analyzer::scan`] does, and reads the
+    /// constants of other files it uses from `index`.
+    ///
+    /// `index` holds the declarations of the tree, those of this file
+    /// included. Only a file whose first scan sought something the index has
+    /// gives other findings the second time: [`DeclarationIndex::answers`]
+    /// tells which.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Analyzer::scan`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use shorline_java::{Analyzer, ClassFiles, DeclarationIndex};
+    ///
+    /// let analyzer = Analyzer::new()?;
+    /// let class_files = ClassFiles::default();
+    /// let names = br#"class Names { static final String SEAL = "SHA-1"; }"#;
+    /// let seals = br#"
+    ///     class Seals {
+    ///         Object seal() throws Exception {
+    ///             return java.security.MessageDigest.getInstance(Names.SEAL);
+    ///         }
+    ///     }
+    /// "#;
+    /// let names = analyzer.scan(Path::new("Names.java"), names, &class_files)?;
+    /// let path = Path::new("Seals.java");
+    /// let first = analyzer.scan(path, seals, &class_files)?;
+    /// assert_eq!(first.findings[0].variant_name(), "unknown");
+    ///
+    /// let mut index = DeclarationIndex::default();
+    /// index.add([names.declarations, first.declarations]);
+    /// assert!(index.answers(path, &first.sought));
+    /// let second = analyzer.rescan(path, seals, &class_files, &index)?;
+    /// assert_eq!(second.findings[0].variant_name(), "SHA-1");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn rescan(
+        &self,
+        path: &Path,
+        source: &[u8],
+        class_files: &ClassFiles,
+        index: &DeclarationIndex,
+    ) -> Result<Scan, ScanError> {
         let tree = self.tree(source)?;
         let root = tree.root_node();
 
@@ -500,10 +591,16 @@ impl Analyzer {
             candidates,
             initializations,
             declared,
-            names,
+            mut names,
             sources,
         } = self.outline(root, source);
-        let imports = Imports::read(root, source, &self.modules);
+        let mut imports = Imports::read(root, source, &self.modules);
+        let mut declarations = names.take_declarations();
+        declarations.place(
+            path,
+            imports.package.as_deref(),
+            std::mem::take(&mut imports.written),
+        );
         let beside = class_files.beside(path, imports.package.as_deref());
         let meanings: Vec<Vec<Meaning>> = self
             .rules
@@ -523,11 +620,13 @@ impl Analyzer {
         let uses = self.uses(&matches, &initializations, sources);
         let resolved = names.resolve(&uses, source);
 
+        let search = Search::new(&declarations, index, source.len());
         let file = File {
             analyzer: self,
             path,
             source,
             resolved: &resolved,
+            search: &search,
         };
         let mut used_constants = HashSet::new();
         // A call whose argument holds several names gives one finding for
@@ -585,9 +684,12 @@ impl Analyzer {
         // that start at one place keep their order.
         findings.sort_by_key(|(start, _)| *start);
 
+        let sought = search.into_sought();
         Ok(Scan {
             findings: findings.into_iter().map(|(_, finding)| finding).collect(),
             syntax_errors: root.has_error(),
+            declarations,
+            sought,
         })
     }
 
@@ -838,6 +940,7 @@ struct File<'scan, 'tree> {
     path: &'scan Path,
     source: &'scan [u8],
     resolved: &'scan Resolved<'tree>,
+    search: &'scan Search<'scan>,
 }
 
 impl<'tree> File<'_, 'tree> {
@@ -1483,11 +1586,21 @@ impl<'tree> File<'_, 'tree> {
         texts.pop()
     }
 
-    /// Every name `given` can hold, when each is written in this file.
+    /// Every name `given` can hold, where the files of the tree show them.
+    ///
+    /// Other files add names to a call and never take one away: a read that
+    /// passes a limit with what they give is done again without it.
+    fn values(&self, given: Node<'_>) -> Option<Values> {
+        self.values_from(given, Sources::Tree)
+            .or_else(|| self.values_from(given, Sources::File))
+    }
+
+    /// Every name `given` can hold, as far as `sources` show them.
     ///
     /// A name is a string literal, or what a name of this file holds: a
     /// constant, a local, a parameter or a field, with each value it can
-    /// have where it is read (see `Resolved::values`). Either branch of a
+    /// have where it is read (see `Resolved::values`). It can also be the
+    /// text of a constant that another file declares. Either branch of a
     /// `?:` can be taken. A call to a method of this file gives what each
     /// of its `return`s gives, when the call is sure to run that method;
     /// what another method returns there is not followed. `null` gives no
@@ -1501,7 +1614,7 @@ impl<'tree> File<'_, 'tree> {
     ///
     /// `None` when no name can be read, or there are more than
     /// [`MAX_VALUES`].
-    fn values(&self, given: Node<'_>) -> Option<Values> {
+    fn values_from(&self, given: Node<'_>, sources: Sources) -> Option<Values> {
         let mut values = Values::default();
         let mut pending = vec![(given, 0_usize, Calls::Follow)];
         let mut read = HashSet::new();
@@ -1515,13 +1628,7 @@ impl<'tree> File<'_, 'tree> {
             // Pushed last to first, so values come in the order of the file.
             let next: Option<Vec<Node<'_>>> = match node.kind() {
                 "string_literal" => {
-                    let text = literal_text(node, self.source)?;
-                    if !values.texts.contains(&text) {
-                        values.texts.push(text);
-                    }
-                    if values.texts.len() > MAX_VALUES {
-                        return None;
-                    }
+                    values.add(literal_text(node, self.source)?)?;
                     continue;
                 }
                 "null_literal" => continue,
@@ -1534,13 +1641,31 @@ impl<'tree> File<'_, 'tree> {
                     );
                     continue;
                 }
-                "identifier" | "field_access" => match self.variable_named(node) {
-                    // Declared elsewhere: a value not shown here.
+                "identifier" | "field_access" => match self.meant_in(node, sources) {
+                    // Declared where it cannot be seen, or with more than
+                    // one value: a value not shown here.
                     None => None,
+                    Some(Meant::Text {
+                        text,
+                        hops: more,
+                        own,
+                        ..
+                    }) => {
+                        if hops.saturating_add(more) >= MAX_VALUE_HOPS {
+                            return None;
+                        }
+                        values.constants.extend(own);
+                        values.add(text.to_string())?;
+                        continue;
+                    }
                     // Read here before, as a field that keeps its own value
                     // reads itself again: nothing new.
-                    Some(_) if !read.insert((node.id(), calls == Calls::Follow)) => continue,
-                    Some(variable) => {
+                    Some(Meant::Variable(_))
+                        if !read.insert((node.id(), calls == Calls::Follow)) =>
+                    {
+                        continue;
+                    }
+                    Some(Meant::Variable(variable)) => {
                         if self
                             .resolved
                             .declared(variable)
@@ -1558,7 +1683,7 @@ impl<'tree> File<'_, 'tree> {
                 },
                 "method_invocation" if calls == Calls::Follow => self
                     .resolved
-                    .own_method(node, self.source)
+                    .own_method(node, self.source, self.search, sources)
                     .map(Method::returns),
                 _ => None,
             };
@@ -1723,16 +1848,11 @@ impl<'tree> File<'_, 'tree> {
                     if is_value_of && self.is_on_other_type(current, expected) {
                         continue;
                     }
-                    self.resolved.returned_type(current, self.source)
+                    self.resolved
+                        .returned_type(current, self.source, self.search)
                 }
                 "field_access" if self.is_on_other_type(current, expected) => continue,
-                "field_access"
-                    if current
-                        .child_by_field_name("object")
-                        .is_some_and(|object| object.kind() == "this") =>
-                {
-                    this_field_type(current, self.source)
-                }
+                "field_access" if is_on_this(current) => this_field_type(current, self.source),
                 _ => self
                     .variable_named(current)
                     .and_then(|variable| self.resolved.declared(variable))
@@ -1762,21 +1882,93 @@ impl<'tree> File<'_, 'tree> {
                 .is_some_and(is_elsewhere)
     }
 
-    /// The variable a plain name or a path such as `Crypto.NAME` refers to.
+    /// The variable of this file that a plain name or a path such as
+    /// `Crypto.NAME` is sure to refer to.
     fn variable_named(&self, given: Node<'_>) -> Option<VariableIndex> {
-        match given.kind() {
-            "identifier" => self.resolved.variable(given),
-            "field_access"
-                if given
-                    .child_by_field_name("object")
-                    .is_some_and(|object| object.kind() == "this") =>
-            {
-                self.resolved.this_field(given, self.source)
-            }
+        match self.meant(given)? {
+            Meant::Variable(variable) => Some(variable),
+            Meant::Text { .. } => None,
+        }
+    }
+
+    /// What a plain name or a path such as `Crypto.NAME` is read as.
+    fn meant(&self, given: Node<'_>) -> Option<Meant> {
+        let near = self.nearest_named(given);
+        let answer = match given.kind() {
+            "identifier" => self.search.field(
+                &text(given, self.source),
+                given.start_byte(),
+                self.resolved.nearest(given),
+            ),
+            "field_access" if is_on_this(given) => return near.map(Meant::Variable),
             "field_access" => {
                 let (types, field) = path_parts(given, self.source)?;
-                // The first part must name a type: a variable of that name
-                // would be what it means.
+                let first = leftmost(given)?;
+                let nearest = self.resolved.nearest(first);
+                self.search
+                    .field_of(&types, &field, first.start_byte(), nearest)
+            }
+            _ => return None,
+        };
+        let meant = match answer {
+            Answer::Sure(meant) => meant,
+            Answer::Unsure => return None,
+            Answer::Cut => return near.map(Meant::Variable),
+        };
+        let is_read = match &meant {
+            // An assignment is known only for the field its name means by
+            // scope. So one reached by inheritance could be set where that
+            // is not seen, unless it is `final`.
+            Meant::Variable(variable) if near != Some(*variable) => {
+                // A field of each object is not what `Type.NAME` means.
+                self.resolved.is_final(*variable)
+                    && (given.kind() == "identifier" || self.resolved.is_static(*variable))
+            }
+            Meant::Text {
+                text,
+                local: Some(local),
+                ..
+            } => self
+                .resolved
+                .value(*local, given)
+                .and_then(|value| literal_text(unwrapped(value), self.source))
+                .is_some_and(|held| *held == **text),
+            Meant::Variable(_) | Meant::Text { .. } => true,
+        };
+        is_read.then_some(meant)
+    }
+
+    /// What a name an argument is read from holds, as far as `sources` show
+    /// it. One that nothing known gives a value is noted, for a file that is
+    /// not read yet may.
+    fn meant_in(&self, given: Node<'_>, sources: Sources) -> Option<Meant> {
+        let near = self.nearest_named(given);
+        let meant = self.meant(given);
+        if sources == Sources::Tree {
+            if meant.is_none()
+                && near.is_none()
+                && !is_on_this(given)
+                && let Some(name) = field_name(given)
+            {
+                self.search.seek_field(&text(name, self.source));
+            }
+            return meant;
+        }
+        let near = near?;
+        let is_near = match meant? {
+            Meant::Variable(variable) => variable == near,
+            Meant::Text { own, local, .. } => local == Some(near) || own.contains(&near),
+        };
+        is_near.then_some(Meant::Variable(near))
+    }
+
+    /// The variable of this file that a name refers to by its scopes alone.
+    fn nearest_named(&self, given: Node<'_>) -> Option<VariableIndex> {
+        match given.kind() {
+            "identifier" => self.resolved.variable(given),
+            "field_access" if is_on_this(given) => self.resolved.this_field(given, self.source),
+            "field_access" => {
+                let (types, field) = path_parts(given, self.source)?;
                 let first = leftmost(given)?;
                 if self.resolved.variable(first).is_some() {
                     return None;
@@ -1785,6 +1977,31 @@ impl<'tree> File<'_, 'tree> {
             }
             _ => None,
         }
+    }
+}
+
+impl Values {
+    /// Adds a name; `None` when there are then more than [`MAX_VALUES`].
+    fn add(&mut self, text: String) -> Option<()> {
+        if !self.texts.contains(&text) {
+            self.texts.push(text);
+        }
+        (self.texts.len() <= MAX_VALUES).then_some(())
+    }
+}
+
+/// Whether `access` is written on `this`, as `this.name`.
+fn is_on_this(access: Node<'_>) -> bool {
+    access
+        .child_by_field_name("object")
+        .is_some_and(|object| object.kind() == "this")
+}
+
+/// The name of the field that `given`, a plain name or a path, ends in.
+fn field_name(given: Node<'_>) -> Option<Node<'_>> {
+    match given.kind() {
+        "identifier" => Some(given),
+        _ => given.child_by_field_name("field"),
     }
 }
 
@@ -2011,7 +2228,7 @@ fn is_dotted_type(node: Node<'_>, name: &str, source: &[u8]) -> bool {
 
 /// The two parts of `Outer.Inner` as a type: what comes before the last
 /// dot, and the name after it. Annotations on the parts are skipped.
-fn scoped_parts(node: Node<'_>) -> (Option<Node<'_>>, Option<Node<'_>>) {
+pub(crate) fn scoped_parts(node: Node<'_>) -> (Option<Node<'_>>, Option<Node<'_>>) {
     let mut walker = node.walk();
     let parts: Vec<Node<'_>> = node
         .named_children(&mut walker)
@@ -2025,7 +2242,7 @@ fn scoped_parts(node: Node<'_>) -> (Option<Node<'_>>, Option<Node<'_>>) {
 
 /// The last name in a constructed type: `ECGenParameterSpec` in
 /// `java.security.spec.ECGenParameterSpec`.
-fn last_type_name(node: Node<'_>) -> Option<Node<'_>> {
+pub(crate) fn last_type_name(node: Node<'_>) -> Option<Node<'_>> {
     match node.kind() {
         "type_identifier" => Some(node),
         "scoped_type_identifier" => scoped_parts(node).1,
@@ -2091,13 +2308,15 @@ fn this_field_type<'tree>(access: Node<'tree>, source: &[u8]) -> Option<Node<'tr
     declaration.child_by_field_name("type")
 }
 
-/// The package of one file and its type imports. Static imports bring in
-/// members, not types, and are left out.
+/// The package of one file and its imports.
 #[derive(Debug, Default)]
 struct Imports {
     /// The package the file says it is in.
     package: Option<String>,
-    /// `import javax.crypto.Cipher;` as `javax.crypto.Cipher`.
+    /// Every import but those of modules, `static` ones too.
+    written: Vec<Import>,
+    /// `import javax.crypto.Cipher;` as `javax.crypto.Cipher`. One of a
+    /// `static` member is not here: no class a rule names is a member.
     single: Vec<String>,
     /// `import javax.crypto.*;` as `javax.crypto`, and the packages that
     /// the modules imported bring in.
@@ -2139,12 +2358,25 @@ impl Imports {
                 Some(name) if declaration.kind() == "package_declaration" => {
                     imports.package = Some(name);
                 }
-                Some(_) if is_static => {}
                 Some(name) if is_module => {
                     imports.on_demand.extend_from_slice(modules.packages(&name));
                 }
-                Some(name) if is_on_demand => imports.on_demand.push(name),
-                Some(name) => imports.single.push(name),
+                Some(name) => {
+                    imports.written.push(Import {
+                        path: name.as_str().into(),
+                        kind: match (is_static, is_on_demand) {
+                            (false, false) => ImportKind::Type,
+                            (false, true) => ImportKind::OnDemand,
+                            (true, false) => ImportKind::Static,
+                            (true, true) => ImportKind::StaticOnDemand,
+                        },
+                    });
+                    match (is_static, is_on_demand) {
+                        (true, _) => {}
+                        (false, true) => imports.on_demand.push(name),
+                        (false, false) => imports.single.push(name),
+                    }
+                }
             }
         }
         // A compact source file, whose methods sit in no class, imports
@@ -2232,7 +2464,7 @@ fn element_count(written: Node<'_>) -> Option<u32> {
 
 /// The expression inside any parentheses and casts around `node`:
 /// `new AESEngine()` in `((BlockCipher) new AESEngine())`.
-fn unwrapped(node: Node<'_>) -> Node<'_> {
+pub(crate) fn unwrapped(node: Node<'_>) -> Node<'_> {
     let mut current = node;
     loop {
         let inner = match current.kind() {
@@ -2314,7 +2546,7 @@ fn name_used(given: Node<'_>) -> Option<Node<'_>> {
 ///
 /// `None` for a text block, a literal with an escape in it, an empty
 /// name, or a text too long to be a name.
-fn literal_text(literal: Node<'_>, source: &[u8]) -> Option<String> {
+pub(crate) fn literal_text(literal: Node<'_>, source: &[u8]) -> Option<String> {
     // Four bytes is the most one character takes, and two are the quotes.
     let longest = MAX_NAME_CHARS.saturating_mul(4).saturating_add(2);
     if literal.kind() != "string_literal" || literal.byte_range().len() > longest {
