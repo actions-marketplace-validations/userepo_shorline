@@ -26,8 +26,9 @@ use rayon::prelude::*;
 use shorline_cbom::{BomOptions, write_cyclonedx_json};
 use shorline_core::{Exclude, Finding, Verdict};
 use shorline_java::{
-    Analyzer, ClassFile, ClassFiles, GradleAnalyzer, GradleError, GradleFile, MAX_BUILD_FILE_BYTES,
-    MavenAnalyzer, Pom, PomError, Scan, ScanError, is_gradle_file, is_pom,
+    Analyzer, ClassFile, ClassFiles, DeclarationIndex, Declarations, GradleAnalyzer, GradleError,
+    GradleFile, MAX_BUILD_FILE_BYTES, MavenAnalyzer, Pom, PomError, Scan, ScanError, Sought,
+    is_gradle_file, is_pom,
 };
 
 use crate::baseline::{Baseline, NewUse};
@@ -429,10 +430,10 @@ struct TreeScan {
 
 /// What one file gave.
 enum FileScan {
-    /// A `.java` file, read and scanned.
-    Java(Scan),
-    /// A `pom.xml`, read. Boxed: a POM is far larger than the other
-    /// outcomes.
+    /// A `.java` file, read and scanned. Boxed: it holds what the file
+    /// declares too, and most outcomes hold little.
+    Java(Box<Scan>),
+    /// A `pom.xml`, read. Boxed for the same reason.
     Pom(Box<Pom>),
     /// A Gradle file, read. Boxed for the same reason.
     Gradle(Box<GradleFile>),
@@ -474,8 +475,9 @@ struct Analyzers {
 /// A build file that `exclude` matches is read all the same, since it may
 /// hold a version another one uses. A Java file it matches is read only
 /// when it is named like a class Shorline looks for, since it may declare
-/// the class that its neighbors mean by that name. Neither gives findings
-/// or warnings, and neither is counted.
+/// the class that its neighbors mean by that name, or when it may declare
+/// a constant that a scanned file uses. Neither gives findings or warnings,
+/// and neither is counted.
 fn scan_tree(root: &Path, files: &[PathBuf], exclude: &Exclude) -> anyhow::Result<TreeScan> {
     let analyzers = Analyzers {
         java: Analyzer::new().context("loading the Java rules")?,
@@ -545,11 +547,8 @@ fn scan_tree(root: &Path, files: &[PathBuf], exclude: &Exclude) -> anyhow::Resul
 /// `files`. A Java file that `exclude` matches is not scanned.
 ///
 /// The classes of the tree that can hide one Shorline looks for come
-/// first, since the scan of each Java file needs them.
-///
-/// The files are shared among one thread per logical CPU. Where the system
-/// will not start those threads, as under a limit on processes, the calling
-/// thread scans every file itself: slower, with the same result.
+/// first, since the scan of each Java file needs them. The constants that
+/// files read from one another come last, once every file is scanned.
 fn scan_each(
     root: &Path,
     analyzers: &Analyzers,
@@ -593,18 +592,128 @@ fn scan_each(
             Err(error) => Ok(FileScan::Unreadable(error)),
         }
     };
-    let Ok(pool) = rayon::ThreadPoolBuilder::new().build() else {
-        let class_files: ClassFiles = files.iter().filter_map(class_file).collect();
-        return files.iter().map(|file| scan(file, &class_files)).collect();
-    };
-    pool.install(|| {
-        let found: Vec<ClassFile> = files.par_iter().filter_map(class_file).collect();
-        let class_files: ClassFiles = found.into_iter().collect();
-        files
-            .par_iter()
-            .map(|file| scan(file, &class_files))
-            .collect()
-    })
+    let workers = Workers::start();
+    let found: Vec<Option<ClassFile>> = workers.map(files, class_file);
+    let class_files: ClassFiles = found.into_iter().flatten().collect();
+    let mut outcomes = workers.map(files, |file| scan(file, &class_files));
+    read_constants(
+        root,
+        &analyzers.java,
+        files,
+        &class_files,
+        &workers,
+        &mut outcomes,
+    );
+    outcomes
+}
+
+/// The threads that share the work on the files, one per logical CPU.
+///
+/// Where the system will not start them, as under a limit on processes, the
+/// calling thread does all of it: slower, with the same result.
+struct Workers(Option<rayon::ThreadPool>);
+
+impl Workers {
+    fn start() -> Self {
+        Self(rayon::ThreadPoolBuilder::new().build().ok())
+    }
+
+    /// What `work` gives for each of `items`, in their order.
+    fn map<T: Sync, R: Send>(&self, items: &[T], work: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+        match &self.0 {
+            Some(pool) => pool.install(|| items.par_iter().map(work).collect()),
+            None => items.iter().map(work).collect(),
+        }
+    }
+}
+
+/// The most times the files that `--exclude` matches are gone through for
+/// what scanned files use. A constant found in one can be declared with the
+/// name of a constant in the next; real code does that once or twice.
+const MAX_EXCLUDED_ROUNDS: usize = 8;
+
+/// Puts the constants that files of the tree declare into the findings of
+/// the files that use them.
+///
+/// `outcomes` holds the first scan of each of `files`. What those declare
+/// goes into an index, and each file that looked for something the index has
+/// is scanned again with it. Few files are: one is only when a call Shorline
+/// matches takes a name the file does not show.
+///
+/// A file that `--exclude` matches is not scanned, but it can declare such a
+/// constant too. So each is searched for the names still sought, and only
+/// one that has any is parsed.
+fn read_constants(
+    root: &Path,
+    analyzer: &Analyzer,
+    files: &[&PathBuf],
+    class_files: &ClassFiles,
+    workers: &Workers,
+    outcomes: &mut [Result<FileScan, ScanError>],
+) {
+    let mut index = DeclarationIndex::default();
+    index.add(outcomes.iter_mut().filter_map(|outcome| match outcome {
+        Ok(FileScan::Java(scan)) => Some(std::mem::take(&mut scan.declarations)),
+        _ => None,
+    }));
+    let mut excluded: Vec<&PathBuf> = files
+        .iter()
+        .zip(&*outcomes)
+        .filter(|(_, outcome)| matches!(outcome, Ok(FileScan::Excluded)))
+        .map(|(file, _)| *file)
+        .collect();
+    let mut looked_for = Sought::default();
+    for round in 0..=MAX_EXCLUDED_ROUNDS {
+        let mut again: Vec<(&PathBuf, &mut Box<Scan>)> = files
+            .iter()
+            .zip(&mut *outcomes)
+            .filter_map(|(file, outcome)| match outcome {
+                Ok(FileScan::Java(scan)) if index.answers(file, &scan.sought) => {
+                    Some((*file, scan))
+                }
+                _ => None,
+            })
+            .collect();
+        let rescans = workers.map(&again, |(file, _)| {
+            let source = fs::read(root.join(file)).ok()?;
+            analyzer.rescan(file, &source, class_files, &index).ok()
+        });
+        for ((_, scan), rescan) in again.iter_mut().zip(rescans) {
+            // A file that is gone by now, or that takes too long only this
+            // time, keeps what its first scan gave.
+            if let Some(rescan) = rescan {
+                ***scan = rescan;
+            }
+        }
+
+        let mut sought = Sought::default();
+        for outcome in &*outcomes {
+            if let Ok(FileScan::Java(scan)) = outcome {
+                sought.merge(&scan.sought);
+            }
+        }
+        let new = sought.since(&looked_for);
+        if excluded.is_empty() || new.is_empty() || round == MAX_EXCLUDED_ROUNDS {
+            return;
+        }
+        let read: Vec<Option<Declarations>> = workers.map(&excluded, |file| {
+            analyzer.declarations(file, &new, || fs::read(root.join(file)))
+        });
+        let mut found = Vec::new();
+        let mut rest = Vec::new();
+        for (file, declarations) in excluded.into_iter().zip(read) {
+            match declarations {
+                Some(declarations) => found.push(declarations),
+                None => rest.push(file),
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        index.add(found);
+        excluded = rest;
+        looked_for = sought;
+    }
 }
 
 /// What the scan of one Java file gave. One file that takes too long to
@@ -612,7 +721,7 @@ fn scan_each(
 fn java_outcome(scan: Result<Scan, ScanError>) -> Result<FileScan, ScanError> {
     match scan {
         Err(error @ ScanError::TooSlow) => Ok(FileScan::TooSlow(error.to_string())),
-        scan => scan.map(FileScan::Java),
+        scan => scan.map(|scan| FileScan::Java(Box::new(scan))),
     }
 }
 

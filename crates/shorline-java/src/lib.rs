@@ -32,9 +32,17 @@
 //! file that returns one of several. Each name it can hold is a finding
 //! of its own.
 //!
-//! Where it can also hold a value the file does not show, such as what a
+//! It can also be a constant that another file declares: a `static final
+//! String` whose value is a literal or another such constant, named with
+//! its class, through a static import, or inherited. One file's scan does
+//! not see it. Each [`Scan`] returns the [`Declarations`] of its file and
+//! what it [`Sought`] elsewhere; a [`DeclarationIndex`] made of all the
+//! declarations tells which files to pass to [`Analyzer::rescan`], which
+//! reads those constants.
+//!
+//! Where it can also hold a value the code does not show, such as what a
 //! parameter comes in with, what a setter gives a field, or what another
-//! file's method returns, each name the file does show is a default: a
+//! file's method returns, each name the code does show is a default: a
 //! finding of confidence [`Confidence::Default`]. A parameter or a local
 //! given a fallback, `if (name == null) name = "AES";`, gives its fallback
 //! that way, and so does one that keeps its own value otherwise, `name =
@@ -84,8 +92,8 @@
 //!
 //! # Limits
 //!
-//! - An argument with no name the file shows gives a finding with no
-//!   algorithm: a constant declared in another file, a parameter with no
+//! - An argument with no name the code shows gives a finding with no
+//!   algorithm: a constant of the JDK or of a library, a parameter with no
 //!   fallback, a concatenation, or what a method returns, unless the
 //!   method is of this file, cannot be overridden, and returns names
 //!   itself. A method is not read when
@@ -158,10 +166,22 @@
 //! - A curve looked up by name reaches a BouncyCastle key pair generator
 //!   through other objects, so it is reported on its own, and the
 //!   generator as EC with no curve.
-//! - What a class inherits is not seen. Inside a nested or anonymous
-//!   class, an inherited constant or member type hides one of the same
-//!   name that an enclosing class declares; the enclosing one is read all
-//!   the same, and may name the wrong algorithm.
+//! - Which of two declarations a name means is not decided. Every one it
+//!   could mean is looked for: the nearest in the file, those that a class
+//!   on the way to it inherits, and, when the file has none, those that
+//!   its imports and its package bring in. Where their values differ, or
+//!   one is not a text constant, the name is not read. A search past a
+//!   limit, such as 64 steps up from a type to its supertypes, counts for
+//!   nothing: the name is read as its own file alone shows it.
+//! - An inherited field that is not `final` is not read, since an
+//!   assignment to it in the class that inherits it is not told apart.
+//! - A type that no file of the index declares is passed over. When a class
+//!   inherits a constant or a member type from such a type, or the file's
+//!   package has such a class, another of the same name may be read in its
+//!   place, and may name the wrong algorithm.
+//! - Inside a class nested in another, an assignment to an inherited field
+//!   by its name alone counts for the field of that name that the outer
+//!   class declares.
 //! - A constant whose name also means a key type or a family, such as
 //!   `EC`, `RSA`, `DH` or `SHA`, is not reported on its own.
 //! - A class is recognized by its imports within one file. A class in the
@@ -198,6 +218,7 @@
 //! [`GradleAnalyzer::findings`] says how versions are found.
 
 mod analyzer;
+mod declarations;
 mod gradle;
 mod libraries;
 mod lines;
@@ -206,9 +227,12 @@ mod modules;
 mod names;
 mod rules;
 mod scope;
+mod search;
 
 #[doc(inline)]
 pub use analyzer::{Analyzer, ClassFile, ClassFiles, Scan, ScanError};
+#[doc(inline)]
+pub use declarations::{DeclarationIndex, Declarations, Sought};
 #[doc(inline)]
 pub use gradle::{GradleAnalyzer, GradleError, GradleFile, is_gradle_file};
 #[doc(inline)]

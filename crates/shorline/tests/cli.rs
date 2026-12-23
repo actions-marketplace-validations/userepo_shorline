@@ -1750,3 +1750,182 @@ Also found: 1 TLS context.
     let results = sarif_results(&stdout);
     assert_eq!(results.len(), 1, "{results:?}");
 }
+
+/// The names of the calls in a CBOM, each once, in the order they are
+/// listed. Constants listed on their own are left out.
+fn called_names(cbom: &str) -> Vec<String> {
+    let bom: serde_json::Value = serde_json::from_str(cbom).unwrap();
+    let list = |value: &serde_json::Value, pointer: &str| -> Vec<serde_json::Value> {
+        let list = value.pointer(pointer).and_then(|list| list.as_array());
+        list.cloned().unwrap_or_default()
+    };
+    let text = |value: &serde_json::Value, pointer: &str| {
+        let text = value.pointer(pointer).and_then(|text| text.as_str());
+        text.unwrap_or_default().to_owned()
+    };
+    list(&bom, "/components")
+        .iter()
+        .filter(|component| {
+            list(component, "/evidence/occurrences")
+                .iter()
+                .any(|occurrence| text(occurrence, "/symbol").contains("getInstance"))
+        })
+        .map(|component| text(component, "/name"))
+        .collect()
+}
+
+/// Writes a tree with a class `Dock` that hashes with `name`, after the
+/// line `imports`, and `others`: paths and sources.
+fn dock_tree(
+    test: &str,
+    imports: &str,
+    header: &str,
+    name: &str,
+    others: &[(&str, &str)],
+) -> PathBuf {
+    let root = fresh_tree(test);
+    let dock = format!(
+        "package org.harborline.docks;\nimport java.security.MessageDigest;\n{imports}\n\
+         class Dock {header} {{ Object seal() throws Exception {{\n\
+         return MessageDigest.getInstance({name}); }} }}\n"
+    );
+    for (path, source) in others.iter().chain([&("src/Dock.java", dock.as_str())]) {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    root
+}
+
+#[test]
+fn a_constant_of_another_file_names_the_call() {
+    let marks = "package org.harborline.marks;\n\
+                 public class Marks { public static final String SEAL = \"SHA-1\"; }\n";
+    let root = dock_tree(
+        "cli-constant",
+        "import org.harborline.marks.Marks;",
+        "",
+        "Marks.SEAL",
+        &[("lib/Marks.java", marks)],
+    );
+
+    let (code, stdout, stderr) = run(&root, &["--cbom", "-", "--fail-on", "weak-now"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(called_names(&stdout), ["SHA-1"]);
+    // The constant stays listed where it is declared.
+    assert!(stdout.contains("\"Marks.SEAL\""), "{stdout}");
+    assert!(
+        stderr.contains("files scanned: 3, skipped: 0, findings: 2"),
+        "{stderr}"
+    );
+
+    // A file left out still declares its constant, and is not counted.
+    let (_, stdout, stderr) = run(&root, &["--cbom", "-", "--exclude", "lib/"]);
+    assert_eq!(called_names(&stdout), ["SHA-1"]);
+    assert!(!stdout.contains("\"Marks.SEAL\""), "{stdout}");
+    assert!(
+        stderr.contains("files scanned: 2, skipped: 0, findings: 1"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn constants_are_followed_through_files_left_out() {
+    // `Dock` inherits it through a class whose file does not name it. Java
+    // takes it before the one that is imported.
+    let inherited = [
+        (
+            "out/Pier.java",
+            "package org.harborline.docks;\nclass Pier extends Quay { }\n",
+        ),
+        (
+            "out/Quay.java",
+            "package org.harborline.docks;\nclass Quay { static final String SEAL = \"SHA-384\"; }\n",
+        ),
+        (
+            "out/Marks.java",
+            "package org.harborline.marks;\n\
+             public class Marks { public static final String SEAL = \"SHA-1\"; }\n",
+        ),
+    ];
+    let import = "import static org.harborline.marks.Marks.SEAL;";
+    let root = dock_tree("cli-inherited", import, "extends Pier", "SEAL", &inherited);
+    let (_, stdout, _) = run(&root, &["--cbom", "-", "--exclude", "out/"]);
+    assert_eq!(called_names(&stdout), ["unknown"]);
+    let root = dock_tree("cli-inherited", "", "extends Pier", "SEAL", &inherited);
+    let (_, stdout, _) = run(&root, &["--cbom", "-", "--exclude", "out/"]);
+    assert_eq!(called_names(&stdout), ["SHA-384"]);
+
+    // Each constant is declared with the next, and the last in a file that
+    // has another name.
+    let chained = [
+        (
+            "out/Tides.java",
+            "package org.harborline.docks;\nclass Tides { static final String SEAL = Buoys.DEEP; }\n",
+        ),
+        (
+            "out/Anchors.java",
+            "package org.harborline.docks;\nclass Buoys { static final String DEEP = \"SHA-512\"; }\n",
+        ),
+    ];
+    let root = dock_tree("cli-chained", "", "", "Tides.SEAL", &chained);
+    let (_, stdout, _) = run(&root, &["--cbom", "-", "--exclude", "out/"]);
+    assert_eq!(called_names(&stdout), ["SHA-512"]);
+}
+
+#[test]
+fn files_left_out_are_gone_through_eight_times() {
+    // Each class extends the next, whose name is known only once its own file
+    // is read. The last is read the first time, since it has the constant.
+    for (count, expected) in [(9, "SHA-384"), (10, "unknown")] {
+        let files: Vec<(String, String)> = (1..=count)
+            .map(|number| {
+                let body = if number == count {
+                    "{ static final String SEAL = \"SHA-384\"; }".to_owned()
+                } else {
+                    format!("extends Quay{} {{ }}", number + 1)
+                };
+                (
+                    format!("out/Quay{number}.java"),
+                    format!("package org.harborline.docks;\nclass Quay{number} {body}\n"),
+                )
+            })
+            .collect();
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, source)| (path.as_str(), source.as_str()))
+            .collect();
+        let root = dock_tree("cli-rounds", "", "extends Quay1", "SEAL", &files);
+        let (_, stdout, _) = run(&root, &["--cbom", "-", "--exclude", "out/"]);
+        assert_eq!(called_names(&stdout), [expected], "{count} files");
+    }
+}
+
+#[test]
+fn a_copy_of_a_class_that_is_left_out_changes_no_name() {
+    let marks = |seal: &str| {
+        format!(
+            "package org.harborline.marks;\n\
+             public class Marks {{ public static final String SEAL = \"{seal}\"; }}\n"
+        )
+    };
+    let root = dock_tree(
+        "cli-copy",
+        "import org.harborline.marks.Marks;",
+        "",
+        "Marks.SEAL",
+        &[
+            ("lib/Marks.java", &marks("MD5")),
+            ("old/Marks.java", &marks("SHA-256")),
+        ],
+    );
+    let gate = ["--cbom", "-", "--fail-on", "weak-now"];
+
+    let (code, stdout, stderr) = run(&root, &gate);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(called_names(&stdout), ["unknown"]);
+
+    let (code, stdout, stderr) = run(&root, &[&gate[..], &["--exclude", "old/"]].concat());
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(called_names(&stdout), ["MD5"]);
+}
