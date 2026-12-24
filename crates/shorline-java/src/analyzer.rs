@@ -22,8 +22,8 @@ use crate::rules::{
     self, AlgorithmSource, ClassName, FACTORY_METHOD, Position, Rule, RuleError, Target,
 };
 use crate::scope::{
-    Frame, Method, Names, Resolved, VariableIndex, VariableKind, is_type_declaration, leftmost,
-    path_parts, qualified_name,
+    Frame, Names, Resolved, VariableIndex, VariableKind, is_type_declaration, leftmost, path_parts,
+    qualified_name,
 };
 use crate::search::{Answer, Meant, Search, Sources};
 
@@ -63,9 +63,9 @@ const MAX_VALUES: usize = 8;
 const MAX_VALUE_HOPS: usize = 8;
 
 /// The most expressions looked at to read one argument: branches of `?:`,
-/// values of names, returns of a method. It bounds the work for one
-/// argument, however the code nests.
-const MAX_VALUE_NODES: usize = 64;
+/// values of names, returns of a method, what calls pass to one. It bounds
+/// the work for one argument, however the code nests.
+pub(crate) const MAX_VALUE_NODES: usize = 64;
 
 /// The most bytes a key built from bytes is taken to have. A key is far
 /// shorter; a longer array is a buffer or other data, and gives the key
@@ -270,11 +270,32 @@ struct Outline<'tree> {
     sources: Vec<Node<'tree>>,
 }
 
-/// Whether reading a value follows a call to a method of the file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Calls {
+/// An expression still to read for the names one argument can hold.
+#[derive(Debug, Clone, Copy)]
+struct Pending<'tree> {
+    node: Node<'tree>,
+    /// How many names and calls it was reached through.
+    hops: usize,
+    calls: Calls<'tree>,
+    /// Whether a call in the file passes it to a parameter. Where one of
+    /// those cannot be read, the names that others pass still are.
+    is_passed: bool,
+}
+
+/// Whether reading a value follows a call to a method of the file, and
+/// whether it already did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Calls<'tree> {
     Follow,
-    /// Inside such a method: what another method returns is not followed.
+    /// Inside the method that `call` runs, whose body has the node id
+    /// `body`. What another method returns is not followed there, and a
+    /// parameter holds what `call` passes.
+    Inside {
+        call: Node<'tree>,
+        body: usize,
+    },
+    /// The same for a value that was given on another call, as that of a
+    /// field is. A parameter holds what any call passes.
     Stop,
 }
 
@@ -537,7 +558,9 @@ impl Analyzer {
     }
 
     /// Scans one Java file as [`Analyzer::scan`] does, and reads the
-    /// constants of other files it uses from `index`.
+    /// constants of other files it uses from `index`. A class that extends one
+    /// of another file is checked for methods that it inherits there, too: a
+    /// call may mean one of them instead of its own.
     ///
     /// `index` holds the declarations of the tree, those of this file
     /// included. Only a file whose first scan sought something the index has
@@ -617,7 +640,8 @@ impl Analyzer {
             .filter_map(|candidate| self.matching(*candidate, &meanings, source))
             .collect();
 
-        let uses = self.uses(&matches, &initializations, sources);
+        let mut uses = self.uses(&matches, &initializations, sources);
+        uses.extend(link_calls(&mut names, &matches, source));
         let resolved = names.resolve(&uses, source);
 
         let search = Search::new(&declarations, index, source.len());
@@ -1588,11 +1612,12 @@ impl<'tree> File<'_, 'tree> {
 
     /// Every name `given` can hold, where the files of the tree show them.
     ///
-    /// Other files add names to a call and never take one away: a read that
-    /// passes a limit with what they give is done again without it.
+    /// Other files, and the calls that pass a parameter its value, add names
+    /// and never take one away: a read that passes a limit with what they
+    /// give is done again without it.
     fn values(&self, given: Node<'_>) -> Option<Values> {
-        self.values_from(given, Sources::Tree)
-            .or_else(|| self.values_from(given, Sources::File))
+        self.values_from(given, Sources::All)
+            .or_else(|| self.values_from(given, Sources::Near))
     }
 
     /// Every name `given` can hold, as far as `sources` show them.
@@ -1606,29 +1631,45 @@ impl<'tree> File<'_, 'tree> {
     /// what another method returns there is not followed. `null` gives no
     /// name, and neither does a method that only throws.
     ///
+    /// A parameter comes in with what the calls in this file pass (see
+    /// `Resolved::passed`), and where the method is read for what one call
+    /// of it returns, with what that call passes.
+    ///
     /// A value that cannot be read, such as what a method of another file
     /// returns, does not hide the names that can: it makes them open, as
-    /// what a parameter comes in with does. Each open name is a default,
-    /// which the code can pass unless something not shown here gives
-    /// another.
+    /// a call of another file that may pass a parameter does. Each open name
+    /// is a default, which the code can pass unless something not shown here
+    /// gives another. A text that cannot be a name, or a name of this file
+    /// that cannot be read where it is, does hide them, except when it is what
+    /// a call passes to a parameter.
     ///
     /// `None` when no name can be read, or there are more than
     /// [`MAX_VALUES`].
     fn values_from(&self, given: Node<'_>, sources: Sources) -> Option<Values> {
         let mut values = Values::default();
-        let mut pending = vec![(given, 0_usize, Calls::Follow)];
+        let mut pending = vec![Pending {
+            node: given,
+            hops: 0,
+            calls: Calls::Follow,
+            is_passed: false,
+        }];
         let mut read = HashSet::new();
         let mut looked = 0_usize;
-        while let Some((node, hops, calls)) = pending.pop() {
+        while let Some(reading) = pending.pop() {
             looked = looked.saturating_add(1);
             if looked > MAX_VALUE_NODES {
                 return None;
             }
-            let node = unwrapped(node);
+            let node = unwrapped(reading.node);
+            let calls = reading.calls;
             // Pushed last to first, so values come in the order of the file.
-            let next: Option<Vec<Node<'_>>> = match node.kind() {
+            let next = match node.kind() {
                 "string_literal" => {
-                    values.add(literal_text(node, self.source)?)?;
+                    match literal_text(node, self.source) {
+                        Some(text) => values.add(text)?,
+                        None if reading.is_passed => values.is_open = true,
+                        None => return None,
+                    }
                     continue;
                 }
                 "null_literal" => continue,
@@ -1637,7 +1678,7 @@ impl<'tree> File<'_, 'tree> {
                         ["alternative", "consequence"]
                             .into_iter()
                             .filter_map(|field| node.child_by_field_name(field))
-                            .map(|branch| (branch, hops, calls)),
+                            .map(|node| Pending { node, ..reading }),
                     );
                     continue;
                 }
@@ -1651,7 +1692,7 @@ impl<'tree> File<'_, 'tree> {
                         own,
                         ..
                     }) => {
-                        if hops.saturating_add(more) >= MAX_VALUE_HOPS {
+                        if reading.hops.saturating_add(more) >= MAX_VALUE_HOPS {
                             return None;
                         }
                         values.constants.extend(own);
@@ -1660,49 +1701,115 @@ impl<'tree> File<'_, 'tree> {
                     }
                     // Read here before, as a field that keeps its own value
                     // reads itself again: nothing new.
-                    Some(Meant::Variable(_))
-                        if !read.insert((node.id(), calls == Calls::Follow)) =>
-                    {
-                        continue;
-                    }
+                    Some(Meant::Variable(_)) if !read.insert((node, calls)) => continue,
                     Some(Meant::Variable(variable)) => {
-                        if self
-                            .resolved
-                            .declared(variable)
-                            .is_some_and(|declared| declared.kind == VariableKind::Constant)
-                        {
+                        let kind = self.resolved.declared(variable)?.kind;
+                        if kind == VariableKind::Constant {
                             values.constants.push(variable);
                         }
-                        // A name of this file whose values cannot be read
-                        // where it is, as when it is assigned again after
-                        // the read, may hold another name of this file.
-                        let reading = self.resolved.values(variable, node)?;
-                        values.is_open |= reading.is_open;
-                        Some(reading.values)
+                        match self.given(variable, Pending { node, ..reading }, sources) {
+                            Some((given, is_open)) => {
+                                values.is_open |= is_open;
+                                Some(given)
+                            }
+                            None if reading.is_passed => None,
+                            None => return None,
+                        }
                     }
                 },
                 "method_invocation" if calls == Calls::Follow => self
                     .resolved
                     .own_method(node, self.source, self.search, sources)
-                    .map(Method::returns),
+                    .map(|method| {
+                        let inside = match method.body_id() {
+                            Some(body) if sources == Sources::All => {
+                                Calls::Inside { call: node, body }
+                            }
+                            _ => Calls::Stop,
+                        };
+                        let returned = |node| Pending {
+                            node,
+                            calls: inside,
+                            ..reading
+                        };
+                        method.returns().into_iter().map(returned).collect()
+                    }),
                 _ => None,
             };
             let Some(next) = next else {
                 values.is_open = true;
                 continue;
             };
-            if hops >= MAX_VALUE_HOPS {
+            if reading.hops >= MAX_VALUE_HOPS {
                 return None;
             }
-            let calls = if node.kind() == "method_invocation" {
-                Calls::Stop
-            } else {
-                calls
-            };
-            let hops = hops.saturating_add(1);
-            pending.extend(next.into_iter().rev().map(|value| (value, hops, calls)));
+            let hops = reading.hops.saturating_add(1);
+            pending.extend(next.into_iter().rev().map(|next| Pending { hops, ..next }));
         }
         (!values.texts.is_empty()).then_some(values)
+    }
+
+    /// The values that `variable` can hold where `used` reads it, and whether
+    /// it can hold others.
+    ///
+    /// `None` for a name of this file whose values cannot be read where it
+    /// is, as when it is assigned again after the read: it may hold another
+    /// name of this file.
+    fn given<'name>(
+        &self,
+        variable: VariableIndex,
+        used: Pending<'name>,
+        sources: Sources,
+    ) -> Option<(Vec<Pending<'name>>, bool)>
+    where
+        'tree: 'name,
+    {
+        let declared = self.resolved.declared(variable)?;
+        let reading = self.resolved.values(variable, used.node)?;
+        // What was given on another call than the one read.
+        let on_another = match used.calls {
+            Calls::Inside { .. } => Calls::Stop,
+            calls => calls,
+        };
+        let calls = match declared.kind {
+            VariableKind::Field => on_another,
+            _ => used.calls,
+        };
+        let mut given: Vec<Pending<'name>> = Vec::new();
+        given.extend(reading.values.into_iter().map(|node| Pending {
+            node,
+            calls,
+            ..used
+        }));
+        // A parameter that is open holds what it came in with.
+        if sources == Sources::Near || declared.kind != VariableKind::Parameter || !reading.is_open
+        {
+            return Some((given, reading.is_open));
+        }
+        let passed = |node, calls| Pending {
+            node,
+            calls,
+            is_passed: true,
+            ..used
+        };
+        let is_open = match used.calls {
+            Calls::Inside { call, body } if declared.entry_id() == Some(body) => {
+                let value = self
+                    .resolved
+                    .passed_by(call, variable, self.source, self.search);
+                given.extend(value.map(|value| passed(value, Calls::Follow)));
+                value.is_none()
+            }
+            // Also that of a method around the one read, which another call
+            // of that one may have made.
+            _ => {
+                let all = self.resolved.passed(variable, self.source, self.search);
+                given.extend(all.values.iter().map(|value| passed(*value, on_another)));
+                all.is_open
+            }
+        };
+        given.sort_by_key(|value| value.node.start_byte());
+        Some((given, is_open))
     }
 
     /// The number `given` fixes: an integer literal, or one held in a name
@@ -1944,7 +2051,7 @@ impl<'tree> File<'_, 'tree> {
     fn meant_in(&self, given: Node<'_>, sources: Sources) -> Option<Meant> {
         let near = self.nearest_named(given);
         let meant = self.meant(given);
-        if sources == Sources::Tree {
+        if sources == Sources::All {
             if meant.is_none()
                 && near.is_none()
                 && !is_on_this(given)
@@ -2263,7 +2370,7 @@ fn owner_name(node: Node<'_>) -> Option<Node<'_>> {
 
 /// The type a variable is declared with, from the name it declares: of a
 /// local, a field, a parameter, a loop variable or a pattern variable.
-fn declared_type(name: Node<'_>) -> Option<Node<'_>> {
+pub(crate) fn declared_type(name: Node<'_>) -> Option<Node<'_>> {
     let parent = name.parent()?;
     match parent.kind() {
         "variable_declarator" => parent.parent()?.child_by_field_name("type"),
@@ -2389,6 +2496,24 @@ impl Imports {
     }
 }
 
+/// Finds out which calls in the file may run its own methods, and gives the
+/// names to look up to read what they pass. Only an argument of `matches` is
+/// ever read from that.
+fn link_calls<'tree>(
+    names: &mut Names<'tree>,
+    matches: &[Match<'tree>],
+    source: &[u8],
+) -> Vec<Node<'tree>> {
+    if matches.is_empty() {
+        return Vec::new();
+    }
+    let foreign = matches.iter().map(|found| found.candidate.node.id());
+    let calls = names.link_calls(foreign.collect(), source);
+    let mut uses = calls.objects;
+    uses.extend(calls.arguments.into_iter().flat_map(value_names));
+    uses
+}
+
 /// Each match with its place.
 fn indexed<'matches, 'tree>(
     matches: &'matches [Match<'tree>],
@@ -2401,7 +2526,7 @@ fn indexed<'matches, 'tree>(
 
 /// The argument at `index`, counted from 0. Comments between arguments
 /// are named nodes too, and are not counted.
-fn argument(arguments: Node<'_>, index: usize) -> Option<Node<'_>> {
+pub(crate) fn argument(arguments: Node<'_>, index: usize) -> Option<Node<'_>> {
     let mut walker = arguments.walk();
     arguments
         .named_children(&mut walker)
@@ -4479,7 +4604,7 @@ class Shared {
                 sure("SHA-256"),
                 unknown(),
                 sure("SHA-512"),
-                unknown(),
+                default("SHA-384"),
                 unknown(),
                 sure("SHA-224"),
                 default("MD5"),

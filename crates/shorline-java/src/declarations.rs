@@ -1,12 +1,13 @@
 //! What one Java file declares that a name in another file can mean, and an
 //! index of it over a tree of files.
 //!
-//! [`Declarations`] holds a file's types, with what they extend, and its
-//! fields, with the text of each `static final String`. It holds no syntax
-//! tree, so those of a whole tree can be kept. [`DeclarationIndex`] finds a
-//! type by its package and name. [`Sought`] is what a scan looked for in
-//! other files: it tells which files to scan again once more is known, and
-//! which of the files left out of a scan are worth reading.
+//! [`Declarations`] holds a file's types, with what they extend and the
+//! methods others can inherit from them, and its fields, with the text of
+//! each `static final String`. It holds no syntax tree, so those of a whole
+//! tree can be kept. [`DeclarationIndex`] finds a type by its package and
+//! name. [`Sought`] is what a scan looked for in other files: it tells which
+//! files to scan again once more is known, and which of the files left out of
+//! a scan are worth reading.
 
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -41,7 +42,7 @@ pub(crate) struct BodyIndex(pub(crate) usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct FileIndex(usize);
 
-/// What one Java file declares: its types and their fields.
+/// What one Java file declares: its types, their fields and their methods.
 ///
 /// [`Scan::declarations`] holds those of a scanned file, and
 /// [`Analyzer::declarations`] reads those of one that is not scanned. A
@@ -114,6 +115,67 @@ pub(crate) struct TypeBody {
     /// components of a record are not here: only the record itself can name
     /// one alone, and there it is found by its scope.
     pub(crate) fields: HashMap<Box<str>, Field>,
+    /// The methods it declares that a subtype can inherit, those of one name
+    /// together. [`Declarations::place`] puts them in that order.
+    pub(crate) methods: Vec<Inheritable>,
+}
+
+impl TypeBody {
+    /// The methods it declares with the name of `like` that a subtype can
+    /// inherit.
+    pub(crate) fn methods_like(&self, like: Inheritable) -> &[Inheritable] {
+        let from = self.methods.partition_point(|one| one.name < like.name);
+        let to = self.methods.partition_point(|one| one.name <= like.name);
+        self.methods.get(from..to).unwrap_or_default()
+    }
+}
+
+/// How many arguments a method takes for the parameters it is declared with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Arity {
+    /// One for each.
+    Fixed,
+    /// Any number for the last one, as with `String... names`.
+    Variable,
+}
+
+/// A method that is not `private`, as far as it tells which calls it could
+/// take. A tree has many, so the texts are kept as hashes: two with one hash
+/// only leave a call unread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Inheritable {
+    /// First, so that the methods of one name stand together in their order.
+    name: u64,
+    /// The hash of its parameter types, as they are written.
+    types: u64,
+    parameters: usize,
+    arity: Arity,
+}
+
+impl Inheritable {
+    /// The method `name` with these types of parameters, each as written.
+    pub(crate) fn new(name: &str, types: &[String], arity: Arity) -> Self {
+        Self {
+            name: hash_of(name),
+            types: hash_of(&types.join(",")),
+            parameters: types.len(),
+            arity,
+        }
+    }
+
+    /// Whether a call that `own` takes could mean this method instead, when
+    /// the type of `own` inherits it: it has the same name and can take as
+    /// many arguments. One with the same types cannot, as `own` replaces it.
+    ///
+    /// `own` takes a fixed number of arguments.
+    pub(crate) fn could_take_calls_of(self, own: Self) -> bool {
+        let takes_as_many = match self.arity {
+            Arity::Fixed => own.parameters == self.parameters && own.types != self.types,
+            // None may be passed for the last parameter, or any number.
+            Arity::Variable => own.parameters.saturating_add(1) >= self.parameters,
+        };
+        self.name == own.name && takes_as_many
+    }
 }
 
 /// A field or an enum constant.
@@ -166,6 +228,9 @@ impl Declarations {
             import.path.len() > MAX_PATH_BYTES || import.path.matches('.').count() > MAX_IMPORT_DOTS
         });
         self.imports = imports;
+        for body in &mut self.bodies {
+            body.methods.sort_unstable();
+        }
     }
 
     /// Marks the file as one that is not scanned.
@@ -210,6 +275,14 @@ impl Declarations {
     pub(crate) fn add_field(&mut self, owner: BodyIndex, name: &str, field: Field) {
         if let Some(body) = self.bodies.get_mut(owner.0) {
             body.fields.entry(name.into()).or_insert(field);
+        }
+    }
+
+    /// Adds a method that a subtype of the type with the body `owner` can
+    /// inherit.
+    pub(crate) fn add_method(&mut self, owner: BodyIndex, method: Inheritable) {
+        if let Some(body) = self.bodies.get_mut(owner.0) {
+            body.methods.push(method);
         }
     }
 

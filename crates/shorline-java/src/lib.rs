@@ -40,8 +40,13 @@
 //! declarations tells which files to pass to [`Analyzer::rescan`], which
 //! reads those constants.
 //!
-//! Where it can also hold a value the code does not show, such as what a
-//! parameter comes in with, what a setter gives a field, or what another
+//! A parameter holds what the calls in the same file pass to its method or
+//! constructor; the constants of an enum are calls of its constructor. That
+//! is all it can hold when the method or constructor is `private`, or an
+//! enum's constructor, and every use of it in the file is read.
+//!
+//! Where an argument can also hold a value the code does not show, such as
+//! what another file passes to a method or a setter, or what another
 //! file's method returns, each name the code does show is a default: a
 //! finding of confidence [`Confidence::Default`]. A parameter or a local
 //! given a fallback, `if (name == null) name = "AES";`, gives its fallback
@@ -94,15 +99,28 @@
 //!
 //! - An argument with no name the code shows gives a finding with no
 //!   algorithm: a constant of the JDK or of a library, a parameter with no
-//!   fallback, a concatenation, or what a method returns, unless the
-//!   method is of this file, cannot be overridden, and returns names
-//!   itself. A method is not read when
-//!   another of its name takes the same number of parameters or a
-//!   variable number, or when it has no body. In a class that extends
-//!   another, a call with arguments is not followed: the class may
-//!   inherit a method that fits them better. One inherited from an
-//!   interface is not looked for, so such a call is read from the class's
-//!   own method.
+//!   fallback that no call read here gives a name, a concatenation, or what
+//!   a method returns, unless the method is of this file, cannot be
+//!   overridden, and returns names itself. A method is not read when
+//!   another of its name takes the same number of parameters or a variable
+//!   number, or when it has no body. In a class that extends another, a
+//!   call with arguments is not followed: the class may inherit a method
+//!   that fits them better. One inherited from an interface is not looked
+//!   for, so such a call is read from the class's own method.
+//! - What a call passes to a parameter is read when the call is sure to run
+//!   the method or constructor. It is written with the method's name alone
+//!   or on `this` in the method's own class, on that class's name, or as
+//!   `new Type(…)`, `this(…)` or `super(…)`. The file has no other of that
+//!   name with as many parameters or a variable number. For a method, no
+//!   supertype in the index has one that could take the call, and in a class
+//!   that extends another, the parameter is a `String`.
+//! - A use that may run a `private` method or constructor in another way
+//!   makes its names defaults: a call on another object, `outer.new
+//!   Type(…)`, a method reference, or a call by the method's name alone in a
+//!   nested class. So does code that does not parse.
+//! - The names that calls pass to a method of an anonymous class or of a
+//!   compact source file, or to the compact constructor of a record, are
+//!   not read.
 //! - A local's or a parameter's values are those given before the read
 //!   that no later assignment replaces: one in the same block as the
 //!   value, or in a `case` group it falls into, or one earlier in the
@@ -126,6 +144,9 @@
 //!   to hold a value not shown.
 //! - A `private` or `final` field is taken to hold only what the file
 //!   gives it, though reflection, as a JSON mapper uses, can set it too.
+//!   In the same way, a `private` method or constructor that the file calls
+//!   is taken to get only what those calls pass, though reflection or a
+//!   builder that Lombok writes can call it too.
 //! - The names a `switch` compares a parameter with are not read: in
 //!   `switch (name) { case "EC": break; default: name = "RSA"; }`, RSA is
 //!   a default and EC is not reported.
@@ -136,8 +157,9 @@
 //!   inherit a method of that name.
 //! - More than 8 names, a local set in more than 32 places, a chain of
 //!   more than 8 names that each hold the next, or a value that takes
-//!   more than 64 branches, returns and names to read leaves the argument
-//!   unknown.
+//!   more than 64 branches, returns, names and calls to read leaves the
+//!   argument unknown. Where that comes from what calls pass, or from
+//!   constants of other files, the argument is read without either.
 //! - A key size or curve is read only from a generator held in a local
 //!   variable and set in the same method. Every initializer call on it
 //!   counts, wherever it runs: one inside an `if`, or one after the keys
@@ -178,7 +200,9 @@
 //! - A type that no file of the index declares is passed over. When a class
 //!   inherits a constant or a member type from such a type, or the file's
 //!   package has such a class, another of the same name may be read in its
-//!   place, and may name the wrong algorithm.
+//!   place, and may name the wrong algorithm. When a class inherits a method
+//!   from such a type, a call that runs it may be read as one of the class's
+//!   own method of that name.
 //! - Inside a class nested in another, an assignment to an inherited field
 //!   by its name alone counts for the field of that name that the outer
 //!   class declares.

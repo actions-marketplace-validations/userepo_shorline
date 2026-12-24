@@ -14,14 +14,20 @@
 //! alone. In a nested type that inherits a field, an assignment to it by a
 //! name that a type around it declares too is taken to change the outer one.
 
+mod callers;
+
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use tree_sitter::Node;
 
 use crate::analyzer::{last_type_name, literal_text, scoped_parts, unwrapped};
-use crate::declarations::{BodyIndex, Declarations, Field, FieldValue, Home, TypeBody};
+use crate::declarations::{
+    Arity, BodyIndex, Declarations, Field, FieldValue, Home, Inheritable, TypeBody,
+};
 use crate::search::{Answer, Nearest, Search, Sources};
+use callers::{Calls, Known, argument_count, parameter_types};
 
 /// The most type names before the field in a path such as
 /// `Outer.Inner.FIELD`. Real paths are short; the bound keeps the work
@@ -268,6 +274,11 @@ struct Given<'tree> {
 /// parameters.
 #[derive(Debug)]
 pub(crate) struct Method<'tree> {
+    name: String,
+    parameters: Node<'tree>,
+    /// How many of those there are.
+    arity: usize,
+    is_private: bool,
     /// Whether no subclass can replace it: it is `static`, `private` or
     /// `final`.
     is_fixed: bool,
@@ -278,6 +289,8 @@ pub(crate) struct Method<'tree> {
     /// nested or anonymous class, the name may mean a method that class
     /// inherits.
     members: Range<usize>,
+    /// That body, by its place among those of the file.
+    home: BodyIndex,
     /// Whether that type names a class it extends. It may inherit from it
     /// a method of this name with as many parameters, of other types,
     /// which a call with arguments can mean instead. So may a type from an
@@ -287,9 +300,24 @@ pub(crate) struct Method<'tree> {
     returned: Option<Node<'tree>>,
     /// `None` for a method with no body, such as a `native` one.
     body: Option<Node<'tree>>,
+    /// Whether a call of it could mean one that its type inherits, once
+    /// that was asked.
+    may_be_another: OnceCell<bool>,
+}
+
+impl Variable<'_> {
+    /// For a parameter, the node id of the body of its method or constructor.
+    pub(crate) fn entry_id(&self) -> Option<usize> {
+        self.entry.map(|entry| entry.id())
+    }
 }
 
 impl<'tree> Method<'tree> {
+    /// The node id of its body.
+    pub(crate) fn body_id(&self) -> Option<usize> {
+        self.body.map(|body| body.id())
+    }
+
     /// What each `return` of the method gives, in the order of the file.
     ///
     /// A `return` in a lambda or a class inside the method returns from
@@ -387,6 +415,8 @@ pub(crate) struct Names<'tree> {
     /// wherever the file declares them. A call by such a name may run that
     /// method, whatever number of arguments it passes.
     variadic: HashSet<String>,
+    /// The constructors, and what may call them and the methods.
+    calls: Calls<'tree>,
 }
 
 /// What one field declaration says of every field it names.
@@ -601,17 +631,12 @@ impl<'tree> Names<'tree> {
             };
             self.bodies.push((node.byte_range(), owner));
         }
+        self.site(node, frames);
         match node.kind() {
             "variable_declarator" => self.declarator(node, frames, source),
             "assignment_expression" | "update_expression" => self.change(node, frames, source),
             "method_declaration" => self.method(node, frames, source),
-            "constructor_declaration" => {
-                if let Some(TypeContext::Body(owner)) = frames.last().map(|frame| frame.context)
-                    && !delegates(node)
-                {
-                    self.constructors.push((owner, node));
-                }
-            }
+            "constructor_declaration" => self.constructor(node, frames, source),
             // Code that does not parse, such as `(name, other) = "DES"`, may
             // change any variable it names, to a value not known.
             "identifier" if frames.last().is_some_and(|frame| frame.in_error) => {
@@ -982,7 +1007,25 @@ impl<'tree> Names<'tree> {
             return;
         };
         let name = text(name, source);
-        let Some(arity) = node.child_by_field_name("parameters").and_then(arity) else {
+        let Some(parameters) = node.child_by_field_name("parameters") else {
+            return;
+        };
+        let count = arity(parameters);
+        let is_private = has_modifiers(node, &["private"]);
+        // A type with no name has no subtype.
+        if let Some(Frame {
+            context: TypeContext::Body(_),
+            body: Some(body),
+            ..
+        }) = frames.last()
+            && !is_private
+        {
+            let types = parameter_types(parameters, source);
+            let arity = count.map_or(Arity::Variable, |_| Arity::Fixed);
+            self.declarations
+                .add_method(*body, Inheritable::new(&name, &types, arity));
+        }
+        let Some(arity) = count else {
             self.variadic.insert(name);
             return;
         };
@@ -993,7 +1036,8 @@ impl<'tree> Names<'tree> {
                 .checked_sub(levels)
                 .and_then(|index| frames.get(index))
         };
-        let Some((parent, TypeContext::Body(owner))) = at(1).map(|frame| (frame, frame.context))
+        let Some((parent, TypeContext::Body(owner), Some(home))) =
+            at(1).map(|frame| (frame, frame.context, frame.body))
         else {
             // A call by this name, inside the body with no name, means
             // this method and not one of the same name around it.
@@ -1014,15 +1058,24 @@ impl<'tree> Names<'tree> {
                 .any(|child| child.kind() == "superclass")
         });
         let index = MethodIndex(self.methods.len());
+        let body = node.child_by_field_name("body");
+        self.calls.add_method(index, body);
         self.methods.push(Method {
-            is_fixed: ["static", "private", "final"]
-                .iter()
-                .any(|modifier| has_modifiers(node, &[modifier])),
+            name: key.0.clone(),
+            parameters,
+            arity,
+            is_private,
+            is_fixed: is_private
+                || ["static", "final"]
+                    .iter()
+                    .any(|modifier| has_modifiers(node, &[modifier])),
             owner,
             members: members.node.byte_range(),
+            home,
             has_superclass,
             returned: node.child_by_field_name("type"),
-            body: node.child_by_field_name("body"),
+            body,
+            may_be_another: OnceCell::new(),
         });
         self.method_keys
             .entry(key)
@@ -1110,6 +1163,7 @@ impl<'tree> Names<'tree> {
             type_meanings,
             assigned: assignment_meanings,
             changes,
+            known: Known::default(),
         };
         resolved.assign_paths(&path_firsts, path_meanings, source);
         // Once every assignment to a path is told what it changes.
@@ -1419,6 +1473,8 @@ pub(crate) struct Resolved<'tree> {
     assigned: Vec<Option<VariableIndex>>,
     /// The assignments that change each variable.
     changes: HashMap<VariableIndex, Vec<AssignmentIndex>>,
+    /// What is known of the calls in the file so far.
+    known: Known<'tree>,
 }
 
 impl<'tree> Resolved<'tree> {
@@ -1767,7 +1823,7 @@ impl<'tree> Resolved<'tree> {
         source: &[u8],
         search: &Search<'_>,
     ) -> Option<Node<'tree>> {
-        self.called_method(call, source, search, Sources::Tree)?
+        self.called_method(call, source, search, Sources::All)?
             .returned
     }
 
@@ -1784,12 +1840,7 @@ impl<'tree> Resolved<'tree> {
         if self.names.variadic.contains(&name) {
             return None;
         }
-        let arguments = call.child_by_field_name("arguments")?;
-        let mut walker = arguments.walk();
-        let count = arguments
-            .named_children(&mut walker)
-            .filter(|node| !node.is_extra())
-            .count();
+        let count = argument_count(call.child_by_field_name("arguments")?);
         let index = (*self.names.method_keys.get(&(name, count))?)?;
         let method = self.names.methods.get(index.0)?;
         // With no arguments there are no types to tell two methods apart,
@@ -1805,6 +1856,8 @@ impl<'tree> Resolved<'tree> {
         let reaches = match call.child_by_field_name("object") {
             None => in_own_body(),
             Some(object) if object.kind() == "this" => in_own_body(),
+            // It runs one that the type around it inherits.
+            Some(_) if is_past_type(call, &method.members) => false,
             Some(object) if object.kind() == "identifier" => {
                 // A type the name reaches only by inheritance is not one
                 // that the file declares around the call.
@@ -1813,7 +1866,7 @@ impl<'tree> Resolved<'tree> {
                 let (name, place) = (text(object, source), object.start_byte());
                 match search.own_type(&name, place, self.nearest(object)) {
                     Answer::Sure(body) => {
-                        body == method.members && (is_near || sources == Sources::Tree)
+                        body == method.members && (is_near || sources == Sources::All)
                     }
                     Answer::Unsure => false,
                     Answer::Cut => is_near,
@@ -2309,6 +2362,23 @@ fn delegates(constructor: Node<'_>) -> bool {
         .filter(|child| child.kind() == "explicit_constructor_invocation")
         .filter_map(|call| call.child_by_field_name("constructor"))
         .any(|called| called.kind() == "this")
+}
+
+/// Whether `call` is written `Type.super.name(…)` inside the type with the
+/// body `members`. When that is `Type`, the call runs a method that `Type`
+/// inherits, not its own. Outside of it, `Type` is an interface, whose own
+/// method runs.
+fn is_past_type(call: Node<'_>, members: &Range<usize>) -> bool {
+    has_super_after_type(call) && members.contains(&call.start_byte())
+}
+
+/// Whether `call` is written `Type.super.name(…)`.
+fn has_super_after_type(call: Node<'_>) -> bool {
+    let mut walker = call.walk();
+    // The first child is what the call is made on, as in `super.name(…)`.
+    call.children(&mut walker)
+        .skip(1)
+        .any(|child| child.kind() == "super")
 }
 
 /// The number of parameters a method's `formal_parameters` declare;

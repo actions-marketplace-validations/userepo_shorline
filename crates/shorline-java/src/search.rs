@@ -27,8 +27,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use crate::declarations::{
-    BodyIndex, DeclarationIndex, Declarations, FieldValue, FileIndex, ImportKind, MAX_PATH_BYTES,
-    Sought, TypeBody,
+    BodyIndex, DeclarationIndex, Declarations, FieldValue, FileIndex, ImportKind, Inheritable,
+    MAX_PATH_BYTES, Sought, TypeBody,
 };
 use crate::scope::VariableIndex;
 
@@ -67,13 +67,14 @@ const BASE_STEPS: usize = 1_000;
 /// first takes a step or two.
 const BYTES_PER_STEP: usize = 2;
 
-/// Whether a value may come from the other files of the tree.
+/// Where the values of a name may come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sources {
-    /// All the search finds.
-    Tree,
+    /// All the search finds in the tree, and what the calls in the file pass
+    /// to a parameter.
+    All,
     /// Only what the file itself declares around the name.
-    File,
+    Near,
 }
 
 /// What a search says.
@@ -179,6 +180,10 @@ struct Candidates<T> {
     /// Whether the name could also mean a declaration that is not in the
     /// tree.
     is_unseen: bool,
+    /// Of a field or a supertype: whether a type outside the tree was passed
+    /// over that could declare one too. That is a supertype, or a type whose
+    /// `static` members are all imported.
+    has_outside: bool,
     /// Whether the search was cut short by a limit.
     is_cut: bool,
 }
@@ -188,6 +193,7 @@ impl<T> Default for Candidates<T> {
         Self {
             found: Vec::new(),
             is_unseen: false,
+            has_outside: false,
             is_cut: false,
         }
     }
@@ -222,6 +228,7 @@ impl<T: Copy + PartialEq> Candidates<T> {
             self.add(*candidate);
         }
         self.is_unseen |= other.is_unseen;
+        self.has_outside |= other.has_outside;
         self.is_cut |= other.is_cut;
     }
 }
@@ -415,6 +422,48 @@ impl<'files> Search<'files> {
             }
             _ => Answer::Unsure,
         })
+    }
+
+    /// The body of the type of this file that `path`, a type written at
+    /// `place`, is sure to mean.
+    pub(crate) fn own_class(&self, path: &[Box<str>], place: usize) -> Option<BodyIndex> {
+        let types = self.types_at(path, self.place(place));
+        let is_whole = !types.is_cut && !types.is_unseen && !self.is_spent_by(0);
+        match types.found.as_slice() {
+            [only] if is_whole && only.file == FileRef::Own => Some(only.body),
+            _ => None,
+        }
+    }
+
+    /// Whether the plain name `name`, written at `place`, could be a field
+    /// that no scope of this file shows, such as one inherited from a type of
+    /// the tree or from outside it. `nearest`, what it means by scope, does not
+    /// count.
+    pub(crate) fn may_be_field(&self, name: &str, place: usize, nearest: Option<Nearest>) -> bool {
+        let fields = &self.fields_named(name, self.place(place), nearest).all;
+        // `nearest` is among those found.
+        fields.found.len() > usize::from(nearest.is_some())
+            || fields.is_unseen
+            || fields.has_outside
+            || fields.is_cut
+            || self.is_spent_by(0)
+    }
+
+    /// Whether the type of this file with the body `body` may inherit a
+    /// method that could take a call of `own`, one it declares itself.
+    pub(crate) fn may_inherit_like(&self, body: BodyIndex, own: Inheritable) -> bool {
+        let file = FileRef::Own;
+        let supertypes = self.supertypes(TypeRef { file, body });
+        supertypes.is_cut
+            || supertypes.is_unseen
+            || supertypes.found.iter().any(|ty| {
+                let methods = self
+                    .body(*ty)
+                    .map_or(&[][..], |body| body.methods_like(own));
+                self.is_spent_by(methods.len().saturating_add(1))
+                    || methods.iter().any(|method| method.could_take_calls_of(own))
+            })
+            || self.is_spent_by(0)
     }
 
     /// A place of the file being scanned.
@@ -638,6 +687,7 @@ impl<'files> Search<'files> {
             let mut all = Candidates {
                 found: Vec::new(),
                 is_unseen: types.is_unseen,
+                has_outside: types.has_outside,
                 is_cut: types.is_cut || variables.is_cut,
             };
             for ty in &types.found {
@@ -736,6 +786,7 @@ impl<'files> Search<'files> {
                 ImportKind::StaticOnDemand => {
                     let types = self.types_in_full(&import.path, place.file);
                     all.is_cut |= types.is_cut;
+                    all.has_outside |= types.found.is_empty();
                     for ty in &types.found {
                         self.member_fields(*ty, name, place.file, &mut all);
                     }
@@ -776,6 +827,7 @@ impl<'files> Search<'files> {
         let supertypes = self.supertypes(ty);
         all.is_cut |= supertypes.is_cut;
         all.is_unseen |= supertypes.is_unseen;
+        all.has_outside |= supertypes.has_outside;
         if self.is_spent_by(supertypes.found.len()) {
             return false;
         }
@@ -824,6 +876,7 @@ impl<'files> Search<'files> {
             let mut inner = Candidates {
                 found: Vec::new(),
                 is_unseen: types.is_unseen,
+                has_outside: types.has_outside,
                 is_cut: types.is_cut,
             };
             for ty in &types.found {
@@ -1113,6 +1166,7 @@ impl<'files> Search<'files> {
                     let types = self.types_at(path, place);
                     all.is_cut |= types.is_cut;
                     // One that cannot be seen is outside the tree.
+                    all.has_outside |= types.is_unseen || types.found.is_empty();
                     if types.is_unseen {
                         continue;
                     }
@@ -1144,7 +1198,7 @@ impl<'files> Search<'files> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
 
     use shorline_core::{Confidence, FindingKind};
@@ -1153,7 +1207,7 @@ mod tests {
     use crate::{Analyzer, ClassFiles, DeclarationIndex, Declarations, Scan, Sought};
 
     /// The files of a tree, each with its path and its source.
-    type Files<'a> = &'a [(&'a str, &'a str)];
+    pub(crate) type Files<'a> = &'a [(&'a str, &'a str)];
 
     /// The scan of the first of `files` with the declarations of them all.
     fn scan_first(files: Files<'_>) -> Scan {
@@ -1190,7 +1244,7 @@ mod tests {
 
     /// The names of the calls in the first of `files`, joined, with a `?`
     /// after a default.
-    fn read(files: Files<'_>) -> String {
+    pub(crate) fn read(files: Files<'_>) -> String {
         calls(files)
             .into_iter()
             .map(|(name, is_default)| name + if is_default { "?" } else { "" })
