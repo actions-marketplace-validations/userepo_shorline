@@ -45,6 +45,17 @@
 //! is all it can hold when the method or constructor is `private`, or an
 //! enum's constructor, and every use of it in the file is read.
 //!
+//! A name can also come through an enum of the file: `x.field`, a call of a
+//! method that the enum declares with no parameters, or `x.name()`, where
+//! `x` is a constant written out or a name declared with the enum's type.
+//! Each constant that `x` can hold gives what the constructors it runs
+//! leave in the field. `x` can hold any constant when a method, or code
+//! that the file does not show, can give it one, and otherwise those that
+//! the file gives it. Where the code fixes the constant in a way that is
+//! not followed, as `valueOf("NEW")` and an array or a list written out do,
+//! the argument is not read. Neither is a field or a method of an enum with
+//! a constant that has a body of its own.
+//!
 //! Where an argument can also hold a value the code does not show, such as
 //! what another file passes to a method or a setter, or what another
 //! file's method returns, each name the code does show is a default: a
