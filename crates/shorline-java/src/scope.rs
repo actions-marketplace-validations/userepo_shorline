@@ -15,6 +15,7 @@
 //! name that a type around it declares too is taken to change the outer one.
 
 mod callers;
+mod enums;
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -28,6 +29,8 @@ use crate::declarations::{
 };
 use crate::search::{Answer, Nearest, Search, Sources};
 use callers::{Calls, Known, argument_count, parameter_types};
+use enums::EnumDecl;
+pub(crate) use enums::{PassedFor, Passing};
 
 /// The most type names before the field in a path such as
 /// `Outer.Inner.FIELD`. Real paths are short; the bound keeps the work
@@ -405,7 +408,8 @@ pub(crate) struct Names<'tree> {
     path_reads: Vec<(AssignmentIndex, Node<'tree>)>,
     /// The names of fields assigned through something other than `this`,
     /// such as `other.name = …`: which field that is is not worked out,
-    /// so every field of such a name may hold a value not known here.
+    /// so every field of such a name that is not `final` may hold a value
+    /// not known here.
     assigned_elsewhere: HashSet<String>,
     /// Methods by name and number of parameters; `None` where the file
     /// declares two, or one in a body with no name, such as an anonymous
@@ -417,6 +421,17 @@ pub(crate) struct Names<'tree> {
     variadic: HashSet<String>,
     /// The constructors, and what may call them and the methods.
     calls: Calls<'tree>,
+    /// The enums, by their bodies.
+    enums: HashMap<BodyIndex, EnumDecl<'tree>>,
+    /// Each constant of an enum with the body of its enum, by the node id
+    /// of the `enum_constant`.
+    constant_homes: HashMap<usize, (BodyIndex, Node<'tree>)>,
+    /// The names of the enums and of their constants. A name that is not
+    /// here needs no search to tell that it means neither.
+    enum_words: HashSet<String>,
+    /// The names of the type parameters, of types and of methods. Where one
+    /// is in scope, it hides a type of that name.
+    type_parameters: HashSet<String>,
 }
 
 /// What one field declaration says of every field it names.
@@ -637,6 +652,14 @@ impl<'tree> Names<'tree> {
             "assignment_expression" | "update_expression" => self.change(node, frames, source),
             "method_declaration" => self.method(node, frames, source),
             "constructor_declaration" => self.constructor(node, frames, source),
+            "type_parameter" => {
+                let mut walker = node.walk();
+                let name = node
+                    .named_children(&mut walker)
+                    .find(|child| child.kind() == "type_identifier");
+                self.type_parameters
+                    .extend(name.map(|name| text(name, source)));
+            }
             // Code that does not parse, such as `(name, other) = "DES"`, may
             // change any variable it names, to a value not known.
             "identifier" if frames.last().is_some_and(|frame| frame.in_error) => {
@@ -708,6 +731,14 @@ impl<'tree> Names<'tree> {
                         };
                         self.declarations
                             .add_field(body, &text(name, source), field);
+                        self.enums.entry(body).or_default().add(node);
+                        self.constant_homes.insert(node.id(), (body, node));
+                        self.enum_words.insert(text(name, source));
+                        if let Some(TypeContext::Body(of)) = up(1).map(|frame| frame.context)
+                            && let Some(of) = self.types.get(of.0)
+                        {
+                            self.enum_words.insert(of.name.clone());
+                        }
                     }
                     self.other(name, scope, source);
                 }
@@ -835,10 +866,7 @@ impl<'tree> Names<'tree> {
                 let field = changed
                     .child_by_field_name("field")
                     .filter(|field| field.kind() == "identifier")?;
-                let on_this = changed
-                    .child_by_field_name("object")
-                    .is_some_and(|object| object.kind() == "this");
-                if on_this {
+                if is_on_this(changed) {
                     Some((field, Written::This))
                 } else if leftmost(changed).is_some() && path_parts(changed, source).is_some() {
                     // A path of names may be `Type.NAME`, or a variable's
@@ -1164,6 +1192,7 @@ impl<'tree> Names<'tree> {
             assigned: assignment_meanings,
             changes,
             known: Known::default(),
+            made: enums::Known::default(),
         };
         resolved.assign_paths(&path_firsts, path_meanings, source);
         // Once every assignment to a path is told what it changes.
@@ -1475,6 +1504,8 @@ pub(crate) struct Resolved<'tree> {
     changes: HashMap<VariableIndex, Vec<AssignmentIndex>>,
     /// What is known of the calls in the file so far.
     known: Known<'tree>,
+    /// What is known of its enums so far.
+    made: enums::Known<'tree>,
 }
 
 impl<'tree> Resolved<'tree> {
@@ -1522,6 +1553,44 @@ impl<'tree> Resolved<'tree> {
         })
     }
 
+    /// Whether code that this file does not show can give `variable` a
+    /// value. It cannot for a `private` field, nor for a parameter of a
+    /// `private` method or constructor or of an enum's constructor: where
+    /// their values are not all read, they are still given in this file.
+    pub(crate) fn is_set_elsewhere(&self, variable: VariableIndex) -> bool {
+        let Some(declared) = self.declared(variable) else {
+            return true;
+        };
+        match declared.kind {
+            VariableKind::Constant | VariableKind::Local => false,
+            VariableKind::Field => declared.assigned == Assigned::Anywhere,
+            VariableKind::Parameter => {
+                let holder = declared.entry.and_then(|body| body.parent());
+                !holder.is_some_and(is_called_here_only)
+            }
+            // `Suite... all`, in the parameters of a method or constructor.
+            VariableKind::Other => {
+                let holder = declared
+                    .declared
+                    .parent()
+                    .and_then(|declarator| declarator.parent())
+                    .filter(|around| around.kind() == "spread_parameter")
+                    .and_then(|parameter| parameter.parent())
+                    .and_then(|parameters| parameters.parent());
+                !holder.is_some_and(is_called_here_only)
+            }
+        }
+    }
+
+    /// Whether the file changes `variable` to a value made from the one it
+    /// has, with `+=` or `++`.
+    pub(crate) fn is_built_up(&self, variable: VariableIndex) -> bool {
+        let changes = self.changes.get(&variable).into_iter().flatten();
+        changes
+            .filter_map(|index| self.names.assignments.get(index.0))
+            .any(|assignment| assignment.value.is_none())
+    }
+
     /// Every variable the file declares, in the order of the file.
     pub(crate) fn variables(&self) -> impl Iterator<Item = (VariableIndex, &Variable<'tree>)> {
         self.names
@@ -1551,7 +1620,8 @@ impl<'tree> Resolved<'tree> {
     /// - A field: what it is declared with and every value the file
     ///   assigns it, wherever that is, since another method can run first.
     ///   Its reading is open when code in other files can assign it too,
-    ///   or the file assigns a field of its name through another object.
+    ///   or the file assigns a field of its name through another object,
+    ///   which it cannot do to one that is `final`.
     ///
     /// `None` when that is not enough to say: for a variable of another
     /// kind, one changed by `+=` or `++`, or one given too many values. A
@@ -1593,7 +1663,8 @@ impl<'tree> Resolved<'tree> {
                 Reading {
                     values,
                     is_open: declared.assigned == Assigned::Anywhere
-                        || self.names.assigned_elsewhere.contains(&declared.name),
+                        || !self.is_final(variable)
+                            && self.names.assigned_elsewhere.contains(&declared.name),
                 }
             }
         };
@@ -1612,7 +1683,8 @@ impl<'tree> Resolved<'tree> {
     /// are written, then the constructor. A read in that code sees the
     /// value until an assignment before it replaces it. A read elsewhere
     /// sees it unless an initializer block replaces it, or every
-    /// constructor that does not call `this(…)` does. A method that
+    /// constructor that does not call `this(…)` does. So does a read of
+    /// another object, which is set up by then. A method that
     /// setting up calls before the assignment could still see the value;
     /// that is not looked for.
     fn initializer_replaced(
@@ -1629,22 +1701,10 @@ impl<'tree> Resolved<'tree> {
         let mut in_constructors: HashMap<usize, usize> = HashMap::new();
         let mut in_block: Option<usize> = None;
         for index in changes {
-            let Some(assignment) = self.names.assignments.get(index.0) else {
-                continue;
-            };
-            let Some(overwrite) = assignment
-                .overwrite
-                .filter(|overwrite| !assignment.reads_itself && overwrite.always_runs())
-            else {
+            let Some((overwrite, holder)) = self.always_sets(*index, owner) else {
                 continue;
             };
             let block = overwrite.block;
-            let Some(holder) = block
-                .parent()
-                .filter(|_| self.names.member_of(block) == Some(owner))
-            else {
-                continue;
-            };
             let end = overwrite.statement.end_byte();
             match (block.kind(), holder.kind()) {
                 ("constructor_body", "constructor_declaration") if !declared.is_static => {
@@ -1662,7 +1722,10 @@ impl<'tree> Resolved<'tree> {
         }
         let place = used.start_byte();
         let before = |end: Option<usize>| end.is_some_and(|end| end <= place);
-        match self.setup_member(used, owner) {
+        let setup = self
+            .setup_member(used, owner)
+            .filter(|_| declared.is_static || !is_of_another(used));
+        match setup {
             Some(Setup::Initializer { is_static }) if is_static == declared.is_static => {
                 return before(in_block);
             }
@@ -1685,11 +1748,52 @@ impl<'tree> Resolved<'tree> {
             && made.all(|(_, constructor)| in_constructors.contains_key(&constructor.id()))
     }
 
+    /// Where the assignment at `index` replaces what a field held each time
+    /// the block it sits in runs, and what that block belongs to. `None`
+    /// when code can pass it by, when it reads the field's own value, or
+    /// when the block is not one of the type `owner`.
+    fn always_sets(
+        &self,
+        index: AssignmentIndex,
+        owner: TypeIndex,
+    ) -> Option<(Overwrite<'tree>, Node<'tree>)> {
+        let assignment = self.names.assignments.get(index.0)?;
+        let overwrite = assignment
+            .overwrite
+            .filter(|overwrite| !assignment.reads_itself && overwrite.always_runs())?;
+        let holder = overwrite
+            .block
+            .parent()
+            .filter(|_| self.names.member_of(overwrite.block) == Some(owner))?;
+        Some((overwrite, holder))
+    }
+
     /// The code that sets up an object or class of `owner` that `used` is
-    /// in, when it is in such code directly, outside any class nested
-    /// there and any lambda, which runs when it is called, most often once
-    /// setting up is done.
+    /// in, when it is in such code directly.
     fn setup_member(&self, used: Node<'_>, owner: TypeIndex) -> Option<Setup<'tree>> {
+        let member = self.member_around(used, owner)?;
+        match member.kind() {
+            "field_declaration" => Some(Setup::Initializer {
+                is_static: has_modifiers(member, &["static"]),
+            }),
+            "block" => Some(Setup::Initializer { is_static: false }),
+            "static_initializer" => Some(Setup::Initializer { is_static: true }),
+            "constructor_declaration" => {
+                let id = member.id();
+                self.names
+                    .constructors
+                    .iter()
+                    .find(|(_, constructor)| constructor.id() == id)
+                    .map(|(_, constructor)| Setup::Constructor(*constructor))
+            }
+            _ => None,
+        }
+    }
+
+    /// The member of the type `owner` that `used` is in directly, outside
+    /// any class nested there and any lambda, which runs when it is called,
+    /// most often once the object is set up.
+    fn member_around<'used>(&self, used: Node<'used>, owner: TypeIndex) -> Option<Node<'used>> {
         let mut node = used;
         loop {
             let parent = node.parent()?;
@@ -1697,25 +1801,7 @@ impl<'tree> Resolved<'tree> {
                 return None;
             }
             if is_type_body(parent.kind()) || parent.kind() == "enum_body_declarations" {
-                if self.names.member_of(node) != Some(owner) {
-                    return None;
-                }
-                return match node.kind() {
-                    "field_declaration" => Some(Setup::Initializer {
-                        is_static: has_modifiers(node, &["static"]),
-                    }),
-                    "block" => Some(Setup::Initializer { is_static: false }),
-                    "static_initializer" => Some(Setup::Initializer { is_static: true }),
-                    "constructor_declaration" => {
-                        let id = node.id();
-                        self.names
-                            .constructors
-                            .iter()
-                            .find(|(_, constructor)| constructor.id() == id)
-                            .map(|(_, constructor)| Setup::Constructor(*constructor))
-                    }
-                    _ => None,
-                };
+                return (self.names.member_of(node) == Some(owner)).then_some(node);
             }
             node = parent;
         }
@@ -1880,9 +1966,8 @@ impl<'tree> Resolved<'tree> {
     /// The field `access`, written `this.name`, refers to: one of that name
     /// in the innermost class around it, when that class has a name.
     pub(crate) fn this_field(&self, access: Node<'_>, source: &[u8]) -> Option<VariableIndex> {
-        let object = access.child_by_field_name("object")?;
         let field = access.child_by_field_name("field")?;
-        if object.kind() != "this" || field.kind() != "identifier" {
+        if !is_on_this(access) || field.kind() != "identifier" {
             return None;
         }
         let (_, owner) = self.names.innermost_body(access.start_byte())?;
@@ -2161,6 +2246,30 @@ impl Ancestors {
     }
 }
 
+/// Whether only this file can call the method or constructor declared by
+/// `holder`: it is `private`, or a constructor of an enum.
+fn is_called_here_only(holder: Node<'_>) -> bool {
+    has_modifiers(holder, &["private"])
+        || holder.kind() == "constructor_declaration"
+            && holder
+                .parent()
+                .is_some_and(|around| around.kind() == "enum_body_declarations")
+}
+
+/// Whether `used` reads a field through a name, as in `other.text`, and not
+/// that of the object its own code runs for.
+fn is_of_another(used: Node<'_>) -> bool {
+    used.child_by_field_name("object").is_some() && !is_on_this(used)
+}
+
+/// Whether `access` is made on `this`, as in `this.name`, also with
+/// parentheses around it, as Java allows even to set a `final` field.
+pub(crate) fn is_on_this(access: Node<'_>) -> bool {
+    access
+        .child_by_field_name("object")
+        .is_some_and(|object| unparenthesized(object).kind() == "this")
+}
+
 /// Where an assignment whose ancestors, innermost last, are `frames`
 /// replaces the values given before it, when it does.
 fn overwrite<'tree>(frames: &[Frame<'tree>]) -> Option<Overwrite<'tree>> {
@@ -2322,7 +2431,7 @@ fn same_names<'tree>(code: Node<'tree>, name: &str, source: &[u8]) -> SameNames<
             "field_access" => {
                 let object = node.child_by_field_name("object");
                 if is_name(node.child_by_field_name("field")) {
-                    if object.is_some_and(|object| object.kind() == "this") {
+                    if is_on_this(node) {
                         found.surely = true;
                         return found;
                     }

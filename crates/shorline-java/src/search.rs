@@ -1210,7 +1210,7 @@ pub(crate) mod tests {
     pub(crate) type Files<'a> = &'a [(&'a str, &'a str)];
 
     /// The scan of the first of `files` with the declarations of them all.
-    fn scan_first(files: Files<'_>) -> Scan {
+    pub(crate) fn scan_first(files: Files<'_>) -> Scan {
         let analyzer = Analyzer::new().unwrap();
         let class_files = ClassFiles::default();
         let first = |(path, source): &(&str, &str)| {

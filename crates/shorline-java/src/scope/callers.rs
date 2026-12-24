@@ -30,7 +30,7 @@ const MAX_PARAMETERS: usize = 255;
 
 /// A constructor the file declares, by its place among those it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct ConstructorIndex(usize);
+pub(super) struct ConstructorIndex(usize);
 
 /// A constructor with a fixed number of parameters.
 #[derive(Debug)]
@@ -40,6 +40,9 @@ struct Constructor<'tree> {
     parameters: Node<'tree>,
     /// Where its code is.
     body: Range<usize>,
+    /// The call of another constructor of its class, `this(…)`, that it
+    /// starts with.
+    delegation: Option<Node<'tree>>,
     /// Whether only code of this file can call it: it is `private`, or that
     /// of an enum.
     is_private: bool,
@@ -47,7 +50,7 @@ struct Constructor<'tree> {
 
 /// What a parameter belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Holder {
+pub(super) enum Holder {
     Method(MethodIndex),
     Constructor(ConstructorIndex),
 }
@@ -189,6 +192,18 @@ pub(super) fn parameter_types(parameters: Node<'_>, source: &[u8]) -> Vec<String
         .collect()
 }
 
+/// The call of another constructor of the same class, `this(…)`, in the
+/// constructor body `body`. Other statements may come before it.
+fn delegation(body: Node<'_>) -> Option<Node<'_>> {
+    let mut walker = body.walk();
+    body.named_children(&mut walker).find(|child| {
+        child.kind() == "explicit_constructor_invocation"
+            && child
+                .child_by_field_name("constructor")
+                .is_some_and(|called| called.kind() == "this")
+    })
+}
+
 /// How many arguments a call passes. Comments between them are not counted.
 pub(super) fn argument_count(arguments: Node<'_>) -> usize {
     let mut walker = arguments.walk();
@@ -236,6 +251,55 @@ impl Method<'_> {
 }
 
 impl<'tree> Calls<'tree> {
+    /// Whether a call may be in the file that is not seen.
+    pub(super) fn is_partial(&self) -> bool {
+        self.is_partial
+    }
+
+    /// Each constructor with the body of its type and where its own code
+    /// is, in the order of the file.
+    pub(super) fn constructors(
+        &self,
+    ) -> impl Iterator<Item = (ConstructorIndex, BodyIndex, &Range<usize>)> {
+        self.constructors
+            .iter()
+            .enumerate()
+            .map(|(index, made)| (ConstructorIndex(index), made.home, &made.body))
+    }
+
+    /// The constructor of the type `owner` that a call with `count`
+    /// arguments is sure to run: the only one that takes as many, in a type
+    /// that has none with a variable number.
+    pub(super) fn constructor_taking(
+        &self,
+        owner: TypeIndex,
+        count: usize,
+    ) -> Option<ConstructorIndex> {
+        let index = (*self.constructor_keys.get(&(owner, count))?)?;
+        (!self.variadic_types.contains(&owner)).then_some(index)
+    }
+
+    /// Whether the type `owner` has a constructor with a variable number of
+    /// parameters.
+    pub(super) fn has_variadic(&self, owner: TypeIndex) -> bool {
+        self.variadic_types.contains(&owner)
+    }
+
+    /// The body of the type that the constructor at `index` makes.
+    pub(super) fn home_of(&self, index: ConstructorIndex) -> Option<BodyIndex> {
+        self.constructors.get(index.0).map(|made| made.home)
+    }
+
+    /// Where the code of the constructor at `index` is.
+    pub(super) fn code_of(&self, index: ConstructorIndex) -> Option<&Range<usize>> {
+        self.constructors.get(index.0).map(|made| &made.body)
+    }
+
+    /// The `this(…)` call that the constructor at `index` starts with.
+    pub(super) fn delegation(&self, index: ConstructorIndex) -> Option<Node<'tree>> {
+        self.constructors.get(index.0)?.delegation
+    }
+
     /// Notes that `body` is that of the method at `index`.
     pub(super) fn add_method(&mut self, index: MethodIndex, body: Option<Node<'tree>>) {
         if let Some(body) = body {
@@ -325,6 +389,7 @@ impl<'tree> Names<'tree> {
             home,
             parameters,
             body: body.byte_range(),
+            delegation: delegation(body),
             is_private: parent.node.kind() == "enum_body_declarations"
                 || has_modifiers(node, &["private"]),
         });
@@ -554,7 +619,10 @@ impl<'tree> Resolved<'tree> {
 
     /// What the parameter `variable` belongs to, its place there, and where
     /// it is declared.
-    fn holder_of(&self, variable: VariableIndex) -> Option<(Holder, usize, Node<'tree>)> {
+    pub(super) fn holder_of(
+        &self,
+        variable: VariableIndex,
+    ) -> Option<(Holder, usize, Node<'tree>)> {
         let declared = self.declared(variable)?;
         let holder = *self.names.calls.holders.get(&declared.entry?.id())?;
         let mut places = self.known.places.borrow_mut();
