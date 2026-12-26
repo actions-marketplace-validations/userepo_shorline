@@ -16,7 +16,7 @@ use tree_sitter::Node;
 use super::callers::{ConstructorIndex, Holder, argument_count};
 use super::{
     Method, MethodIndex, Resolved, TypeIndex, VariableIndex, VariableKind, is_of_another,
-    is_on_this, text, type_names,
+    type_names,
 };
 use crate::analyzer::{MAX_VALUE_HOPS, argument, declared_type};
 use crate::declarations::BodyIndex;
@@ -43,9 +43,9 @@ impl<'tree> EnumDecl<'tree> {
 /// A constructor that runs when a constant is made, and the code that calls
 /// it: the constant itself, or the `this(…)` of the constructor before it.
 #[derive(Debug, Clone, Copy)]
-struct Step<'tree> {
-    constructor: ConstructorIndex,
-    caller: Node<'tree>,
+pub(super) struct Step<'tree> {
+    pub(super) constructor: ConstructorIndex,
+    pub(super) caller: Node<'tree>,
 }
 
 /// When code runs, for the object that one constant makes.
@@ -109,9 +109,10 @@ pub(super) struct Known<'tree> {
     /// How each field of a constant's object is filled, by the node id of
     /// the constant and the field.
     fillings: RefCell<HashMap<(usize, VariableIndex), Rc<Filling>>>,
-    /// Whether a method looks at which constant it is called on, by the node
-    /// id of its body.
-    looking: RefCell<HashMap<usize, bool>>,
+    /// Whether each value that a field is given depends on the constant, by
+    /// the first constructor that making the constant runs and the node id
+    /// of the value.
+    given_by_look: RefCell<HashMap<(Option<ConstructorIndex>, usize), bool>>,
 }
 
 impl<'tree> Resolved<'tree> {
@@ -281,6 +282,37 @@ impl<'tree> Resolved<'tree> {
         values
     }
 
+    /// Whether one of `values`, which the code gives a field of the object
+    /// that `constant` makes, depends on which constant that is.
+    pub(crate) fn is_set_by_constant(
+        &self,
+        constant: Node<'_>,
+        mut values: impl Iterator<Item = Node<'tree>>,
+        source: &[u8],
+    ) -> bool {
+        let Some((home, _)) = self.names.constant_homes.get(&constant.id()) else {
+            return false;
+        };
+        let steps = self.steps(constant);
+        let steps = steps.as_deref().unwrap_or_default();
+        let first = steps.first().map(|step| step.constructor);
+        values.any(|value| {
+            let key = (first, value.id());
+            if let Some(known) = self.made.given_by_look.borrow().get(&key) {
+                return *known;
+            }
+            let is_given = self.is_given_by_look(*home, steps, value, source);
+            let mut known = self.made.given_by_look.borrow_mut();
+            known.insert(key, is_given);
+            is_given
+        })
+    }
+
+    /// Whether `step` runs the constructor `declaration`.
+    pub(super) fn is_declared_by(&self, step: &Step<'_>, declaration: Node<'_>) -> bool {
+        self.names.calls.declaration(step.constructor) == Some(declaration)
+    }
+
     /// How the object that `constant` makes gets what its field `field`
     /// holds, for the `home`, `owner` and `steps` that [`Self::runs`] takes.
     fn filling(
@@ -346,6 +378,12 @@ impl<'tree> Resolved<'tree> {
         code: Node<'_>,
     ) -> Runs {
         let place = code.start_byte();
+        // Most reads are outside the enum. Finding the member around each
+        // would take long in a file with many.
+        let body = self.names.bodies.get(home.0);
+        if body.is_none_or(|(body, _)| !body.contains(&place)) {
+            return Runs::Later;
+        }
         let initializers = steps.len();
         if let Some(around) = self.constructor_around(home, place) {
             let Some(step) = steps.iter().position(|step| step.constructor == around) else {
@@ -423,56 +461,6 @@ impl<'tree> Resolved<'tree> {
         }
     }
 
-    /// Whether `method` of an enum looks at which constant it is called on,
-    /// as with `switch (this)`: it uses `this` by itself, or calls a method
-    /// on it that tells the constants apart.
-    ///
-    /// What it throws, and what it passes to a call that stands alone, such
-    /// as one that writes a log, do not pick what it returns.
-    pub(crate) fn looks_at_constant(&self, method: &Method<'tree>, source: &[u8]) -> bool {
-        let Some(body) = method.body else {
-            return false;
-        };
-        if let Some(known) = self.made.looking.borrow().get(&body.id()) {
-            return *known;
-        }
-        let mut pending = vec![body];
-        let mut looks = false;
-        while let Some(node) = pending.pop() {
-            let stands_alone = || {
-                let mut walker = node.walk();
-                node.named_children(&mut walker)
-                    .any(|child| child.kind() == "method_invocation")
-            };
-            match node.kind() {
-                "throw_statement" | "assert_statement" => continue,
-                "expression_statement" if stands_alone() => continue,
-                _ => {}
-            }
-            let object = node.child_by_field_name("object");
-            let tells = node.kind() == "method_invocation"
-                && (object.is_none() || is_on_this(node))
-                && node.child_by_field_name("name").is_some_and(|name| {
-                    matches!(
-                        &*text(name, source),
-                        "compareTo" | "equals" | "name" | "ordinal"
-                    )
-                });
-            if node.kind() == "this" || tells {
-                looks = true;
-                break;
-            }
-            // `this` in `this.text` only names the field.
-            let mut walker = node.walk();
-            pending.extend(
-                node.named_children(&mut walker)
-                    .filter(|child| Some(*child) != object || !is_on_this(node)),
-            );
-        }
-        self.made.looking.borrow_mut().insert(body.id(), looks);
-        looks
-    }
-
     /// Whether `constructor` is one of the type with the body `home`.
     fn is_constructor_of(&self, constructor: ConstructorIndex, home: BodyIndex) -> bool {
         self.names.calls.home_of(constructor) == Some(home)
@@ -484,7 +472,7 @@ impl<'tree> Resolved<'tree> {
     }
 
     /// The constructors that making `constant` runs, first to last.
-    fn steps(&self, constant: Node<'_>) -> Option<Rc<[Step<'tree>]>> {
+    pub(super) fn steps(&self, constant: Node<'_>) -> Option<Rc<[Step<'tree>]>> {
         if let Some(known) = self.made.steps.borrow().get(&constant.id()) {
             return known.clone();
         }
@@ -551,7 +539,7 @@ impl<'tree> Resolved<'tree> {
     }
 
     /// The type with the body `home`, when it has a name.
-    fn owner_of(&self, home: BodyIndex) -> Option<TypeIndex> {
+    pub(super) fn owner_of(&self, home: BodyIndex) -> Option<TypeIndex> {
         let (_, owner) = self.names.bodies.get(home.0)?;
         *owner
     }
@@ -936,6 +924,31 @@ mod tests {
     }
 
     #[test]
+    fn constants_that_pass_on_each_others_fields_give_what_one_holds() {
+        let suite = r#"enum Suite {
+            A("MD5", 1), B(A), C(A), D(C);
+            private String t;
+            private String u;
+            Suite(Suite o) {
+                this("MD2", 1);
+                u = o == null ? "SHA-512" : o.t;
+                t = t;
+                u = o == null ? "SHA-224" : o.u;
+                if (o != null) t = o.t;
+            }
+            Suite(String s, int i) { t = s; t = u; } }"#;
+        for (read, expected) in [
+            ("s.t", "SHA-512 SHA-224"),
+            ("Suite.D.t", "SHA-512 SHA-224"),
+            ("Suite.D.u", "SHA-224"),
+        ] {
+            let members =
+                format!("{suite}\nvoid a(Suite s) {{ MessageDigest.getInstance({read}); }}");
+            assert_eq!(seal(&members), expected, "{read}");
+        }
+    }
+
+    #[test]
     fn many_constants_that_take_many_steps_are_read_together() {
         let names = [
             "MD2", "MD5", "SHA-1", "SHA-224", "SHA-256", "SHA-384", "SHA-512", "SHA3-256",
@@ -1006,6 +1019,10 @@ mod tests {
             r#"return OLD.equals(this) ? "MD5" : "SHA-256";"#,
             r#"return ordinal() == 0 ? "MD5" : "SHA-256";"#,
             r#"return this.name().equals("OLD") ? "MD5" : "SHA-256";"#,
+            // Through other methods of the enum, one of which calls itself.
+            r#"return old(1) ? "MD5" : "SHA-256"; }
+               boolean old(int i) { return i > 0 ? old(i - 1) : this.isOld(); }
+               private boolean isOld() { return this == OLD;"#,
         ] {
             let read = seal(&format!(
                 "enum Suite {{ OLD, NEW; String t() {{ {body} }} }}\n\
@@ -1046,6 +1063,10 @@ mod tests {
             // A field read on `this` tells nothing of the constant.
             (
                 "if (t == null) return FIXED; return this.t;",
+                "SHA-384 SHA-1",
+            ),
+            (
+                "if (none()) return FIXED; return this.t; } boolean none() { return t == null;",
                 "SHA-384 SHA-1",
             ),
             // Nor does what is thrown, or what a call that stands alone is

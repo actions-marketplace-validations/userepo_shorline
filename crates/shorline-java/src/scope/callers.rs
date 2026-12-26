@@ -37,6 +37,7 @@ pub(super) struct ConstructorIndex(usize);
 struct Constructor<'tree> {
     /// The body of the type it makes.
     home: BodyIndex,
+    declaration: Node<'tree>,
     parameters: Node<'tree>,
     /// Where its code is.
     body: Range<usize>,
@@ -166,7 +167,7 @@ pub(crate) struct CallParts<'tree> {
 }
 
 /// The parameters of `parameters` that have a name and take one value.
-fn formal_parameters(parameters: Node<'_>) -> Vec<Node<'_>> {
+pub(super) fn formal_parameters(parameters: Node<'_>) -> Vec<Node<'_>> {
     let mut walker = parameters.walk();
     parameters
         .named_children(&mut walker)
@@ -285,6 +286,11 @@ impl<'tree> Calls<'tree> {
         self.variadic_types.contains(&owner)
     }
 
+    /// The declaration of the constructor at `index`.
+    pub(super) fn declaration(&self, index: ConstructorIndex) -> Option<Node<'tree>> {
+        Some(self.constructors.get(index.0)?.declaration)
+    }
+
     /// The body of the type that the constructor at `index` makes.
     pub(super) fn home_of(&self, index: ConstructorIndex) -> Option<BodyIndex> {
         self.constructors.get(index.0).map(|made| made.home)
@@ -313,7 +319,7 @@ impl<'tree> Names<'tree> {
     /// with arguments. `frames` are its ancestors.
     pub(super) fn site(&mut self, node: Node<'tree>, frames: &[Frame<'tree>]) {
         let Some(parent) = frames.last() else {
-            // The root of the tree.
+            self.root = Some(node);
             self.calls.is_partial = node.has_error();
             return;
         };
@@ -387,6 +393,7 @@ impl<'tree> Names<'tree> {
         let index = ConstructorIndex(calls.constructors.len());
         calls.constructors.push(Constructor {
             home,
+            declaration: node,
             parameters,
             body: body.byte_range(),
             delegation: delegation(body),

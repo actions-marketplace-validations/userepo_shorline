@@ -2,7 +2,8 @@
 # brings in.
 #
 # Each [[module]] lists only the packages that hold a class some rule
-# matches, not all that the module exports. A module that is not here
+# matches, and `java.util`, for the classes that make a table of names. It
+# does not list all that the module exports. A module that is not here
 # brings in nothing.
 #
 #   names     the modules that bring these packages in
@@ -14,6 +15,7 @@ names = ["java.base", "java.se"]
 packages = [
     "java.security",
     "java.security.spec",
+    "java.util",
     "javax.crypto",
     "javax.crypto.spec",
     "javax.net.ssl",

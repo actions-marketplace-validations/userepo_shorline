@@ -390,6 +390,18 @@ impl<'files> Search<'files> {
         self.unless_spent(answer)
     }
 
+    /// What `super.name`, written at `place`, is read as: a field that the
+    /// class around it inherits, also where that declares one of the name.
+    pub(crate) fn inherited_field(&self, name: &str, place: usize) -> Answer<Meant> {
+        let place = self.place(place);
+        let mut all = Candidates::default();
+        if let Some(body) = place.body {
+            let file = place.file;
+            self.inherited_fields(TypeRef { file, body }, name, &mut all);
+        }
+        self.unless_spent(self.read(name, &FoundFields::new(all)))
+    }
+
     /// Notes that no declaration known gives the field `name` a value.
     pub(crate) fn seek_field(&self, name: &str) {
         self.state.borrow_mut().sought.add_field(name);
@@ -433,6 +445,30 @@ impl<'files> Search<'files> {
             [only] if is_whole && only.file == FileRef::Own => Some(only.body),
             _ => None,
         }
+    }
+
+    /// Whether `name`, written at `place` before a dot, means a type that no
+    /// file of the tree declares. `nearest` is as in [`Self::field_of`].
+    pub(crate) fn is_library_type(
+        &self,
+        name: &str,
+        place: usize,
+        nearest: Option<Nearest>,
+    ) -> bool {
+        let place = self.place(place);
+        let variables = &self.fields_named(name, place, nearest).all;
+        let types = self.types_named(name, place);
+        variables.found.is_empty()
+            && types.found.is_empty()
+            && !variables.is_cut
+            && !types.is_cut
+            && !self.is_spent_by(0)
+    }
+
+    /// Whether `path`, written at `place` before a dot, is the name of a type
+    /// that a file of the tree declares, unless a variable has its first name.
+    pub(crate) fn is_type(&self, path: &[String], place: usize) -> bool {
+        !self.types_at(path, self.place(place)).found.is_empty()
     }
 
     /// Whether the plain name `name`, written at `place`, could be a field
