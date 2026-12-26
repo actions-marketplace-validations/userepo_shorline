@@ -65,6 +65,12 @@ jobs:
           exe=""
           if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           echo "path=target/debug/shorline$exe" >> "$GITHUB_OUTPUT"
+      # marks.py runs Shorline on one file at a time, so it is tested on it.
+      - name: Test the script for default marks
+        if: runner.os == 'Linux'
+        env:
+          SHORLINE: ${{ steps.binary.outputs.path }}
+        run: python3 accuracy/test_marks.py
       - name: Run the Action, gate failing
         id: failing
         continue-on-error: true
