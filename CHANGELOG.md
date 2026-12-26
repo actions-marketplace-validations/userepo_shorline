@@ -16,7 +16,7 @@ else counts as missing. In the section of the version checked, text after a
 comment, on the line that closes it, fails: put it on a line of its own.
 -->
 
-## Unreleased
+## 0.3.0
 
 - **Constants of other files:** a call given a constant that another scanned file declares, such as `Signature.getInstance(Algorithms.SEAL)`, was `unknown`. Shorline now reads the constant: a `static final String`, or a field of an interface, named with its class, through a static import, or inherited. The same goes for TLS versions, and for the names of keys and curves. A file that `--exclude` leaves out still gives its constants.
 - **Callers in the same file:** a call given a parameter, such as `MessageDigest.getInstance(name)` in a method `hash(String name)`, was `unknown`. Shorline now reads the names that the file's own calls of `hash` pass. The same goes for constructors, for the constants of an enum, and for a field that a constructor or a setter fills. In a `private` method or constructor, or an enum's constructor, whose every use can be read, these are plain findings. In any other, code elsewhere can pass another name, so each is a default.
