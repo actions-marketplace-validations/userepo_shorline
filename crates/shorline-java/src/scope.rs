@@ -14,8 +14,14 @@
 //! alone. In a nested type that inherits a field, an assignment to it by a
 //! name that a type around it declares too is taken to change the outer one.
 
+mod again;
+mod asks;
 mod callers;
 mod enums;
+mod flow;
+mod kinds;
+mod picks;
+mod shared;
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -23,11 +29,12 @@ use std::ops::Range;
 
 use tree_sitter::Node;
 
-use crate::analyzer::{last_type_name, literal_text, scoped_parts, unwrapped};
+use crate::analyzer::{MAX_VALUE_NODES, last_type_name, literal_text, scoped_parts, unwrapped};
 use crate::declarations::{
     Arity, BodyIndex, Declarations, Field, FieldValue, Home, Inheritable, TypeBody,
 };
 use crate::search::{Answer, Nearest, Search, Sources};
+use again::Repeats;
 use callers::{Calls, Known, argument_count, parameter_types};
 use enums::EnumDecl;
 pub(crate) use enums::{PassedFor, Passing};
@@ -78,13 +85,28 @@ struct AssignmentIndex(usize);
 #[derive(Debug)]
 struct TypeDecl {
     name: String,
+    /// Where its declaration starts.
+    place: usize,
     /// The type it is a member of. A top-level type and a type declared
     /// inside a method are members of none.
     parent: Option<TypeIndex>,
+    /// The innermost type body around it, also that of a class with no name.
+    around: Option<BodyIndex>,
     /// Where its simple name means this type: the whole file for a
     /// top-level type, the body it is a member of, or for a local type
     /// the rest of the block or `case` group around it.
     scope: Range<usize>,
+}
+
+/// A class with no name: an anonymous one, or that of an enum's constant.
+#[derive(Debug)]
+struct Unnamed<'tree> {
+    /// The `new` or the constant that it is written with.
+    made: Node<'tree>,
+    /// Its members.
+    body: Node<'tree>,
+    /// The innermost type body around it.
+    around: Option<BodyIndex>,
 }
 
 /// What a variable is, as far as its value goes.
@@ -112,7 +134,7 @@ pub(crate) enum VariableKind {
 pub(crate) struct Variable<'tree> {
     pub(crate) name: String,
     /// Where the name means this variable.
-    scope: Range<usize>,
+    pub(crate) scope: Range<usize>,
     pub(crate) kind: VariableKind,
     /// The name where it is declared.
     pub(crate) declared: Node<'tree>,
@@ -133,6 +155,13 @@ pub(crate) struct Variable<'tree> {
     is_static: bool,
 }
 
+impl Variable<'_> {
+    /// Whether it is a field of an anonymous class that code can change.
+    fn is_in_anonymous(&self) -> bool {
+        self.kind == VariableKind::Other && self.declaration.is_some()
+    }
+}
+
 /// A change to a variable named by a plain identifier, or to a field
 /// named through `this`.
 #[derive(Debug)]
@@ -143,10 +172,15 @@ struct Assignment<'tree> {
     written: Written<'tree>,
     /// The value assigned with `=`; `None` for `+=` and the like, and for `++`.
     value: Option<Node<'tree>>,
+    /// What `+=` and the like add; `None` for the others.
+    added: Option<Node<'tree>>,
     /// Whether the value may read what it assigns: there is none to read,
     /// it is too long to look through, or it holds `this.name` or a name
     /// that means what it assigns.
     reads_itself: bool,
+    /// Whether it moves on what it assigns, once that is asked: see
+    /// [`Resolved::moves_on`].
+    moves_on: OnceCell<bool>,
     end: usize,
     /// Where it replaces the values given before it, when it does.
     overwrite: Option<Overwrite<'tree>>,
@@ -377,6 +411,8 @@ pub(crate) struct Frame<'tree> {
 /// The declarations of one file, gathered during the walk.
 #[derive(Debug, Default)]
 pub(crate) struct Names<'tree> {
+    /// The whole file.
+    root: Option<Node<'tree>>,
     types: Vec<TypeDecl>,
     /// What the search over the files of the tree needs of this one.
     declarations: Declarations,
@@ -386,6 +422,9 @@ pub(crate) struct Names<'tree> {
     variables: Vec<Variable<'tree>>,
     /// Fields by the type they belong to and their name.
     fields: HashMap<(TypeIndex, String), VariableIndex>,
+    /// What each record is made of, by where the record ends, which is where
+    /// its body does, and by name.
+    components: HashMap<(usize, String), VariableIndex>,
     assignments: Vec<Assignment<'tree>>,
     /// The local each declared value is assigned to, by the value's node id.
     declared_by: HashMap<usize, VariableIndex>,
@@ -397,6 +436,10 @@ pub(crate) struct Names<'tree> {
     /// Every type body, an anonymous class's too, with the type it is the
     /// body of when that has a name.
     bodies: Vec<(Range<usize>, Option<TypeIndex>)>,
+    /// The classes with no name, by their bodies.
+    unnamed: HashMap<BodyIndex, Unnamed<'tree>>,
+    /// The names of the types that an anonymous class extends or implements.
+    made_with_body: HashSet<String>,
     /// The constructors of each type with a name, without those that call
     /// another of their class to set up the object.
     constructors: Vec<(TypeIndex, Node<'tree>)>,
@@ -419,6 +462,8 @@ pub(crate) struct Names<'tree> {
     /// wherever the file declares them. A call by such a name may run that
     /// method, whatever number of arguments it passes.
     variadic: HashSet<String>,
+    /// The same names, each with the type that declares the method.
+    variadic_in: HashSet<(TypeIndex, String)>,
     /// The constructors, and what may call them and the methods.
     calls: Calls<'tree>,
     /// The enums, by their bodies.
@@ -432,6 +477,8 @@ pub(crate) struct Names<'tree> {
     /// The names of the type parameters, of types and of methods. Where one
     /// is in scope, it hides a type of that name.
     type_parameters: HashSet<String>,
+    /// The code that can run again.
+    repeats: Repeats,
 }
 
 /// What one field declaration says of every field it names.
@@ -550,7 +597,9 @@ impl<'tree> Names<'tree> {
                 }
                 self.types.push(TypeDecl {
                     name,
+                    place: node.start_byte(),
                     parent: member_of,
+                    around: parent.and_then(|frame| frame.body),
                     scope,
                 });
                 TypeContext::Declaration(index)
@@ -644,9 +693,28 @@ impl<'tree> Names<'tree> {
                 Some(TypeContext::Declaration(owner)) => Some(owner),
                 _ => None,
             };
+            let declared = frames.last();
+            if let Some(declared) = declared.filter(|_| owner.is_none()) {
+                self.unnamed.insert(
+                    BodyIndex(self.bodies.len()),
+                    Unnamed {
+                        made: declared.node,
+                        body: node,
+                        around: declared.body,
+                    },
+                );
+            }
             self.bodies.push((node.byte_range(), owner));
+            // Of what a body is in, only a `new` has a type.
+            if let Some(ty) = declared.and_then(|frame| frame.node.child_by_field_name("type"))
+                && let Some(name) = type_names(ty, source).and_then(|mut names| names.pop())
+            {
+                self.made_with_body.insert(name.into());
+            }
         }
         self.site(node, frames);
+        self.repeats
+            .add(node, frames.last().map(|frame| frame.node.kind()));
         match node.kind() {
             "variable_declarator" => self.declarator(node, frames, source),
             "assignment_expression" | "update_expression" => self.change(node, frames, source),
@@ -667,7 +735,9 @@ impl<'tree> Names<'tree> {
                     target: node,
                     written: Written::Plain,
                     value: None,
+                    added: None,
                     reads_itself: true,
+                    moves_on: OnceCell::from(true),
                     end: node.end_byte(),
                     overwrite: None,
                 });
@@ -698,10 +768,7 @@ impl<'tree> Names<'tree> {
         match node.kind() {
             "formal_parameter" => {
                 // Parameters of a method, a constructor, a lambda or a record.
-                let Some(holder) = up(2) else {
-                    return;
-                };
-                let Some(name) = node.child_by_field_name("name") else {
+                let (Some(holder), Some(name)) = (up(2), node.child_by_field_name("name")) else {
                     return;
                 };
                 let entry = matches!(
@@ -711,6 +778,7 @@ impl<'tree> Names<'tree> {
                 .then(|| holder.node.child_by_field_name("body"))
                 .flatten();
                 let index = self.variables.len();
+                self.component_of(holder.node, name, source);
                 self.other(name, holder.node.byte_range(), source);
                 if let (Some(entry), Some(variable)) = (entry, self.variables.get_mut(index)) {
                     variable.kind = VariableKind::Parameter;
@@ -802,7 +870,12 @@ impl<'tree> Names<'tree> {
                 let is_plain = node
                     .child_by_field_name("operator")
                     .is_some_and(|operator| operator.kind() == "=");
-                let value = node.child_by_field_name("right").filter(|_| is_plain);
+                let right = node.child_by_field_name("right");
+                let (value, added) = if is_plain {
+                    (right, None)
+                } else {
+                    (None, right)
+                };
                 let index = AssignmentIndex(self.assignments.len());
                 if let Some(value) = value {
                     self.assigned_by.insert(value.id(), index);
@@ -823,7 +896,9 @@ impl<'tree> Names<'tree> {
                     target,
                     written,
                     value,
+                    added,
                     reads_itself,
+                    moves_on: OnceCell::new(),
                     end: node.end_byte(),
                     overwrite: value.and_then(|_| overwrite(frames)),
                 });
@@ -840,7 +915,9 @@ impl<'tree> Names<'tree> {
                         target,
                         written,
                         value: None,
+                        added: None,
                         reads_itself: true,
+                        moves_on: OnceCell::new(),
                         end: node.end_byte(),
                         overwrite: None,
                     });
@@ -878,6 +955,16 @@ impl<'tree> Names<'tree> {
                 }
             }
             _ => None,
+        }
+    }
+
+    /// Notes `name`, the parameter of `holder` declared next, when that is a
+    /// record.
+    fn component_of(&mut self, holder: Node<'tree>, name: Node<'tree>, source: &[u8]) {
+        if holder.kind() == "record_declaration" {
+            let index = VariableIndex(self.variables.len());
+            self.components
+                .insert((holder.end_byte(), text(name, source)), index);
         }
     }
 
@@ -1054,6 +1141,9 @@ impl<'tree> Names<'tree> {
                 .add_method(*body, Inheritable::new(&name, &types, arity));
         }
         let Some(arity) = count else {
+            if let Some(TypeContext::Body(owner)) = frames.last().map(|frame| frame.context) {
+                self.variadic_in.insert((owner, name.clone()));
+            }
             self.variadic.insert(name);
             return;
         };
@@ -1185,14 +1275,19 @@ impl<'tree> Names<'tree> {
             .collect();
         let mut names = self;
         names.assigned_elsewhere.extend(assigned_elsewhere);
+        names.repeats.nest();
         let mut resolved = Resolved {
             names,
             meanings,
             type_meanings,
             assigned: assignment_meanings,
             changes,
+            moved_on: OnceCell::new(),
             known: Known::default(),
             made: enums::Known::default(),
+            picks: picks::Known::default(),
+            kinds: kinds::Known::default(),
+            shared: shared::Known::default(),
         };
         resolved.assign_paths(&path_firsts, path_meanings, source);
         // Once every assignment to a path is told what it changes.
@@ -1329,6 +1424,7 @@ impl<'tree> Names<'tree> {
     ) -> (Vec<Option<VariableIndex>>, HashSet<String>) {
         let mut by_scope = by_scope.iter();
         let mut not_declared = HashSet::new();
+        let in_anonymous = self.fields_in_anonymous();
         let meanings = self
             .assignments
             .iter()
@@ -1340,11 +1436,16 @@ impl<'tree> Names<'tree> {
                     Written::This => {}
                 }
                 let name = text(assignment.target, source);
-                let field = self
-                    .innermost_body(assignment.target.start_byte())
+                let body = self.innermost_body(assignment.target.start_byte());
+                let field = body
                     .and_then(|(_, owner)| *owner)
                     .and_then(|owner| self.fields.get(&(owner, name.clone())))
                     .copied();
+                let own = || {
+                    let place = body.map(|(body, _)| (body.start, name.clone()));
+                    place.and_then(|place| in_anonymous.get(&place).copied())
+                };
+                let field = field.or_else(own);
                 // A field this file does not declare there, such as one
                 // inherited, may share its name with one it does.
                 if field.is_none() {
@@ -1354,6 +1455,19 @@ impl<'tree> Names<'tree> {
             })
             .collect();
         (meanings, not_declared)
+    }
+
+    /// The fields of anonymous classes, by the place of the body that
+    /// declares each and its name.
+    fn fields_in_anonymous(&self) -> HashMap<(usize, String), VariableIndex> {
+        let variables = self.variables.iter().enumerate();
+        variables
+            .filter(|(_, variable)| variable.is_in_anonymous())
+            .map(|(index, variable)| {
+                let place = (variable.scope.start, variable.name.clone());
+                (place, VariableIndex(index))
+            })
+            .collect()
     }
 
     /// The type whose body `node` is in, directly or nested deeper, when
@@ -1502,10 +1616,18 @@ pub(crate) struct Resolved<'tree> {
     assigned: Vec<Option<VariableIndex>>,
     /// The assignments that change each variable.
     changes: HashMap<VariableIndex, Vec<AssignmentIndex>>,
+    /// The variables that the file moves on, looked up when first asked for.
+    moved_on: OnceCell<HashSet<VariableIndex>>,
     /// What is known of the calls in the file so far.
     known: Known<'tree>,
     /// What is known of its enums so far.
     made: enums::Known<'tree>,
+    /// What is known of the methods of its enums.
+    picks: picks::Known<'tree>,
+    /// What is known of the types of what it names.
+    kinds: kinds::Known<'tree>,
+    /// What is known of the arrays that code can change unseen.
+    shared: shared::Known,
 }
 
 impl<'tree> Resolved<'tree> {
@@ -1582,13 +1704,194 @@ impl<'tree> Resolved<'tree> {
         }
     }
 
-    /// Whether the file changes `variable` to a value made from the one it
-    /// has, with `+=` or `++`.
-    pub(crate) fn is_built_up(&self, variable: VariableIndex) -> bool {
+    /// Whether `variable` is a field of an anonymous class, which no code
+    /// outside the file can set.
+    pub(crate) fn is_in_anonymous(&self, variable: VariableIndex) -> bool {
+        self.declared(variable)
+            .is_some_and(Variable::is_in_anonymous)
+    }
+
+    /// The same as [`Self::is_set_elsewhere`], but for a field of an anonymous
+    /// class: that is so only where the file may set it on another object.
+    pub(crate) fn is_set_unseen(&self, variable: VariableIndex) -> bool {
+        match self.declared(variable) {
+            Some(field) if field.is_in_anonymous() => {
+                self.names.assigned_elsewhere.contains(&field.name)
+            }
+            _ => self.is_set_elsewhere(variable),
+        }
+    }
+
+    /// What the file gives `variable`, a field of an anonymous class, which
+    /// no code outside the file can set. `None` for any other variable, and
+    /// for one that `+=` or `++` changes. Of many values, it gives one more
+    /// than a value can have parts.
+    pub(crate) fn given_in_anonymous(&self, variable: VariableIndex) -> Option<Vec<Node<'tree>>> {
+        let declared = self
+            .declared(variable)
+            .filter(|declared| declared.is_in_anonymous())?;
         let changes = self.changes.get(&variable).into_iter().flatten();
-        changes
-            .filter_map(|index| self.names.assignments.get(index.0))
-            .any(|assignment| assignment.value.is_none())
+        let assigned = changes.map(|index| self.names.assignments.get(index.0)?.value);
+        let initializer = declared.initializer.into_iter().map(Some);
+        let given = initializer.chain(assigned);
+        given.take(MAX_VALUE_NODES.saturating_add(1)).collect()
+    }
+
+    /// Whether the file moves `variable` on: it changes it to a value made
+    /// from the one it has, with `+=` or `++`, or as in `next = next + 1`, in
+    /// code that can run again while the variable lives.
+    pub(crate) fn is_built_up(&self, variable: VariableIndex, source: &[u8]) -> bool {
+        let moved_on = self.moved_on.get_or_init(|| {
+            let is_moved = |variable: &VariableIndex| {
+                let mut changes = self.changes_to(*variable);
+                changes.any(|change| self.moves_on(change, *variable, source))
+            };
+            self.changes.keys().copied().filter(is_moved).collect()
+        });
+        moved_on.contains(&variable)
+    }
+
+    /// Whether `value` is one that the file gives a variable to move it on,
+    /// as in `next = (next + 1) % count`.
+    pub(crate) fn is_step(&self, value: Node<'_>, source: &[u8]) -> bool {
+        let Some(index) = self.names.assigned_by.get(&value.id()) else {
+            return false;
+        };
+        let variable = self.assigned.get(index.0).copied().flatten();
+        let assignment = self.names.assignments.get(index.0);
+        assignment
+            .zip(variable)
+            .is_some_and(|(assignment, variable)| self.moves_on(assignment, variable, source))
+    }
+
+    /// Whether `used` reads `variable` in code that moves it on.
+    pub(crate) fn is_in_step(
+        &self,
+        variable: VariableIndex,
+        used: Node<'_>,
+        source: &[u8],
+    ) -> bool {
+        let place = used.start_byte();
+        self.is_built_up(variable, source)
+            && self
+                .changes_to(variable)
+                .filter(|change| (change.target.start_byte()..change.end).contains(&place))
+                .any(|change| self.moves_on(change, variable, source))
+    }
+
+    /// What the file gives `variable`, with what `+=` and the like add to it.
+    /// `None` when the file changes it with none of these, nor with `++`. Of
+    /// many, it gives one more than a value can have parts.
+    pub(crate) fn put_together(&self, variable: VariableIndex) -> Option<Vec<Node<'tree>>> {
+        if !self
+            .changes_to(variable)
+            .any(|change| change.value.is_none())
+        {
+            return None;
+        }
+        let changes = self.changes_to(variable);
+        let given = changes.filter_map(|change| change.value.or(change.added));
+        let initializer = self.declared(variable)?.initializer;
+        let given = initializer.into_iter().chain(given);
+        Some(given.take(MAX_VALUE_NODES.saturating_add(1)).collect())
+    }
+
+    /// The assignments that change `variable`.
+    fn changes_to(&self, variable: VariableIndex) -> impl Iterator<Item = &Assignment<'tree>> {
+        let changes = self.changes.get(&variable).into_iter().flatten();
+        changes.filter_map(|index| self.names.assignments.get(index.0))
+    }
+
+    /// Whether `change`, an assignment to `variable`, makes a value from the
+    /// one it replaces, and can do so again while the variable lives. One
+    /// that runs once leaves a value as fixed as the one before.
+    fn moves_on(&self, change: &Assignment<'tree>, variable: VariableIndex, source: &[u8]) -> bool {
+        *change.moves_on.get_or_init(|| {
+            let is_repeated = self.can_repeat(change.target, variable);
+            let Some(value) = change.value.filter(|_| is_repeated) else {
+                return is_repeated;
+            };
+            let name = text(change.target, source);
+            self.is_made_from(value, |part| match part.kind() {
+                "identifier" => match self.variable(part) {
+                    Some(meant) => meant == variable,
+                    None => change.reads_itself && text(part, source) == name,
+                },
+                "field_access" => {
+                    let field = part.child_by_field_name("field");
+                    (change.reads_itself || is_on_this(part))
+                        && field.is_some_and(|field| text(field, source) == name)
+                }
+                _ => false,
+            })
+        })
+    }
+
+    /// Whether the code at `node` can run again while `variable` lives: in a
+    /// loop, a method or a lambda that does not declare it, or in what sets up
+    /// each object of a type. A `static` field lives as long as the program.
+    fn can_repeat(&self, node: Node<'_>, variable: VariableIndex) -> bool {
+        let code = self.names.repeats.around(node.start_byte());
+        let declared = self.declared(variable);
+        code.zip(declared).is_some_and(|(code, declared)| {
+            self.is_static(variable) || !code.contains(&declared.declared.start_byte())
+        })
+    }
+
+    /// Whether an operator makes `value`, or a branch of it, from something
+    /// that `is_it` takes, also by way of other names.
+    fn is_made_from(&self, value: Node<'tree>, is_it: impl Fn(Node<'tree>) -> bool) -> bool {
+        // Each with whether an operator uses it.
+        let mut pending = vec![(value, false)];
+        let mut names = Vec::new();
+        let mut left = MAX_JUMP_SEARCH;
+        loop {
+            let Some((node, is_used)) = pending.pop() else {
+                let Some((name, is_used)) = names.pop() else {
+                    return false;
+                };
+                // Each of many values can come from the same names.
+                left = left.min(MAX_VALUE_NODES);
+                let mut changes = self.changes_to(name).take(left);
+                let is_used = is_used || changes.any(|change| change.value.is_none());
+                let values = self.changes_to(name).filter_map(|change| change.value);
+                let initializer = self.declared(name).and_then(|name| name.initializer);
+                let values = initializer.into_iter().chain(values).take(left);
+                pending.extend(values.map(|value| (value, is_used)));
+                continue;
+            };
+            let Some(rest) = left.checked_sub(1) else {
+                return false;
+            };
+            left = rest;
+            let node = unwrapped(node);
+            let (parts, is_used): (&[&str], bool) = match node.kind() {
+                "binary_expression" => (&["left", "right"], true),
+                "unary_expression" => (&["operand"], true),
+                "ternary_expression" => (&["consequence", "alternative"], is_used),
+                _ if is_it(node) => {
+                    if is_used {
+                        return true;
+                    }
+                    continue;
+                }
+                "identifier" => {
+                    names.extend(self.variable(node).map(|name| (name, is_used)));
+                    continue;
+                }
+                _ => continue,
+            };
+            let parts = parts
+                .iter()
+                .filter_map(|part| node.child_by_field_name(part));
+            pending.extend(parts.map(|part| (part, is_used)));
+        }
+    }
+
+    /// Whether the file gives `variable` a value anywhere but where it is
+    /// declared.
+    pub(crate) fn is_changed(&self, variable: VariableIndex) -> bool {
+        self.changes.contains_key(&variable)
     }
 
     /// Every variable the file declares, in the order of the file.
@@ -1654,8 +1957,10 @@ impl<'tree> Resolved<'tree> {
                     return None;
                 }
                 let mut values = Vec::with_capacity(places);
-                if !self.initializer_replaced(declared, changes, used) {
-                    values.extend(declared.initializer);
+                if let Some(initializer) = declared.initializer
+                    && !self.initializer_replaced(declared, changes, used)
+                {
+                    values.push(initializer);
                 }
                 for index in changes {
                     values.push(self.names.assignments.get(index.0)?.value?);
@@ -1975,6 +2280,31 @@ impl<'tree> Resolved<'tree> {
             .fields
             .get(&((*owner)?, text(field, source)))
             .copied()
+    }
+
+    /// The type body that `this`, written at `place`, stands for an object
+    /// of, or `Outer.this` with `outer` as the name before its dot. With it,
+    /// the name of the type, when it has one.
+    pub(crate) fn body_of_this(
+        &self,
+        place: usize,
+        outer: Option<&str>,
+    ) -> Option<(Range<usize>, Option<&str>)> {
+        let bodies = self.names.bodies.iter();
+        bodies
+            .filter(|(body, _)| body.contains(&place))
+            .map(|(body, owner)| {
+                let ty = owner.and_then(|owner| self.names.types.get(owner.0));
+                (body, ty.map(|ty| ty.name.as_str()))
+            })
+            .filter(|(_, name)| outer.is_none_or(|outer| *name == Some(outer)))
+            .max_by_key(|(body, _)| body.start)
+            .map(|(body, name)| (body.clone(), name))
+    }
+
+    /// The part `name` of the record with the body `body`.
+    pub(crate) fn component(&self, body: &Range<usize>, name: String) -> Option<VariableIndex> {
+        self.names.components.get(&(body.end, name)).copied()
     }
 
     /// The local `value` is the one value of, when it is given to one.

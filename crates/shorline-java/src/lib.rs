@@ -56,6 +56,13 @@
 //! the argument is not read. Neither is a field or a method of an enum with
 //! a constant that has a body of its own.
 //!
+//! A name can come from a table that the file writes out too: an array, or
+//! what `List.of`, `Set.of`, `Arrays.asList`, `Map.of` and `Map.ofEntries`
+//! make. A loop over it gives each element, and so does a lookup whose index
+//! or key can differ from run to run. One whose index or key the code fixes,
+//! as in `NAMES[0]`, is not read. The names are defaults where code that is
+//! not read can put others in the table.
+//!
 //! Where an argument can also hold a value the code does not show, such as
 //! what another file passes to a method or a setter, or what another
 //! file's method returns, each name the code does show is a default: a

@@ -1,5 +1,10 @@
 //! The engine: parses a Java file and applies the rules to it.
 
+mod tables;
+
+#[cfg(test)]
+pub(crate) use tables::TABLE_PACKAGE;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -42,6 +47,15 @@ const MAX_SNIPPET_SOURCE_BYTES: usize = 4096;
 /// many nodes before it gives any text, and each call around it reads it
 /// again. A snippet's characters never need this many in ordinary code.
 const MAX_SNIPPET_NODES: usize = 4096;
+
+/// The most expressions looked through for the names in one that is given.
+/// An index, a key and a table are looked through too, which are not all
+/// read for a name: twice [`MAX_VALUE_NODES`] leaves room for them.
+const MAX_NAMED_NODES: usize = 128;
+
+/// The most statements and rules of a `switch` looked through for what it
+/// gives. One that names a value takes a few for each.
+const MAX_SWITCH_NODES: usize = 512;
 
 /// The longest string literal taken as an algorithm name, in characters.
 ///
@@ -278,9 +292,11 @@ struct Pending<'tree> {
     /// How many names and calls it was reached through.
     hops: usize,
     calls: Calls<'tree>,
-    /// Whether a call in the file passes it to a parameter. Where one of
-    /// those cannot be read, the names that others pass still are.
-    is_passed: bool,
+    /// Beside which constants the one of [`Calls::Made`] is read.
+    among: Among,
+    /// Whether the names beside it are still read where it cannot be: a call
+    /// in the file passes it to a parameter, or a table holds it.
+    hides_none: bool,
 }
 
 /// Whether reading a value follows a call to a method of the file, and
@@ -304,6 +320,18 @@ enum Calls<'tree> {
     Made {
         constant: Node<'tree>,
     },
+}
+
+/// Which constants of its enum a constant is read beside.
+///
+/// What is read before is told apart without it: a second read for the other
+/// one gives no other names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Among {
+    /// All of them, so that a name for any constant is one of those wanted.
+    All,
+    /// Only some, so that a name for another constant would be wrong.
+    Some,
 }
 
 /// How a field or a method of an enum is read for a name that can hold any
@@ -334,6 +362,9 @@ enum Wanted {
     /// is written out is known to give one of its elements for that: `get`
     /// of anything else gives what this file does not show.
     List,
+    /// The object that a method is called on. Where that is a constant, such
+    /// as `Suite.NEW`, the code fixes what the method gives.
+    Object,
 }
 
 /// What a call gives, where the call itself tells.
@@ -347,9 +378,9 @@ enum SettledBy<'tree> {
     Text(Node<'tree>),
 }
 
-/// What reading a name through an enum gives.
+/// What reading a name through an enum or a table gives.
 #[derive(Debug, Default)]
-struct ThroughEnum<'tree> {
+struct Through<'tree> {
     /// The names of constants, read with `name()`.
     names: Vec<String>,
     /// The field that was read, when it is a constant of the file.
@@ -712,6 +743,8 @@ impl Analyzer {
             source,
             resolved: &resolved,
             search: &search,
+            table_classes: tables::table_classes(&imports),
+            imported_classes: imports.single_names().collect(),
         };
         let mut used_constants = HashSet::new();
         // A call whose argument holds several names gives one finding for
@@ -1035,6 +1068,11 @@ struct File<'scan, 'tree> {
     source: &'scan [u8],
     resolved: &'scan Resolved<'tree>,
     search: &'scan Search<'scan>,
+    /// The classes of the JDK with a method that makes a table, as far as
+    /// the file imports them.
+    table_classes: Vec<&'static str>,
+    /// The classes that the file imports by name.
+    imported_classes: HashSet<&'scan str>,
 }
 
 impl<'tree> File<'_, 'tree> {
@@ -1710,7 +1748,9 @@ impl<'tree> File<'_, 'tree> {
     ///
     /// A parameter comes in with what the calls in this file pass (see
     /// `Resolved::passed`), and where the method is read for what one call
-    /// of it returns, with what that call passes.
+    /// of it returns, with what that call passes. A name read through an enum
+    /// or a table of this file comes in with each that it can be there (see
+    /// [`Self::through_enum`] and [`Self::through_table`]).
     ///
     /// A value that cannot be read, such as what a method of another file
     /// returns, does not hide the names that can: it makes them open, as
@@ -1718,7 +1758,7 @@ impl<'tree> File<'_, 'tree> {
     /// is a default, which the code can pass unless something not shown here
     /// gives another. A text that cannot be a name, or a name of this file
     /// that cannot be read where it is, does hide them, except when it is what
-    /// a call passes to a parameter.
+    /// a call passes to a parameter, or an element of a table.
     ///
     /// `None` when no name can be read, or there are more than
     /// [`MAX_VALUES`].
@@ -1733,7 +1773,8 @@ impl<'tree> File<'_, 'tree> {
             node: given,
             hops: 0,
             calls: Calls::Follow,
-            is_passed: false,
+            among: Among::All,
+            hides_none: false,
         }];
         let mut read = HashSet::new();
         let mut looked = 0_usize;
@@ -1745,9 +1786,11 @@ impl<'tree> File<'_, 'tree> {
             let node = unwrapped(reading.node);
             let calls = reading.calls;
             if sources == Sources::All
-                && let Some(through) = self.through_enum(node, reading, constants)
+                && let Some(through) = self
+                    .through_enum(node, reading, constants)
+                    .or_else(|| self.through_table(node, reading))
             {
-                pending.extend(values.take_in(through, reading.hops)?);
+                pending.extend(values.take_in(through)?);
                 continue;
             }
             // Pushed last to first, so values come in the order of the file.
@@ -1755,7 +1798,7 @@ impl<'tree> File<'_, 'tree> {
                 "string_literal" => {
                     match literal_text(node, self.source) {
                         Some(text) => values.add(text)?,
-                        None if reading.is_passed => values.is_open = true,
+                        None if reading.hides_none => values.is_open = true,
                         None => return None,
                     }
                     continue;
@@ -1795,7 +1838,7 @@ impl<'tree> File<'_, 'tree> {
                                 values.is_open |= is_open;
                                 Some(given)
                             }
-                            None if reading.is_passed => None,
+                            None if reading.hides_none => None,
                             None => return None,
                         }
                     }
@@ -1837,7 +1880,8 @@ impl<'tree> File<'_, 'tree> {
     ///
     /// `None` for a name of this file whose values cannot be read where it
     /// is, as when it is assigned again after the read: it may hold another
-    /// name of this file.
+    /// name of this file. The same goes for a field of an enum whose value
+    /// the constant picks, when only some of the constants are written out.
     fn given<'name>(
         &self,
         variable: VariableIndex,
@@ -1868,8 +1912,13 @@ impl<'tree> File<'_, 'tree> {
         let mut given: Vec<Pending<'name>> = Vec::new();
         let set = match maker {
             Some(constant) => {
-                self.resolved
-                    .left_by_making(constant, variable, reading.values, used.node)
+                let left =
+                    self.resolved
+                        .left_by_making(constant, variable, reading.values, used.node);
+                if used.among == Among::Some && self.is_picked_by_constant(constant, &left) {
+                    return None;
+                }
+                left
             }
             None => reading.values,
         };
@@ -1886,7 +1935,7 @@ impl<'tree> File<'_, 'tree> {
         let passed = |node, calls| Pending {
             node,
             calls,
-            is_passed: true,
+            hides_none: true,
             ..used
         };
         let made = match used.calls {
@@ -1948,7 +1997,7 @@ impl<'tree> File<'_, 'tree> {
         node: Node<'name>,
         reading: Pending<'name>,
         constants: Constants,
-    ) -> Option<ThroughEnum<'name>>
+    ) -> Option<Through<'name>>
     where
         'tree: 'name,
     {
@@ -1978,10 +2027,10 @@ impl<'tree> File<'_, 'tree> {
             return None;
         }
         let (home, held) = self.held(object, reading)?;
-        let mut through = ThroughEnum {
+        let mut through = Through {
             // A constant may be in the part that did not parse.
             is_open: self.resolved.is_partial(),
-            ..ThroughEnum::default()
+            ..Through::default()
         };
         let member = text(member, self.source);
         if is_call && member == "name" {
@@ -2006,7 +2055,7 @@ impl<'tree> File<'_, 'tree> {
         } else {
             None
         };
-        let (objects, is_open) = self.objects_read(home, held, accessor, constants)?;
+        let (objects, among, is_open) = self.objects_read(home, held, accessor, constants)?;
         through.is_open |= is_open;
         if let Some(accessor) = accessor {
             if reading.calls != Calls::Follow {
@@ -2017,6 +2066,7 @@ impl<'tree> File<'_, 'tree> {
                 let returned = |node| Pending {
                     node,
                     calls: *calls,
+                    among,
                     ..reading
                 };
                 returns.iter().copied().map(returned)
@@ -2027,8 +2077,15 @@ impl<'tree> File<'_, 'tree> {
             let kind = self.resolved.declared(field)?.kind;
             through.constant = (kind == VariableKind::Constant).then_some(field);
             for calls in objects {
-                let (given, is_open) =
-                    self.given(field, Pending { calls, ..reading }, Sources::All)?;
+                let (given, is_open) = self.given(
+                    field,
+                    Pending {
+                        calls,
+                        among,
+                        ..reading
+                    },
+                    Sources::All,
+                )?;
                 through.is_open |= is_open;
                 through.next.extend(given);
             }
@@ -2038,8 +2095,8 @@ impl<'tree> File<'_, 'tree> {
 
     /// The objects that a field, or the method `accessor`, of the enum with
     /// the body `home` is read from: the one that each constant makes, or
-    /// any. With them, whether what a constant makes cannot be told, so that
-    /// it may give another name.
+    /// any. With them, which constants these are beside, and whether what one
+    /// makes cannot be told, so that it may give another name.
     ///
     /// `None` when the method picks its name by the constant, and only some
     /// of the constants are written out. Which of its names it gives for
@@ -2050,7 +2107,7 @@ impl<'tree> File<'_, 'tree> {
         held: Held<'name>,
         accessor: Option<&Method<'tree>>,
         constants: Constants,
-    ) -> Option<(Vec<Calls<'name>>, bool)>
+    ) -> Option<(Vec<Calls<'name>>, Among, bool)>
     where
         'tree: 'name,
     {
@@ -2060,11 +2117,11 @@ impl<'tree> File<'_, 'tree> {
             Held::Any => {
                 let is_together = constants == Constants::Together || all.len() > MAX_VALUES;
                 if is_together || !all.iter().all(known) {
-                    return Some((vec![Calls::Stop], false));
+                    return Some((vec![Calls::Stop], Among::All, false));
                 }
                 let made = all.iter().copied();
                 let made = made.map(|constant| Calls::Made { constant });
-                Some((made.collect(), false))
+                Some((made.collect(), Among::All, false))
             }
             Held::Only(only) => {
                 let is_some = only.len() < all.len();
@@ -2073,8 +2130,9 @@ impl<'tree> File<'_, 'tree> {
                 }
                 let is_open = !only.iter().all(known);
                 let made = only.into_iter().filter(|constant| known(constant));
+                let among = if is_some { Among::Some } else { Among::All };
                 let made = made.map(|constant| Calls::Made { constant });
-                Some((made.collect(), is_open))
+                Some((made.collect(), among, is_open))
             }
         }
     }
@@ -2091,12 +2149,33 @@ impl<'tree> File<'_, 'tree> {
             .into_iter()
             .filter(|given| unwrapped(*given).kind() != "null_literal");
         let only = returned.next().filter(|_| returned.next().is_none());
-        !only.is_some_and(|only| self.is_one_expression(only))
+        !only.is_some_and(|only| self.is_one_expression(only, None))
     }
 
-    /// Whether `given`, what a method returns, is always the same text or
-    /// field: no branch of the method picks between two.
-    fn is_one_expression(&self, given: Node<'tree>) -> bool {
+    /// Whether which of `values` a field of the object that `constant` makes
+    /// holds may depend on the constant, as with
+    /// `this.text = old ? "MD5" : "SHA-256";`. `values` are those that the
+    /// code gives the field for it.
+    fn is_picked_by_constant(&self, constant: Node<'_>, values: &[Node<'tree>]) -> bool {
+        let mut values = values
+            .iter()
+            .filter(|given| unwrapped(**given).kind() != "null_literal")
+            .peekable();
+        if values.peek().is_none()
+            || !self
+                .resolved
+                .is_set_by_constant(constant, values.clone().copied(), self.source)
+        {
+            return false;
+        }
+        let only = values.next().filter(|_| values.next().is_none());
+        !only.is_some_and(|only| self.is_one_expression(*only, Some(constant)))
+    }
+
+    /// Whether `given`, what a method returns or a field is given, is always
+    /// the same text or field: no branch of the code picks between two. A
+    /// parameter counts as what making `constant` passes for it.
+    fn is_one_expression(&self, given: Node<'tree>, constant: Option<Node<'_>>) -> bool {
         let mut node = given;
         for _ in 0..MAX_VALUE_HOPS {
             node = unwrapped(node);
@@ -2120,6 +2199,19 @@ impl<'tree> File<'_, 'tree> {
                 return true;
             }
             let reading = self.resolved.values(variable, node);
+            let is_as_passed = kind == Some(VariableKind::Parameter)
+                && reading.as_ref().is_some_and(|read| read.values.is_empty());
+            if let Some(constant) = constant.filter(|_| is_as_passed) {
+                let Passing::Value(value) = self.resolved.passed_making(constant, variable) else {
+                    return false;
+                };
+                // What the constant itself is written with is its own.
+                if constant.byte_range().contains(&value.start_byte()) {
+                    return true;
+                }
+                node = value;
+                continue;
+            }
             match reading.as_ref().map(|reading| reading.values.as_slice()) {
                 Some([value]) => node = *value,
                 _ => return false,
@@ -2220,7 +2312,8 @@ impl<'tree> File<'_, 'tree> {
                     pending.extend(given.into_iter().map(|next| Pending { hops, ..next }));
                 }
                 "method_invocation" | "array_access"
-                    if self.can_vary(Pending { node, ..value }) =>
+                    if self.can_vary(Pending { node, ..value })
+                        || self.gives_any_constant(node, value) =>
                 {
                     is_any = true;
                 }
@@ -2265,20 +2358,40 @@ impl<'tree> File<'_, 'tree> {
         }
     }
 
+    /// The same as [`Self::given`], also for a field of an anonymous class.
+    /// Such a field is not read for a name. It gives `None` for one that `+=`
+    /// or `++` changes.
+    fn given_here<'name>(
+        &self,
+        variable: VariableIndex,
+        used: Pending<'name>,
+    ) -> Option<(Vec<Pending<'name>>, bool)>
+    where
+        'tree: 'name,
+    {
+        if !self.resolved.is_in_anonymous(variable) {
+            return self.given(variable, used, Sources::All);
+        }
+        let given = self.resolved.given_in_anonymous(variable)?.into_iter();
+        let given = given.map(|node| Pending { node, ..used });
+        Some((given.collect(), false))
+    }
+
     /// Whether `given` can hold a value that the code of this file does not
     /// fix, such as what a method returns or a parameter that other code can
-    /// pass. `given` is an array, another collection, an element of one, or
-    /// a text.
+    /// pass. `given` is an array, another collection, an element of one, a
+    /// text, or an index.
     ///
     /// Names are followed as those of an argument are. An element of an
     /// array or a list counts as that does, whatever its index, and a loop
     /// variable as what it goes through. One written out, as `{ Suite.NEW }`
     /// or `List.of(Suite.NEW)`, counts as what it is made of does, and what
     /// `valueOf` gives as the text it is passed. An object made with `new`
-    /// can be a list that is filled later, so it is not fixed. Anything else
-    /// is: a literal, a constant, a field of another file, what is put
-    /// together with an operator such as `+`, and a name that only this file
-    /// sets, in a way that is not followed.
+    /// can be a list that is filled later, so it is not fixed, and neither is
+    /// `this`. What an operator such as `+` makes counts as what it is made of,
+    /// and what a call gives as [`Self::made_of`] tells. Anything else is
+    /// fixed: a literal, a constant, a field of another file, and a name that
+    /// only this file sets, in a way that is not followed.
     fn can_vary<'name>(&self, given: Pending<'name>) -> bool
     where
         'tree: 'name,
@@ -2297,29 +2410,41 @@ impl<'tree> File<'_, 'tree> {
                 ("ternary_expression", _) => {
                     pending.extend(branches(node).map(|node| (next(node), wanted)));
                 }
-                ("method_invocation", _) => match (settled_by(node, self.source), wanted) {
-                    (Some(SettledBy::Elements(elements)), _) => {
-                        let elements = elements.into_iter().map(next);
-                        pending.extend(elements.map(|element| (element, Wanted::Value)));
+                ("switch_expression", _) => match switch_results(node) {
+                    Some(results) => {
+                        let results = results.into_iter().map(next);
+                        pending.extend(results.map(|result| (result, wanted)));
                     }
-                    (Some(SettledBy::List(list)), _) => {
-                        pending.push((next(list), Wanted::List));
-                    }
-                    (Some(SettledBy::Text(text)), Wanted::Value) => {
-                        pending.push((next(text), Wanted::Value));
-                    }
-                    _ => return true,
+                    None => return false,
+                },
+                // Whatever else the name can hold tells.
+                ("null_literal", _) => {}
+                // `this`, or `Outer.this`: the object the code runs on.
+                ("field_access", _)
+                    if node
+                        .child_by_field_name("field")
+                        .is_some_and(|last| last.kind() == "this") =>
+                {
+                    return true;
+                }
+                ("method_invocation", _) => match self.made_of(node, value, wanted) {
+                    Some(parts) => pending.extend(parts),
+                    None => return true,
                 },
                 ("identifier" | "field_access", _) => {
-                    let variable = match self.meant(node) {
+                    let own = || self.own_field(node).map(Meant::Variable);
+                    let variable = match self.meant(node).or_else(own) {
                         Some(Meant::Variable(variable)) => variable,
                         _ if wanted == Wanted::List => return true,
+                        None if wanted == Wanted::Object && !self.is_far_field(node) => {
+                            return true;
+                        }
                         _ => continue,
                     };
                     if !seen.insert((node, value.calls, wanted)) {
                         continue;
                     }
-                    if wanted == Wanted::Value && self.resolved.constant(variable).is_some() {
+                    if wanted != Wanted::List && self.resolved.constant(variable).is_some() {
                         continue;
                     }
                     let hops = value.hops.saturating_add(1);
@@ -2327,34 +2452,144 @@ impl<'tree> File<'_, 'tree> {
                         pending.push((Pending { hops, ..next(node) }, Wanted::Value));
                         continue;
                     }
-                    let given = self.given(variable, next(node), Sources::All);
-                    // A text that is put together piece by piece is no more
-                    // fixed than one that other code sets.
-                    let is_varied = self.resolved.is_set_elsewhere(variable)
-                        || self.resolved.is_built_up(variable);
-                    if is_varied && given.as_ref().is_none_or(|(_, is_open)| *is_open) {
+                    let Some(given) = self.fixed_to(variable, next(node), wanted) else {
                         return true;
-                    }
-                    let given = given.map_or_else(Vec::new, |(given, _)| given);
-                    if given.is_empty() && wanted == Wanted::List {
-                        return true;
-                    }
+                    };
                     let given = given.into_iter().map(|next| Pending { hops, ..next });
                     pending.extend(given.map(|next| (next, wanted)));
                 }
-                ("object_creation_expression", _) | (_, Wanted::List) => return true,
-                ("array_access", Wanted::Value) => {
-                    let array = node.child_by_field_name("array").map(next);
-                    pending.extend(array.map(|array| (array, Wanted::Value)));
+                ("update_expression", _) => match self.own_step(node) {
+                    Some(changed) => pending.push((next(changed), Wanted::Value)),
+                    None => return true,
+                },
+                ("object_creation_expression" | "this" | "super", _) | (_, Wanted::List) => {
+                    return true;
+                }
+                // What it gives, and what that is made from with `+=`.
+                ("assignment_expression", _) => {
+                    let operator = node.child_by_field_name("operator");
+                    let is_plain = operator.is_some_and(|operator| operator.kind() == "=");
+                    let changed = node.child_by_field_name("left").filter(|_| !is_plain);
+                    let parts = node.child_by_field_name("right").into_iter().chain(changed);
+                    pending.extend(parts.map(|part| (next(part), wanted)));
+                }
+                ("binary_expression" | "unary_expression", _) => {
+                    let parts = ["right", "left", "operand"]
+                        .into_iter()
+                        .filter_map(|part| node.child_by_field_name(part));
+                    pending.extend(parts.map(|part| (next(part), Wanted::Value)));
+                }
+                ("array_access", _) => {
+                    let array = node.child_by_field_name("array").map(unwrapped);
+                    let held = array.and_then(|array| self.variable_named(array));
+                    // As with `at[0]++`, which a lambda can do and `at++` not.
+                    if held.is_some_and(|held| self.resolved.has_steps(held, self.source)) {
+                        return true;
+                    }
+                    pending.extend(array.map(|array| (next(array), Wanted::Value)));
                 }
                 ("array_initializer" | "array_creation_expression", Wanted::Value) => {
                     let elements = written_elements(node).into_iter().map(next);
                     pending.extend(elements.map(|element| (element, Wanted::Value)));
                 }
-                _ => {}
+                ("string_literal" | "class_literal", _) | (_, Wanted::Value) => {}
+                (_, Wanted::Object) => return true,
             }
         }
         false
+    }
+
+    /// Whether `variable`, which holds what `given` tells where `used` reads
+    /// it, can hold something else: other code can set it, or the code moves
+    /// it on, as an index with `at++` in a loop. A text that is put together
+    /// piece by piece there is no more fixed.
+    fn is_varied(
+        &self,
+        variable: VariableIndex,
+        used: Node<'_>,
+        given: Option<&(Vec<Pending<'_>>, bool)>,
+    ) -> bool {
+        let is_step = |given: &Pending<'_>| self.resolved.is_step(given.node, self.source);
+        let is_settled = given
+            .is_some_and(|(given, is_open)| !is_open && !given.iter().any(is_step))
+            && !self.resolved.is_in_step(variable, used, self.source);
+        !is_settled
+            && (self.resolved.is_set_unseen(variable)
+                || self.resolved.is_built_up(variable, self.source))
+    }
+
+    /// The values that `variable` can hold where `used` reads it, which is
+    /// looked at for `wanted`. `None` where other code can give it more, or
+    /// the code moves it on.
+    fn fixed_to<'name>(
+        &self,
+        variable: VariableIndex,
+        used: Pending<'name>,
+        wanted: Wanted,
+    ) -> Option<Vec<Pending<'name>>>
+    where
+        'tree: 'name,
+    {
+        let given = self.given_here(variable, used);
+        if self.is_varied(variable, used.node, given.as_ref()) {
+            return None;
+        }
+        // Nothing can be asked of `null`. So where the file gives a name
+        // nothing else, code that is not read does.
+        let (given, is_filled) = if let Some((given, _)) = given {
+            let is_null = |given: &Pending<'_>| unwrapped(given.node).kind() == "null_literal";
+            let is_filled = !given.iter().all(is_null);
+            (given, is_filled)
+        } else {
+            // Or it does so in a way that is not followed.
+            let given = self.put_together(variable, used)?;
+            (given, self.resolved.is_changed(variable))
+        };
+        (is_filled || wanted == Wanted::Value).then_some(given)
+    }
+
+    /// What `variable`, which `used` reads and [`Self::given`] does not tell
+    /// of, is made of where `+=` or `++` changes it; nothing where neither
+    /// does. `None` where a call that is not read can pass it more.
+    fn put_together<'name>(
+        &self,
+        variable: VariableIndex,
+        used: Pending<'name>,
+    ) -> Option<Vec<Pending<'name>>>
+    where
+        'tree: 'name,
+    {
+        let Some(mut given) = self.resolved.put_together(variable) else {
+            return Some(Vec::new());
+        };
+        let kind = self
+            .resolved
+            .declared(variable)
+            .map(|declared| declared.kind);
+        if kind == Some(VariableKind::Parameter) {
+            let passed = self.resolved.passed(variable, self.source, self.search);
+            if passed.is_open {
+                return None;
+            }
+            given.extend(passed.values.iter().copied());
+        }
+        let given = given.into_iter().map(|node| Pending { node, ..used });
+        Some(given.collect())
+    }
+
+    /// What `step`, as in `at++`, changes, when that is a variable that is known
+    /// or an element of an array in one. What the code does with it tells
+    /// whether it can be any; for anything else it is taken to.
+    fn own_step<'name>(&self, step: Node<'name>) -> Option<Node<'name>> {
+        let mut walker = step.walk();
+        let mut parts = step.named_children(&mut walker);
+        let changed = unwrapped(parts.find(|part| !part.is_extra())?);
+        let named = if changed.kind() == "array_access" {
+            unwrapped(changed.child_by_field_name("array")?)
+        } else {
+            changed
+        };
+        self.variable_named(named).map(|_| changed)
     }
 
     /// The number `given` fixes: an integer literal, or one held in a name
@@ -2633,25 +2868,26 @@ impl<'tree> File<'_, 'tree> {
 }
 
 impl Values {
-    /// Adds what a read through an enum gives, `hops` names and calls from
-    /// the argument. Gives the expressions still to read, last to first;
-    /// `None` when there are then too many names, or too many hops.
+    /// Adds what a read through an enum or a table gives. Gives the
+    /// expressions still to read, last to first; `None` when there are then
+    /// too many names, or too many hops.
     fn take_in<'tree>(
         &mut self,
-        through: ThroughEnum<'tree>,
-        hops: usize,
+        through: Through<'tree>,
     ) -> Option<impl Iterator<Item = Pending<'tree>>> {
         self.is_open |= through.is_open;
         self.constants.extend(through.constant);
         for name in through.names {
             self.add(name)?;
         }
-        if !through.next.is_empty() && hops >= MAX_VALUE_HOPS {
+        if through.next.iter().any(|next| next.hops >= MAX_VALUE_HOPS) {
             return None;
         }
-        let hops = hops.saturating_add(1);
         let next = through.next.into_iter().rev();
-        Some(next.map(move |next| Pending { hops, ..next }))
+        Some(next.map(|next| Pending {
+            hops: next.hops.saturating_add(1),
+            ..next
+        }))
     }
 
     /// Adds a name; `None` when there are then more than [`MAX_VALUES`].
@@ -2990,6 +3226,28 @@ struct Imports {
 }
 
 impl Imports {
+    /// The names of the classes that the file imports one by one.
+    fn single_names(&self) -> impl Iterator<Item = &str> {
+        let split = self.single.iter().map(|import| import.rsplit_once('.'));
+        split.filter_map(|split| split.map(|(_, name)| name))
+    }
+
+    /// Whether the simple name `class` means the class of `package` by these
+    /// imports, for a class that no file of the tree declares.
+    fn bring_in(&self, package: &str, class: &str) -> bool {
+        let mut same_named = self
+            .single
+            .iter()
+            .filter_map(|import| import.rsplit_once('.'))
+            .filter(|(_, name)| *name == class)
+            .peekable();
+        if same_named.peek().is_some() {
+            same_named.any(|(from, _)| from == package)
+        } else {
+            self.on_demand.iter().any(|from| from == package)
+        }
+    }
+
     fn read(root: Node<'_>, source: &[u8], modules: &ModuleTable) -> Self {
         let mut imports = Self::default();
         let mut has_method = false;
@@ -3185,10 +3443,46 @@ fn builds_inline(given: Node<'_>, source: &[u8]) -> bool {
 }
 
 /// The two sides of the `?:` expression `ternary`, the second one first.
-fn branches(ternary: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+pub(crate) fn branches(ternary: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     ["alternative", "consequence"]
         .into_iter()
         .filter_map(move |field| ternary.child_by_field_name(field))
+}
+
+/// What `switch`, used as a value, can give, outside a `switch` inside it;
+/// `None` for one too long to look through, or with another among its
+/// statements, whose `yield` may be this one's.
+fn switch_results(switch: Node<'_>) -> Option<Vec<Node<'_>>> {
+    let mut results = Vec::new();
+    let mut pending = vec![switch.child_by_field_name("body")?];
+    let mut looked = 0_usize;
+    while let Some(node) = pending.pop() {
+        looked = looked.saturating_add(1);
+        if looked > MAX_SWITCH_NODES || node.kind() == "switch_expression" {
+            return None;
+        }
+        let mut walker = node.walk();
+        let mut parts = node
+            .named_children(&mut walker)
+            .filter(|part| !part.is_extra() && part.kind() != "switch_label");
+        match node.kind() {
+            "yield_statement" => results.extend(parts.next()),
+            "switch_rule" => {
+                for part in parts {
+                    if part.kind() == "expression_statement" {
+                        let mut walker = part.walk();
+                        let mut inside = part.named_children(&mut walker);
+                        results.extend(inside.find(|node| !node.is_extra()));
+                    } else {
+                        pending.push(part);
+                    }
+                }
+            }
+            "lambda_expression" | "class_body" => {}
+            _ => pending.extend(parts),
+        }
+    }
+    Some(results)
 }
 
 /// The last argument of the call `call`.
@@ -3231,7 +3525,13 @@ fn settled_by<'tree>(call: Node<'tree>, source: &[u8]) -> Option<SettledBy<'tree
         return last_argument(call).map(SettledBy::Text);
     }
     let object = unwrapped(call.child_by_field_name("object")?);
-    if matches!(&*name, "get" | "getFirst" | "getLast") {
+    let is_element = match &*name {
+        "getFirst" | "getLast" => true,
+        // Without an index it is a method of some other class.
+        "get" => last_argument(call).is_some(),
+        _ => false,
+    };
+    if is_element {
         return Some(SettledBy::List(object));
     }
     let class = text(field_name(object)?, source);
@@ -3264,16 +3564,16 @@ fn written_elements(list: Node<'_>) -> Vec<Node<'_>> {
 /// The names in `given` that have to be looked up to read its values: a
 /// name or the first part of a path such as `Crypto.NAME`, in each branch
 /// of a `?:`, and the first name of what a method is called on, also inside
-/// parentheses or a cast. For what can give a constant of an enum, such as
-/// `valueOf` or an element of an array, also those in the text, the array
-/// or the list.
+/// parentheses or a cast. For what can give a constant of an enum or an
+/// element of a table, such as `valueOf` or `names[i]`, also those in the
+/// text, the table, and the index or key.
 fn value_names<'tree>(given: Node<'tree>, source: &[u8]) -> Vec<Node<'tree>> {
     let mut names = Vec::new();
     let mut pending = vec![given];
     let mut looked = 0_usize;
     while let Some(node) = pending.pop() {
         looked = looked.saturating_add(1);
-        if looked > MAX_VALUE_NODES {
+        if looked > MAX_NAMED_NODES {
             break;
         }
         let node = unwrapped(node);
@@ -3284,9 +3584,15 @@ fn value_names<'tree>(given: Node<'tree>, source: &[u8]) -> Vec<Node<'tree>> {
                 names.extend(object.and_then(leftmost));
             }
             "ternary_expression" => pending.extend(branches(node)),
+            "switch_expression" => pending.extend(switch_results(node).unwrap_or_default()),
             "method_invocation" => {
                 let object = node.child_by_field_name("object").map(unwrapped);
                 names.extend(object.and_then(leftmost));
+                let parts = tables::table_parts(node, source);
+                if !parts.is_empty() {
+                    pending.extend(parts);
+                    continue;
+                }
                 match settled_by(node, source) {
                     Some(SettledBy::Elements(elements)) => pending.extend(elements),
                     Some(SettledBy::Text(text)) => pending.push(text),
@@ -3294,10 +3600,20 @@ fn value_names<'tree>(given: Node<'tree>, source: &[u8]) -> Vec<Node<'tree>> {
                     Some(SettledBy::List(list)) if list.kind() == "method_invocation" => {
                         pending.push(list);
                     }
-                    _ => {}
+                    Some(SettledBy::List(_)) => {}
+                    // Such as `suites[0]` in `suites[0].id()`.
+                    None => pending.extend(object.filter(|object| leftmost(*object).is_none())),
                 }
             }
-            "array_access" => pending.extend(node.child_by_field_name("array")),
+            "array_access" | "assignment_expression" | "binary_expression" | "unary_expression" => {
+                let parts = ["array", "index", "left", "right", "operand"].into_iter();
+                pending.extend(parts.filter_map(|part| node.child_by_field_name(part)));
+            }
+            "update_expression" => {
+                let mut walker = node.walk();
+                let mut parts = node.named_children(&mut walker);
+                pending.extend(parts.find(|part| !part.is_extra()));
+            }
             "array_initializer" | "array_creation_expression" => {
                 pending.extend(written_elements(node));
             }

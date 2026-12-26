@@ -99,7 +99,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_table_has_each_jdk_package_the_rules_name_and_no_other() {
+    fn the_shipped_table_has_each_jdk_package_that_is_read_and_no_other() {
         let modules = ModuleTable::parse(crate::MODULES).unwrap();
         let rules = crate::rules::parse(crate::RULES).unwrap();
         let named: BTreeSet<&str> = rules
@@ -107,6 +107,7 @@ mod tests {
             .flat_map(|rule| &rule.classes)
             .map(|class| class.package.as_str())
             .filter(|package| package.starts_with("java.") || package.starts_with("javax."))
+            .chain([crate::analyzer::TABLE_PACKAGE])
             .collect();
 
         // Every such package is in `java.base` so far. A rule for a class
