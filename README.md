@@ -2,9 +2,9 @@
 
 Fast scanner that finds quantum-vulnerable cryptography in Java code, lists the crypto libraries that Maven and Gradle builds declare, and writes a CycloneDX CBOM. It reads source files as they are, so there is nothing to build first.
 
-**Status:** 0.2 covers Java source and Maven and Gradle build files; [What it finds](#what-it-finds) and [Limits](#limits) have the details. Options and output can change in any 0.x release, so pin the version you use in CI.
+**Status:** 0.3 covers Java source and Maven and Gradle build files; [What it finds](#what-it-finds) and [Limits](#limits) have the details. Options and output can change in any 0.x release, so pin the version you use in CI.
 
-**Accuracy:** in three projects held back for testing, all 36 alerts outside test code were correct; 31 if weak keys whose size Shorline cannot read are counted as wrong. That is at 0.1.0-rc.5, after fixes that were tried on the same projects, and the checking was automated. The [accuracy page](https://github.com/userepo/shorline/blob/main/accuracy/README.md) has the method, the results and what Shorline misses.
+**Accuracy:** in three projects held back for testing, all 36 alerts outside test code were correct; 31 if weak keys whose size Shorline cannot read are counted as wrong. That is at 0.1.0-rc.5, after fixes that were tried on the same projects, and the checking was automated. At 0.3.0-rc.1, in three projects no version had seen, all 35 were correct. The [accuracy page](https://github.com/userepo/shorline/blob/main/accuracy/README.md) has the method, the results and what Shorline misses.
 
 ## Install
 
@@ -137,7 +137,7 @@ permissions:
   contents: read
 steps:
   - uses: actions/checkout@v7
-  - uses: userepo/shorline@v0.2.0
+  - uses: userepo/shorline@v0.3.0
     with:
       fail-on: weak-now
 ```
@@ -163,7 +163,7 @@ steps:
 To keep the CBOM, upload it as an artifact:
 
 ```yaml
-  - uses: userepo/shorline@v0.2.0
+  - uses: userepo/shorline@v0.3.0
     id: shorline
   - uses: actions/upload-artifact@v7
     with:
@@ -187,7 +187,7 @@ permissions:
   contents: read
 steps:
   - uses: actions/checkout@v7
-  - uses: userepo/shorline@v0.2.0
+  - uses: userepo/shorline@v0.3.0
     with:
       code-scanning: true
 ```
@@ -274,7 +274,7 @@ Argon2, scrypt and bcrypt are `fine`. PBKDF1, the derivation of PKCS #12 and Ope
 
 - `shorline scan` walks a directory, skipping hidden files and what `.gitignore` excludes. It prints a table, writes a CycloneDX 1.6 CBOM in JSON and a SARIF file for GitHub code scanning, and can fail a build.
 - In Java source, it finds the calls that pick an algorithm by name: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`, `KeyFactory`, `SecretKeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator`, `KEM` and `KDF`, and curves chosen with `new ECGenParameterSpec(...)`.
-- It finds BouncyCastle's own classes: engines, key wraps, integrated encryption, modes, paddings, signers, key agreement, KEMs, key pair generators, key derivation and password hashing, MACs, digests, those of `DigestFactory` included, and named curves, and the `JcaContentSignerBuilder` that builds the signer of a certificate, a CRL or a CMS message. An engine, signer, digest or MAC built inline as an argument of the class that uses it counts as one use: `new GCMBlockCipher(new AESEngine())` is AES in GCM, and `new PKCS5S2ParametersGenerator(new SHA256Digest())` is `PBKDF2-HMAC-SHA256`.
+- It finds BouncyCastle's own classes: engines, key wraps, integrated encryption, modes, paddings, signers, key agreement, KEMs, key pair generators, key derivation and password hashing, the MACs `HMac`, `CMac`, `GMac` and `Poly1305`, digests, those of `DigestFactory` included, and named curves, and the `JcaContentSignerBuilder` that builds the signer of a certificate, a CRL or a CMS message. An engine, signer, digest or MAC built inline as an argument of the class that uses it counts as one use: `new GCMBlockCipher(new AESEngine())` is AES in GCM, and `new PKCS5S2ParametersGenerator(new SHA256Digest())` is `PBKDF2-HMAC-SHA256`.
 - A class counts when the file writes its full name or imports it: by name, with its package, as in `import javax.crypto.*;`, or with its module, as in `import module java.base;` or `import module java.se;`. A Java 25 file with no class around its methods has `java.base` without an import. Where a `Mac.java` in the same directory and package declares a `Mac`, that is the class meant, unless the file imports the JDK's by name.
 - It reads a name written as a literal, or held in a constant, a local variable, a parameter or a field of the same file.
 - It reads a constant that another file of the scanned tree declares: a `static final String`, or a field of an interface, whose value is a literal or another such constant. A call can name it with its class, as in `Algorithms.SEAL`, through a static import, or by its name alone in a class that inherits it. When a name could mean two declarations with different values, Shorline picks neither, and the algorithm is `unknown`. The constant is still listed on its own, where it is declared.
@@ -340,6 +340,11 @@ Argon2, scrypt and bcrypt are `fine`. PBKDF1, the derivation of PKCS #12 and Ope
 - A BouncyCastle class given a digest that is not built directly as its argument: one held in a variable or a field, as in `Digest d = new SHA1Digest(); new HMac(d);`, picked with `?:`, or passed through a method, such as `DigestFactory.cloneDigest(...)`. The digest is reported where it is built, as a plain hash, and the class without it. So an HMAC or a key-derivation function over SHA-1 gets a `weak-now` alert it should not, and a signature over SHA-1 is reported without its hash.
 - The hash of `new SM2Engine(mode)` where the file does not show that the argument is an `SM2Engine.Mode`, as for a constant imported by its own name, a `var` or a field of another object. SM3 runs there, but the use is reported without a hash, since the argument could be a digest.
 - BouncyCastle classes that take a digest and have no rule, such as `HashSP800DRBG`, `OldHMac` or `GenericSigner`. The digest is reported as a plain hash, so SHA-1 there is `weak-now`, even in the first two, where collisions do no harm.
+- BouncyCastle MAC classes other than `HMac`, `CMac`, `GMac` and `Poly1305`, such as `CBCBlockCipherMac` or `KMAC`. An engine or a digest that Shorline finds, built inline as their argument, is reported on its own, and the MAC is not.
+- BouncyCastle key wraps other than `DESedeWrapEngine` and `RC2WrapEngine`. `AESWrapEngine` is not reported, and `new RFC3394WrapEngine(new AESEngine())` is reported as AES, without the wrap.
+- BouncyCastle modes other than CBC, CTR (`SICBlockCipher`), GCM, GCM-SIV, CCM, EAX, OCB and ChaCha20-Poly1305. With another, such as `CFBBlockCipher` or `OFBBlockCipher`, only the engine is reported: `new CFBBlockCipher(new AESEngine(), 128)` is reported as AES.
+- BouncyCastle key agreement other than DH, MQV, ECDH, ECMQV, SM2, X25519 and X448. SRP and J-PAKE, as in `SRP6Client` and `JPAKEParticipant`, are not reported, though they are quantum-vulnerable.
+- BouncyCastle key pair generators other than those of RSA, DSA, DH, EC, Ed25519, Ed448, X25519, X448, ML-KEM, ML-DSA, SLH-DSA and Streamlined NTRU Prime. `ElGamalKeyPairGenerator` is not reported, though its keys are quantum-vulnerable.
 - BouncyCastle engines other than RSA, ElGamal, AES, DES, Triple DES, RC2, RC4, ChaCha20, Blowfish, CAST5, IDEA, Skipjack, TEA, XTEA and RC5 with a 64-bit block (`RC532Engine`). A mode, padding or MAC given one inline is reported with the algorithm as `unknown`. Given one built elsewhere, nothing is reported.
 - The parts of integrated encryption built from BouncyCastle's classes. `new IESEngine(...)` is reported as ECIES or DHIES, by the key agreement it is given. Given an agreement built elsewhere, only the agreement is reported, where it is built. The KDF, the MAC and the cipher it is given are reported on their own.
 - BouncyCastle's key-derivation classes that take a MAC: `KDFCounterBytesGenerator`, `KDFFeedbackBytesGenerator` and `KDFDoublePipelineIterationBytesGenerator`. Only the MAC is reported.
