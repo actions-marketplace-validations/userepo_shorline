@@ -18,11 +18,12 @@ A sample with no wrong call shows that precision is high. It does not show that 
 | 0.1.0 | Not measured again. A build of the 0.1.0 source reports the same findings in all 14 projects: its CBOM, SARIF and summary files differ from those of 0.1.0-rc.5 only in the version, the serial number and the time |
 | 0.1.1 | Not measured again. It changes only what Shorline says about NIST: the text of 15 rules in the SARIF file, and the `shorline:nist-transition` property of six algorithms in the CBOM. It reports the same findings as 0.1.0 |
 | 0.2.0-rc.1 | Measured again, on code already seen, so its figures stand beside the headline and are not part of it: see [0.2.0-rc.1, measured again](#020-rc1-measured-again) |
-| 0.2.0 | Not measured again. A build of the 0.2.0 source reports the same findings as 0.2.0-rc.1 in all 14 projects: its CBOM, SARIF and summary files differ from those of 0.2.0-rc.1 only in the version, the serial number and the time |
+| 0.2.0 | Not measured again on these projects. A build of the 0.2.0 source reports the same findings as 0.2.0-rc.1 in all 14 projects: its CBOM, SARIF and summary files differ from those of 0.2.0-rc.1 only in the version, the serial number and the time |
+| 0.3.0-rc.1 | Measured on three projects no build had seen, and again on these 14. Its figures stand beside the headline: see [0.3.0-rc.1, measured on unseen code](#030-rc1-measured-on-unseen-code) |
 | Projects | 14, each at its commit in [projects.tsv](projects.tsv) |
 | Calls checked for precision | 408: 164 that alert outside test code, 134 that alert in test code, 110 rated `fine` |
 | Files read for recall | 328 outside test code, holding 380 calls |
-| Every table the script prints | [results.md](results.md), for all four builds and each project, with the SHA-256 of every file it comes from |
+| Every table the script prints | [results.md](results.md), for every build measured and each project, with the SHA-256 of every file it comes from |
 
 ### Precision
 
@@ -37,7 +38,7 @@ Alerts outside test code. In the new projects, the draw took every one.
 | Known: used while Shorline was written | 55 | 55 | 93.5% to 100% | 50 | 1 |
 
 - **Without the defaults,** 34 of 34 are correct in the held-back projects (89.8% to 100%), and 99 of 99 in all new projects (96.3% to 100%).
-- **With keys the source shows to be under 2048 bits counted as wrong,** all new projects have 104 of 109, or 95.4% (89.7% to 98.0%). The five are the Jenkins calls above.
+- **With RSA, DSA and DH keys the source shows to be under 2048 bits counted as wrong,** all new projects have 104 of 109, or 95.4% (89.7% to 98.0%). The five are the Jenkins calls above.
 - **Two of the 10 defaults lack the mark that says so.** Both are in CAS, where Lombok writes the setter that can change the name. One finding in WildFly Elytron has the mark and is no default: in PicketBox mode, the code replaces any name a setter gave.
 - **The first labeler could not settle seven of the 36 at 0.1.0-rc.3.** The second labeler did, so these rest on that one judgment. All are RSA or DH calls in Jenkins, the five above among them. The other two, `Connection` lines 176 and 178, use a key whose size the other side of the exchange picks.
 - **Most `weak-now` alerts are plain digests.** In all new projects, 51 of the 109 alerts are `weak-now`, and 40 of those are MD2, MD5 or SHA-1 used as a plain digest. They are correct by the rules below, and a team may still dismiss some of them, such as a checksum.
@@ -147,6 +148,78 @@ An alert for RSA or ECDSA is no defect in a project: both are normal choices tod
 - **Why calls were not named:** `no-rule` falls from 13 to 6 in the new projects, and from 15 to 12 in the known ones. `parameter` (93 in the new projects) and `other-file` (9) do not change.
 - **The second labeler** checked 49 calls of this build without the first labels, and agreed on all 49.
 
+### 0.3.0-rc.1, measured on unseen code
+
+**In three projects that no build had seen, all 35 alerts checked outside test code are correct, with a 95% interval of 90.1% to 100%.** They are WxJava, Hutool and ShardingSphere, chosen by [a rule written beforehand](#the-unseen-projects). These are all the alerts outside test code in the three projects. They are few, and no person checked the labels.
+
+The 14 projects were measured again too. The changes in 0.3.0 were picked from calls that 0.2.0-rc.1 could not name there, so their figures flatter it. The headline above stays that of 0.1.0-rc.5.
+
+| Item | Value |
+| --- | --- |
+| Builds | `v0.3.0-rc.1` and, for the unseen projects, `v0.2.0` as well: the released Windows binaries, checked against each release's `SHA256SUMS` and build attestation |
+| Alerts, test code included | 534 results in the 14 SARIF files, up from 463 at 0.2.0-rc.1. In the unseen projects, 65, up from 59 at 0.2.0 |
+| Calls checked for precision | 542, 76 of them in the unseen projects. All are labeled correct. The labels of 379 were copied, since nothing about the call changed; 163 were labeled anew |
+
+**It meets [the conditions for 0.3.0](#what-030-has-to-meet):**
+
+| Condition | Result |
+| --- | --- |
+| No new finding is wrong | All 71 are correct: 64 in the 14 projects and 7 in the unseen ones. No mark as a default is off on any of them |
+| The marks and names of calls that do not alert are right too | 52 calls that do not alert were read for `marks.tsv`: 50 new, one whose mark changed and one whose mark could not be told. None has a wrong mark, and the 23 names checked there are right |
+| At least 90% of the alerts in the unseen projects are correct | 35 of 35 |
+| No call loses a name | Four findings of `EC` are gone, three in Keycloak and one in Hutool. Each is now reported with its curve, as `EC-secp256r1` or `EC-sm2p256v1`, which is no loss |
+
+So nothing had to be fixed, and the project kept in reserve, Spring Boot, was not scanned. These projects did show one wrong sentence in the main README, on BouncyCastle's MACs: see the covered APIs below. Correcting that text changes no finding, so it is no fix that sends a build to the reserve project. A rule for the class would be one, so it waits for a later version.
+
+**Precision:**
+
+| Calls | Projects | Checked | Correct | 95% interval |
+| --- | --- | ---: | ---: | --- |
+| **Alert, outside test code** | **Unseen** | 35 | 35 | 90.1% to 100% |
+| Alert, outside test code | Held-back | 44 | 44 | 92.0% to 100% |
+| Alert, outside test code | All new | 138 | 138 | 97.3% to 100% |
+| Alert, outside test code | Known | 55 | 55 | 93.5% to 100% |
+| Alert, in test code | Unseen | 16 | 16 | - |
+| Alert, in test code | All new | 128 | 128 | 97.1% to 100% |
+| Rated `fine`, outside test code | Unseen | 25 | 25 | 86.7% to 100% |
+| Rated `fine`, outside test code | All new | 99 | 99 | 96.3% to 100% |
+| Rated `fine`, outside test code | Known | 23 | 23 | 85.7% to 100% |
+
+"All new" leaves out the unseen projects, here and below. The table leaves out 23 of the 542 calls: 15 alerts in test code of the known projects, and eight in the [groups](#precision-1) `weak-now` and `new`. [results.md](results.md) has them.
+
+- **Six of the 35 alerts in the unseen projects are defaults.** Without them, 29 of 29 are correct (88.3% to 100%). In all new projects, 26 of the 138 are defaults, up from 10 of 109, since 0.3.0 reports more names that other code can change.
+- **Another six of the 35 are plain digests,** MD5 or SHA-1, which a team may dismiss, such as one that places keys on a hash ring. The 35 alerts are at 33 places in the code, since two calls in Hutool give two alerts each.
+- **With RSA, DSA and DH keys the source shows to be under 2048 bits counted as wrong,** all new projects have 133 of 138, or 96.4% (91.8% to 98.4%). The five are the Jenkins calls above. None of the 35 in the unseen projects is shown to use such a key.
+- **In test code, four alerts use such a key:** the one in Jenkins, two in Tomcat and one in Hutool. Counted as wrong, they leave 125 of 128 in all new projects and 15 of 16 in the unseen ones.
+- **Three older marks are still off:** the two in CAS that lack the mark, and the one in WildFly Elytron that is no default. The fourth, in NiFi, is now right.
+- **Details** over all 542 calls checked: 222 right, none wrong, 320 not reported.
+
+**Recall.** In the unseen projects, Shorline finds 86.6% of the calls and names the algorithm of 67.0%, against 62.9% at 0.2.0. It finds less there than in the other new projects:
+
+| Projects | Build | Calls | Found | Share found | 95% interval | Named | Share named | 95% interval |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | --- |
+| **Unseen** | 0.2.0 | 97 | 84 | 86.6% | 76.1% to 94.6% | 61 | 62.9% | 47.7% to 80.4% |
+| **Unseen** | 0.3.0-rc.1 | 97 | 84 | 86.6% | 76.1% to 94.6% | 65 | 67.0% | 52.7% to 81.6% |
+| Held-back | 0.3.0-rc.1 | 96 | 95 | 99.0% | 97.4% to 100% | 70 | 73.1% | 62.4% to 85.3% |
+| First | 0.3.0-rc.1 | 182 | 178 | 97.4% | 93.8% to 100% | 124 | 68.6% | 58.7% to 78.0% |
+| All new, with Tomcat | 0.3.0-rc.1 | 294 | 288 | 97.7% | 95.3% to 99.5% | 206 | 70.2% | 63.1% to 77.4% |
+| Known | 0.3.0-rc.1 | 86 | 74 | 85.1% | 74.4% to 94.6% | 45 | 57.8% | 40.9% to 75.9% |
+
+- **The gain on unseen code is small:** four calls, all in one file of Hutool and all named only by a default. In all new projects, 20 more calls are named than at 0.2.0-rc.1, and 15 of the 206 are named only by a default.
+- **The 13 calls missed in the unseen projects** go through classes and methods Shorline has no rule for: nine in Hutool and four in WxJava. Most look up a curve, hold a cipher's parameters, or use SM3 or SM4 through BouncyCastle's classes.
+- **Covered APIs:** Shorline found 84 of the 86 calls in the unseen projects that go through an API the README of 0.3.0-rc.1 says it reads, and named 65. The two it missed are BouncyCastle's `CBCBlockCipherMac` in Hutool: that README says it finds BouncyCastle's MACs, but it has no rule for this one. In all new projects it found all 288, and named 206.
+- **Why calls found in the unseen projects were not named:** 18 take the name from a parameter or a field, and one goes through the project's own method.
+- **Most of the calls in the unseen projects were listed after Shorline's output for some of them had been seen.** 31 of the 76 files, which hold 73 of the 97 calls, were read after its output for their drawn calls had been seen. And 42 files were read in full only after its output for all their calls had been seen, which added no call: see [Changes after the first scan](#changes-after-the-first-scan).
+- **The second labeler** checked 64 calls of this build without the first labels, and agreed on all 64.
+
+The unseen projects one by one, with the calls named at 0.2.0 beside those at 0.3.0-rc.1:
+
+| Project | Alerts checked | In test code | Rated `fine` | Files read | Calls listed | Found | Named at 0.2.0 | Named |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| WxJava | 17 | 15 | 15 | 30 | 44 | 40 | 39 | 39 |
+| Hutool | 11 | 1 | 4 | 27 | 37 | 28 | 9 | 13 |
+| ShardingSphere | 7 | 0 | 6 | 19 | 16 | 16 | 13 | 13 |
+
 ### Earlier builds
 
 Alerts outside test code, and recall. A later build reports more calls, so its rows are not over the same alerts.
@@ -167,24 +240,26 @@ At 0.1.0-rc.3, the same five Jenkins calls counted as wrong leave 27 of 32, or 8
 | 0.1.0-rc.3 | 40 | 40 |
 | 0.1.0-rc.5 | 47 | 47 |
 | 0.2.0-rc.1 | 49 | 49 |
+| 0.3.0-rc.1 | 64 | 64 |
 
-They also listed the same 42 calls in the 38 files, across all 14 projects, that both read. Some calls are in more than one build's tenth, so the rows must not be added up. The second labels for 0.1.0-rc.5 were made twice, and the second set is the one counted: see [Changes after the first scan](#changes-after-the-first-scan).
+They also listed the same 49 calls in the 46 files, across all 17 projects, that both read. Some calls are in more than one build's tenth, so the rows must not be added up. The second labels for 0.1.0-rc.5 were made twice, and the second set is the one counted: see [Changes after the first scan](#changes-after-the-first-scan).
 
 ### Where each figure comes from
 
-[results.md](results.md) is what `score.py` prints for the labels in this folder and the scans of the four builds, unchanged. The tables above take from it the counts of calls checked and correct with their intervals, and the shares of recall with theirs. The script does not print the other figures. They are counted from the label files and the scans, over the rows whose `build` is `0.1.0-rc.5`, or `0.2.0-rc.1` for the figures of that build:
+[results.md](results.md) is what `score.py` prints for the labels in this folder and the scans of the six builds it names, unchanged. The tables above take from it the counts of calls checked and correct with their intervals, and the shares of recall with theirs. The script does not print the other figures. They are counted from the label files and the scans, over the rows whose `build` is `0.1.0-rc.5`, or the build a later section is about:
 
 | Figure | How it is counted |
 | --- | --- |
 | Places in the code | The distinct paths and lines of a row's calls in `precision.tsv` |
 | Defaults, and the marks that are off | Calls whose note in `precision.tsv` starts with `default`; the two with no mark also have the words `wrong mark`. A finding marked as a default that is none has a note that starts with `wrong mark`. The figures without the defaults use the same interval |
 | Plain digests | `weak-now` calls whose note has the words `plain digest` |
-| Keys under 2048 bits | The five Jenkins calls named under the headline, and `UsageStatisticsTest` line 113 in test code. The figures that count them as wrong use the same interval |
+| RSA, DSA and DH keys under 2048 bits | The five Jenkins calls named under the headline, and in test code `UsageStatisticsTest` line 113 and, at 0.3.0-rc.1, `TestSignatureScheme` line 95 in Tomcat, with two findings, and `RSATest` line 235 in Hutool. The figures that count them as wrong use the same interval |
 | Calls found and named, and the causes | The `found`, `named` and `cause` columns of `recall.tsv`, over the rows of kind `call`, by the role of the project |
 | Calls named only by a default | Rows of `recall.tsv` with `named` set to `yes` whose note has the word `default` |
 | What is reported for a call found but not named | The components at the call's line in the project's CBOM |
 | The six first projects without CAS | The script's weighted shares, with CAS left out |
 | What 0.2.0-rc.1 changed | The SARIF results and the CBOM components of each project at 0.1.0-rc.5 and 0.2.0-rc.1, compared by path, line and symbol. A label counts as copied when its row at 0.2.0-rc.1 meets the rule for copying under [The projects](#the-projects), and a call as newly found when its row in `recall.tsv` has `found` set to `no` at 0.1.0-rc.5 and `yes` at 0.2.0-rc.1 |
+| What 0.3.0-rc.1 changed | The rows of `changes.tsv` and the SARIF results. A label counts as copied by the same rule as at 0.2.0-rc.1, against the call's row at that build. Every call in the unseen projects was labeled anew. The marks and names of calls that do not alert are what `marks.py count` prints, added up over the projects. A call gains a name when its row in `recall.tsv` has `named` set to `no` at the earlier build and `yes` at 0.3.0-rc.1 |
 
 ## What is measured
 
@@ -221,7 +296,7 @@ The headline is all new projects when the first results lead to no fixes. When t
 **A project scanned again with a later build** keeps its commit and the files drawn for recall:
 
 - **The draw is made again** over the new scan. A call's key leaves out the build, so a call keeps its place in the order. A new call can push an earlier one out of a group that has a limit.
-- **The draw also takes every finding that an earlier build lacks,** and every alert that it marks otherwise as a default, as the group `new`: see [Precision](#precision). It records each of them in `changes.tsv`, whatever group took it, with each named finding of the earlier build that the later one lacks, in test code too. For 0.3.0 and its release candidates the earlier build is 0.2.0-rc.1, the last one measured before it.
+- **The draw also takes every finding that an earlier build lacks,** and every alert that it marks otherwise as a default, as the group `new`: see [Precision](#precision-1). It records each of them in `changes.tsv`, whatever group took it, with each named finding of the earlier build that the later one lacks, in test code too. For 0.3.0 and its release candidates the earlier build is 0.2.0-rc.1, the last one measured before it.
 - **A first label is copied from the last build labeled only when nothing about the call changed:** its group, path, line, rule, symbol and algorithm, the SARIF results on its line, its mark as a default, and its occurrence in the CBOM, apart from rules that other calls add to a component it shares. Every other call is labeled anew.
 - **The second labeler's tenth is drawn again** for the new build, so it can take calls whose first label was copied.
 - **Each call listed for recall gets a row for the new build,** with `found`, `named` and `covered` set from the new scan and the new build's README.
@@ -437,6 +512,8 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
 | 23 Dec 2026 | The unseen projects stay unseen after one text search of their files | While a change in 0.3.0 was reviewed, a search for Lombok's `@Builder` ran over the folder that holds them. It printed ten file paths of ShardingSphere's SQL parser and nothing of the other three. No scan was made and no code changed afterwards: only a limit in the README, from a test made before the search. How Shorline treats builders stays as it is until these projects are measured |
 | 26 Dec 2026 | `marks.py` finds the marks of calls that do not alert. The files a call's names come from are no longer looked up by hand | The first plan was to scan each file alone, then again with the files a labeler found. A scan of the project with the other files excluded reads their constants without that. This was written before the release of 0.3.0-rc.1 and before any scan of an unseen project, and tried on projects already scanned |
 | 26 Dec 2026 | The names of new keys, and of new TLS contexts that do not alert, are checked in `marks.tsv` | No new finding may be wrong, but the draw leaves these out, so no labeler would have read them. One that cannot be settled counts as wrong, as in `precision.tsv`. In the projects already scanned, a build made before the release of 0.3.0-rc.1 gives 22 of them among 86 new findings outside test code. That count was seen before this was written. No unseen project had been scanned |
+| 27 Dec 2026 | In the unseen projects, 31 of the 76 files, which hold 73 of the 97 calls, were listed for recall after Shorline's output for their drawn calls had been seen, and 42 were read in full only after its output for all their calls had been seen | The calls drawn for precision were labeled before the files were read, and 42 files were at first read only in part, or searched for crypto keywords. This departs from step 3 of recall. The list of calls was finished before the rest of the output was opened, and reading the 42 files in full added no call to it |
+| 27 Dec 2026 | The notes of 30 calls get the key size that the code shows, and two notes on plain digests are corrected, at every build that lists them | The third rule on verdicts asks for these sizes. The second labeler's notes at 0.3.0-rc.1 gave some that the first labels left out, and a search of the file behind every RSA, DSA and DH call without a size found the rest. The other two notes are on PDFBox: `CertInformationHelper` line 55 hashes a signature, not a certificate, and `OcspHelper` line 640 hashes the issuer's name as well as its key. No label changed, and none of the 30 calls is shown to use a key under 2048 bits, so no figure moves |
 
 ## Running it
 
@@ -453,7 +530,7 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
    python3 accuracy/score.py draw keycloak --scans ../accuracy-run/scans-0.1.0-rc.2 --clones ../accuracy-run/clones
    ```
 
-   A project already drawn for another build, or an unseen one, also needs `--earlier` with the folder of the earlier build's scans, which must be an older build. Such a draw also adds its rows to `changes.tsv`. The labels up to 0.2.0-rc.1 were drawn before this option, so they hold no `new` rows and `changes.tsv` holds no rows. To draw one of those builds again, start with an empty folder for `--labels`.
+   A project already drawn for another build, or an unseen one, also needs `--earlier` with the folder of the earlier build's scans, which must be an older build. Such a draw also adds its rows to `changes.tsv`. The labels up to 0.2.0-rc.1 were drawn before this option, so they hold no `new` rows, and `changes.tsv` has rows only from 0.3.0-rc.1 on. To draw one of those builds again, start with an empty folder for `--labels`.
 
 4. Label `precision.tsv`. Read each file in `files.tsv`, list its calls and other uses in `recall.tsv`, and write its number of calls in `calls`, 0 for none. A file whose `calls` is empty counts as not read.
 5. Add the calls labeled `uncertain` to the second labeler's file, who then fills in the three `second-*.tsv` files:
@@ -480,7 +557,7 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
    python3 accuracy/marks.py count
    ```
 
-[results.md](results.md) is the output of step 6 for the labels in this folder, with the scans of 0.1.0-rc.2, 0.1.0-rc.3, 0.1.0-rc.5 and 0.2.0-rc.1. `test_score.py` fails when it no longer gives the hashes of the script, the projects and the label files, so it is made again after any change to them.
+[results.md](results.md) is the output of step 6 for the labels in this folder, with the scans of 0.1.0-rc.2, 0.1.0-rc.3, 0.1.0-rc.5, 0.2.0-rc.1, 0.2.0 and 0.3.0-rc.1, in that order. `test_score.py` fails when it no longer gives the hashes of the script, the projects and the label files, so it is made again after any change to them.
 
 The binaries named in it are the Windows releases. A binary for another system has another SHA-256 and should give the same scans: the Linux binary of 0.1.0-rc.5 gave the same SARIF and CBOM hashes for the three projects scanned with it, MINA SSHD, PDFBox and WildFly Elytron.
 

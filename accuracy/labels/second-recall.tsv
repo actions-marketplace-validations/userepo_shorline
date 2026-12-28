@@ -141,3 +141,26 @@ cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/suppo
 cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	166	certificate	X509Certificate.getSubjectAlternativeNames	
 cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	199	certificate	X509Certificate.getSubjectAlternativeNames	
 cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	263	certificate	X509Certificate.getSubjectAlternativeNames	
+wxjava	weixin-java-cp/src/main/java/me/chanjar/weixin/cp/util/crypto/WxCpCryptUtil.java	80	key-spec	new PKCS8EncodedKeySpec	
+wxjava	weixin-java-cp/src/main/java/me/chanjar/weixin/cp/util/crypto/WxCpCryptUtil.java	81	call	KeyFactory.getInstance	RSA
+wxjava	weixin-java-cp/src/main/java/me/chanjar/weixin/cp/util/crypto/WxCpCryptUtil.java	84	call	Cipher.getInstance	RSA
+wxjava	weixin-java-cp/src/main/java/me/chanjar/weixin/cp/util/crypto/WxCpCryptUtil.java	109	other	RSAPrivateKey.getInstance (BouncyCastle ASN.1 key parsing)	RSA
+wxjava	weixin-java-cp/src/main/java/me/chanjar/weixin/cp/util/crypto/WxCpCryptUtil.java	110	key-spec	new RSAPrivateCrtKeySpec	RSA
+wxjava	weixin-java-cp/src/main/java/me/chanjar/weixin/cp/util/crypto/WxCpCryptUtil.java	120	call	KeyFactory.getInstance	RSA
+wxjava	weixin-java-cp/src/main/java/me/chanjar/weixin/cp/util/crypto/WxCpCryptUtil.java	121	call	Cipher.getInstance	RSA/ECB/PKCS1Padding
+wxjava	weixin-java-cp/src/main/java/me/chanjar/weixin/cp/util/crypto/WxCpIntelligentRobotCryptUtil.java	33	other	SHA1.gen (project helper, message signature)	SHA1
+wxjava	weixin-java-cp/src/main/java/me/chanjar/weixin/cp/util/crypto/WxCpIntelligentRobotCryptUtil.java	39	call	Cipher.getInstance	AES/CBC/NoPadding
+wxjava	weixin-java-cp/src/main/java/me/chanjar/weixin/cp/util/crypto/WxCpIntelligentRobotCryptUtil.java	40	key-spec	new SecretKeySpec	AES
+wxjava	weixin-java-cp/src/main/java/me/chanjar/weixin/cp/util/crypto/WxCpIntelligentRobotCryptUtil.java	41	key-spec	new IvParameterSpec	
+wxjava	weixin-java-cp/src/main/java/me/chanjar/weixin/cp/util/crypto/WxCpIntelligentRobotCryptUtil.java	73	other	encrypt (inherited project method)	
+wxjava	weixin-java-cp/src/main/java/me/chanjar/weixin/cp/util/crypto/WxCpIntelligentRobotCryptUtil.java	73	random	UUID.randomUUID	
+wxjava	weixin-java-cp/src/main/java/me/chanjar/weixin/cp/util/crypto/WxCpIntelligentRobotCryptUtil.java	76	other	SHA1.gen (project helper, message signature)	SHA1
+wxjava	weixin-java-pay/src/main/java/com/github/binarywang/wxpay/v3/auth/PublicCertificateVerifier.java	20	certificate	new X509PublicCertificate (project class)	
+wxjava	weixin-java-pay/src/main/java/com/github/binarywang/wxpay/v3/auth/PublicCertificateVerifier.java	57	other	WechatPaySignature.create (project helper, returns a Signature)	WechatPaySignature.RSA_TYPE or parameter
+hutool	hutool-core/src/main/java/cn/hutool/core/lang/hash/KetamaHash.java	45	call	MessageDigest.getInstance	MD5
+hutool	hutool-crypto/src/main/java/cn/hutool/crypto/digest/Digester.java	101	other	SecureUtil.createMessageDigest (project helper)	parameter
+hutool	hutool-crypto/src/main/java/cn/hutool/crypto/digest/Digester.java	104	call	MessageDigest.getInstance	parameter
+shardingsphere	data-pipeline/dialect/mysql/src/main/java/org/apache/shardingsphere/data/pipeline/mysql/ingest/incremental/client/netty/MySQLNegotiateHandler.java	105	other	PasswordEncryption.encryptWithMySQL41 (project helper)	
+shardingsphere	data-pipeline/dialect/mysql/src/main/java/org/apache/shardingsphere/data/pipeline/mysql/ingest/incremental/client/netty/MySQLNegotiateHandler.java	107	other	PasswordEncryption.encryptWithSha2 (project helper)	SHA2
+shardingsphere	data-pipeline/dialect/mysql/src/main/java/org/apache/shardingsphere/data/pipeline/mysql/ingest/incremental/client/netty/MySQLNegotiateHandler.java	115	other	PasswordEncryption.encryptWithRSAPublicKey (project helper)	RSA/ECB/OAEPWithSHA-1AndMGF1Padding or RSA/ECB/PKCS1Padding
+shardingsphere	data-pipeline/dialect/mysql/src/main/java/org/apache/shardingsphere/data/pipeline/mysql/ingest/incremental/client/netty/MySQLNegotiateHandler.java	133	other	PasswordEncryption.encryptWithMySQL41 (project helper)	

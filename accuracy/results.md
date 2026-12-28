@@ -20,6 +20,9 @@ Samples drawn with the seed `shorline-accuracy-2026-12-11`.
 | nifi | held-back | `bcefa7f0e8397de33fa4cf47523d35965501c063` |
 | tomcat | reserve | `cb2a2056543c4122ae99a1557e5d368f611744d3` |
 | cas | first | `a377ab699f8ee6f3267f10df7d9ed3a09e61e209` |
+| wxjava | unseen | `6a76e26430310406cd278469a818d53909489274` |
+| hutool | unseen | `87ec11862baae72914df703e25939eb44a8a843c` |
+| shardingsphere | unseen | `cdf9e0b2a1e80bd521b0e2cce1b8f733fb1d6ae7` |
 
 ## Precision of calls that alert, outside test code
 
@@ -91,6 +94,29 @@ Samples drawn with the seed `shorline-accuracy-2026-12-11`.
 | nifi | 0.2.0-rc.1 | 11 | 11 | - | - |
 | tomcat | 0.2.0-rc.1 | 6 | 6 | - | - |
 | cas | 0.2.0-rc.1 | 8 | 8 | - | - |
+| known projects | 0.3.0-rc.1 | 55 | 55 | 100.0% | 93.5% to 100.0% |
+| first projects | 0.3.0-rc.1 | 81 | 81 | 100.0% | 95.5% to 100.0% |
+| held-back projects | 0.3.0-rc.1 | 44 | 44 | 100.0% | 92.0% to 100.0% |
+| reserve projects | 0.3.0-rc.1 | 13 | 13 | - | - |
+| unseen projects | 0.3.0-rc.1 | 35 | 35 | 100.0% | 90.1% to 100.0% |
+| all new projects | 0.3.0-rc.1 | 138 | 138 | 100.0% | 97.3% to 100.0% |
+| keycloak | 0.3.0-rc.1 | 50 | 50 | 100.0% | - |
+| web3j | 0.3.0-rc.1 | 3 | 3 | - | - |
+| jjwt | 0.3.0-rc.1 | 2 | 2 | - | - |
+| spring-security | 0.3.0-rc.1 | 11 | 11 | - | - |
+| kafka | 0.3.0-rc.1 | 8 | 8 | - | - |
+| mina-sshd | 0.3.0-rc.1 | 2 | 2 | - | - |
+| cxf | 0.3.0-rc.1 | 11 | 11 | - | - |
+| pdfbox | 0.3.0-rc.1 | 2 | 2 | - | - |
+| wildfly-elytron | 0.3.0-rc.1 | 39 | 39 | 100.0% | - |
+| jenkins | 0.3.0-rc.1 | 16 | 16 | - | - |
+| netty | 0.3.0-rc.1 | 9 | 9 | - | - |
+| nifi | 0.3.0-rc.1 | 19 | 19 | - | - |
+| tomcat | 0.3.0-rc.1 | 13 | 13 | - | - |
+| cas | 0.3.0-rc.1 | 8 | 8 | - | - |
+| wxjava | 0.3.0-rc.1 | 17 | 17 | - | - |
+| hutool | 0.3.0-rc.1 | 11 | 11 | - | - |
+| shardingsphere | 0.3.0-rc.1 | 7 | 7 | - | - |
 
 ## Precision of calls that alert, in test code
 
@@ -154,6 +180,26 @@ Samples drawn with the seed `shorline-accuracy-2026-12-11`.
 | nifi | 0.2.0-rc.1 | 15 | 15 | - | - |
 | tomcat | 0.2.0-rc.1 | 6 | 6 | - | - |
 | cas | 0.2.0-rc.1 | 10 | 10 | - | - |
+| known projects | 0.3.0-rc.1 | 15 | 15 | - | - |
+| first projects | 0.3.0-rc.1 | 85 | 85 | 100.0% | 95.7% to 100.0% |
+| held-back projects | 0.3.0-rc.1 | 31 | 31 | 100.0% | 89.0% to 100.0% |
+| reserve projects | 0.3.0-rc.1 | 12 | 12 | - | - |
+| unseen projects | 0.3.0-rc.1 | 16 | 16 | - | - |
+| all new projects | 0.3.0-rc.1 | 128 | 128 | 100.0% | 97.1% to 100.0% |
+| keycloak | 0.3.0-rc.1 | 15 | 15 | - | - |
+| spring-security | 0.3.0-rc.1 | 15 | 15 | - | - |
+| kafka | 0.3.0-rc.1 | 10 | 10 | - | - |
+| mina-sshd | 0.3.0-rc.1 | 15 | 15 | - | - |
+| cxf | 0.3.0-rc.1 | 11 | 11 | - | - |
+| pdfbox | 0.3.0-rc.1 | 9 | 9 | - | - |
+| wildfly-elytron | 0.3.0-rc.1 | 15 | 15 | - | - |
+| jenkins | 0.3.0-rc.1 | 2 | 2 | - | - |
+| netty | 0.3.0-rc.1 | 14 | 14 | - | - |
+| nifi | 0.3.0-rc.1 | 15 | 15 | - | - |
+| tomcat | 0.3.0-rc.1 | 12 | 12 | - | - |
+| cas | 0.3.0-rc.1 | 10 | 10 | - | - |
+| wxjava | 0.3.0-rc.1 | 15 | 15 | - | - |
+| hutool | 0.3.0-rc.1 | 1 | 1 | - | - |
 
 ## Precision of calls rated fine, outside test code
 
@@ -221,16 +267,49 @@ Samples drawn with the seed `shorline-accuracy-2026-12-11`.
 | nifi | 0.2.0-rc.1 | 15 | 15 | - | - |
 | tomcat | 0.2.0-rc.1 | 3 | 3 | - | - |
 | cas | 0.2.0-rc.1 | 6 | 6 | - | - |
+| known projects | 0.3.0-rc.1 | 23 | 23 | 100.0% | 85.7% to 100.0% |
+| first projects | 0.3.0-rc.1 | 59 | 59 | 100.0% | 93.9% to 100.0% |
+| held-back projects | 0.3.0-rc.1 | 33 | 33 | 100.0% | 89.6% to 100.0% |
+| reserve projects | 0.3.0-rc.1 | 7 | 7 | - | - |
+| unseen projects | 0.3.0-rc.1 | 25 | 25 | 100.0% | 86.7% to 100.0% |
+| all new projects | 0.3.0-rc.1 | 99 | 99 | 100.0% | 96.3% to 100.0% |
+| keycloak | 0.3.0-rc.1 | 15 | 15 | - | - |
+| web3j | 0.3.0-rc.1 | 8 | 8 | - | - |
+| spring-security | 0.3.0-rc.1 | 15 | 15 | - | - |
+| kafka | 0.3.0-rc.1 | 3 | 3 | - | - |
+| mina-sshd | 0.3.0-rc.1 | 5 | 5 | - | - |
+| cxf | 0.3.0-rc.1 | 4 | 4 | - | - |
+| pdfbox | 0.3.0-rc.1 | 11 | 11 | - | - |
+| wildfly-elytron | 0.3.0-rc.1 | 15 | 15 | - | - |
+| jenkins | 0.3.0-rc.1 | 15 | 15 | - | - |
+| netty | 0.3.0-rc.1 | 3 | 3 | - | - |
+| nifi | 0.3.0-rc.1 | 15 | 15 | - | - |
+| tomcat | 0.3.0-rc.1 | 7 | 7 | - | - |
+| cas | 0.3.0-rc.1 | 6 | 6 | - | - |
+| wxjava | 0.3.0-rc.1 | 15 | 15 | - | - |
+| hutool | 0.3.0-rc.1 | 4 | 4 | - | - |
+| shardingsphere | 0.3.0-rc.1 | 6 | 6 | - | - |
 
 ## weak-now calls outside test code that the draw did not pick
 
-None.
+| Projects | Build | Checked | Correct | Precision | 95% interval |
+| --- | --- | ---: | ---: | ---: | --- |
+| known projects | 0.3.0-rc.1 | 1 | 1 | - | - |
+| keycloak | 0.3.0-rc.1 | 1 | 1 | - | - |
 
 ## New findings outside test code that no other group took
 
 New means that the scan of an earlier build lacks the finding, or marks the alert otherwise as a default. Only a draw given that scan takes any: the table of findings that differ counts those draws, and `changes.tsv` names them.
 
-None drawn.
+| Projects | Build | Checked | Correct | Precision | 95% interval |
+| --- | --- | ---: | ---: | ---: | --- |
+| known projects | 0.3.0-rc.1 | 3 | 3 | - | - |
+| first projects | 0.3.0-rc.1 | 3 | 3 | - | - |
+| held-back projects | 0.3.0-rc.1 | 1 | 1 | - | - |
+| all new projects | 0.3.0-rc.1 | 4 | 4 | - | - |
+| keycloak | 0.3.0-rc.1 | 3 | 3 | - | - |
+| spring-security | 0.3.0-rc.1 | 3 | 3 | - | - |
+| nifi | 0.3.0-rc.1 | 1 | 1 | - | - |
 
 ## Details of the calls checked
 
@@ -240,10 +319,16 @@ None drawn.
 | 0.1.0-rc.3 | 105 | 0 | 243 |
 | 0.1.0-rc.5 | 139 | 0 | 269 |
 | 0.2.0-rc.1 | 145 | 0 | 267 |
+| 0.3.0-rc.1 | 222 | 0 | 320 |
 
 ## Findings that differ from an earlier build
 
-None compared.
+New findings are those outside test code that the earlier scan lacks, with the alerts it marks otherwise as a default. Each one is drawn for a label, in the group that took it. Lost findings are the named ones of the earlier scan that the later one lacks, of any kind and in test code too; a call that the later scan names otherwise is one lost and one new.
+
+| Build | Earlier build | Projects | New | Marked otherwise | Labeled | Wrong | Lost |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.3.0-rc.1 | 0.2.0-rc.1 | 14 | 64 | 0 | 64 | 0 | 3 |
+| 0.3.0-rc.1 | 0.2.0 | 3 | 7 | 0 | 7 | 0 | 1 |
 
 ## Recall outside test code
 
@@ -317,6 +402,33 @@ Shares are weighted: a file stands for the files of its group that were not read
 | nifi | 0.2.0-rc.1 | 35 | 33 | 100.0% | 69.7% | 100.0% | 69.7% |
 | tomcat | 0.2.0-rc.1 | 18 | 16 | - | - | - | - |
 | cas | 0.2.0-rc.1 | 20 | 19 | - | - | - | - |
+| unseen projects | 0.2.0 | 76 | 97 | 86.6% | 62.9% | 97.7% | 70.9% |
+| wxjava | 0.2.0 | 30 | 44 | 90.9% | 88.6% | 100.0% | 97.5% |
+| hutool | 0.2.0 | 27 | 37 | 75.7% | 24.3% | 93.3% | 30.0% |
+| shardingsphere | 0.2.0 | 19 | 16 | - | - | - | - |
+| known projects | 0.3.0-rc.1 | 62 | 86 | 85.1% | 57.8% | 100.0% | 67.9% |
+| first projects | 0.3.0-rc.1 | 167 | 182 | 97.4% | 68.6% | 100.0% | 70.5% |
+| held-back projects | 0.3.0-rc.1 | 81 | 96 | 99.0% | 73.1% | 100.0% | 73.8% |
+| reserve projects | 0.3.0-rc.1 | 18 | 16 | - | - | - | - |
+| unseen projects | 0.3.0-rc.1 | 76 | 97 | 86.6% | 67.0% | 97.7% | 75.6% |
+| all new projects | 0.3.0-rc.1 | 266 | 294 | 97.7% | 70.2% | 100.0% | 71.9% |
+| keycloak | 0.3.0-rc.1 | 35 | 50 | 84.0% | 64.0% | 100.0% | 76.2% |
+| web3j | 0.3.0-rc.1 | 14 | 14 | - | - | - | - |
+| jjwt | 0.3.0-rc.1 | 13 | 22 | 90.9% | 9.1% | 100.0% | 10.0% |
+| spring-security | 0.3.0-rc.1 | 35 | 32 | 100.0% | 78.1% | 100.0% | 78.1% |
+| kafka | 0.3.0-rc.1 | 18 | 16 | - | - | - | - |
+| mina-sshd | 0.3.0-rc.1 | 20 | 10 | - | - | - | - |
+| cxf | 0.3.0-rc.1 | 24 | 29 | 100.0% | 48.3% | 100.0% | 48.3% |
+| pdfbox | 0.3.0-rc.1 | 15 | 15 | - | - | - | - |
+| wildfly-elytron | 0.3.0-rc.1 | 35 | 61 | 95.1% | 68.9% | 100.0% | 72.4% |
+| jenkins | 0.3.0-rc.1 | 26 | 45 | 97.8% | 77.8% | 100.0% | 79.5% |
+| netty | 0.3.0-rc.1 | 20 | 18 | - | - | - | - |
+| nifi | 0.3.0-rc.1 | 35 | 33 | 100.0% | 75.8% | 100.0% | 75.8% |
+| tomcat | 0.3.0-rc.1 | 18 | 16 | - | - | - | - |
+| cas | 0.3.0-rc.1 | 20 | 19 | - | - | - | - |
+| wxjava | 0.3.0-rc.1 | 30 | 44 | 90.9% | 88.6% | 100.0% | 97.5% |
+| hutool | 0.3.0-rc.1 | 27 | 37 | 75.7% | 35.1% | 93.3% | 43.3% |
+| shardingsphere | 0.3.0-rc.1 | 19 | 16 | - | - | - | - |
 
 | Projects | Build | Found, 95% interval | Named, 95% interval |
 | --- | --- | --- | --- |
@@ -335,6 +447,12 @@ Shares are weighted: a file stands for the files of its group that were not read
 | first projects | 0.2.0-rc.1 | 93.8% to 100.0% | 49.3% to 71.1% |
 | held-back projects | 0.2.0-rc.1 | 97.4% to 100.0% | 58.3% to 83.5% |
 | all new projects | 0.2.0-rc.1 | 95.3% to 99.5% | 55.5% to 70.7% |
+| unseen projects | 0.2.0 | 76.1% to 94.6% | 47.7% to 80.4% |
+| known projects | 0.3.0-rc.1 | 74.4% to 94.6% | 40.9% to 75.9% |
+| first projects | 0.3.0-rc.1 | 93.8% to 100.0% | 58.7% to 78.0% |
+| held-back projects | 0.3.0-rc.1 | 97.4% to 100.0% | 62.4% to 85.3% |
+| unseen projects | 0.3.0-rc.1 | 76.1% to 94.6% | 52.7% to 81.6% |
+| all new projects | 0.3.0-rc.1 | 95.3% to 99.5% | 63.1% to 77.4% |
 
 ## Why calls were not named
 
@@ -354,6 +472,13 @@ Shares are weighted: a file stands for the files of its group that were not read
 | 0.2.0-rc.1 | other-file | 11 |
 | 0.2.0-rc.1 | parameter | 124 |
 | 0.2.0-rc.1 | no-rule | 18 |
+| 0.2.0 | parameter | 22 |
+| 0.2.0 | no-rule | 13 |
+| 0.2.0 | wrapper | 1 |
+| 0.3.0-rc.1 | other-file | 2 |
+| 0.3.0-rc.1 | parameter | 127 |
+| 0.3.0-rc.1 | no-rule | 31 |
+| 0.3.0-rc.1 | wrapper | 1 |
 
 ## Crypto outside today's scope, in the files read
 
@@ -387,6 +512,18 @@ Shares are weighted: a file stands for the files of its group that were not read
 | 0.2.0-rc.1 | tls | 21 |
 | 0.2.0-rc.1 | config | 1 |
 | 0.2.0-rc.1 | other | 57 |
+| 0.2.0 | key-spec | 74 |
+| 0.2.0 | random | 7 |
+| 0.2.0 | keystore | 1 |
+| 0.2.0 | certificate | 3 |
+| 0.2.0 | other | 52 |
+| 0.3.0-rc.1 | key-spec | 144 |
+| 0.3.0-rc.1 | random | 53 |
+| 0.3.0-rc.1 | keystore | 14 |
+| 0.3.0-rc.1 | certificate | 27 |
+| 0.3.0-rc.1 | tls | 21 |
+| 0.3.0-rc.1 | config | 1 |
+| 0.3.0-rc.1 | other | 109 |
 
 ## Agreement between the two labelers
 
@@ -396,7 +533,8 @@ Shares are weighted: a file stands for the files of its group that were not read
 | Calls labeled correct | 0.1.0-rc.3 | 40 | 40 | 100.0% |
 | Calls labeled correct | 0.1.0-rc.5 | 47 | 47 | 100.0% |
 | Calls labeled correct | 0.2.0-rc.1 | 49 | 49 | 100.0% |
-| Calls listed in 38 files | each project's first | 42 | 42 | 100.0% |
+| Calls labeled correct | 0.3.0-rc.1 | 64 | 64 | 100.0% |
+| Calls listed in 46 files | each project's first | 49 | 49 | 100.0% |
 
 ## Inputs
 
@@ -406,13 +544,13 @@ The SHA-256 of every file these tables come from. The same files give the same t
 | --- | --- |
 | `score.py` | `b5c5f8269f727245956871c058cd8712c3ca72037e709e3a0cd652439f06140f` |
 | `projects.tsv` | `83cc1b1117210827c306e08a143e18b2e6c294e093ca545ad201cf5c4006c79a` |
-| `labels/precision.tsv` | `d55efe9fbef11a450a33045ec44756bc09b2680a0cde67f850c686199ec1c24f` |
-| `labels/files.tsv` | `7a5d6c343c9f0dd0ec51b1fb98e1d3a2b7b6a4a21581ec3b4769b644c07804e6` |
-| `labels/recall.tsv` | `c37948e37934296f4be880efcc830eedd892632b26bec7712ecc4fe7b557880f` |
-| `labels/second-precision.tsv` | `f5ea3493716894fd24c295bcd11f279c6694d76a8e5412773e12fd938ceae54c` |
-| `labels/second-files.tsv` | `4ef002a964ce63ab563d5a015bea8ef859f6c305894319d9986f05dc2d85864a` |
-| `labels/second-recall.tsv` | `7efeffd12d45b16f7deb7aaa59052091d0b4dc652e406841dab3dbc8ab66b0ba` |
-| `labels/changes.tsv` | `d347085367a367a49add81220d11565a96e7e8ff3757c1ebf251a53710956acf` |
+| `labels/precision.tsv` | `3c9594c3565c39600008ad6cc7a3f7aac7ec0b74908582684fffd64e7000211c` |
+| `labels/files.tsv` | `e405cbe466e35b0b973a6344746afb727fe9fcfed483db6852d27b5479ca15a5` |
+| `labels/recall.tsv` | `a0095934ad7563c93ac28669a74ee64be8fe681cabd1484d27ccd2083d6a9399` |
+| `labels/second-precision.tsv` | `be210a6c8eab0799d71419a82e4fa14eec28af3ef28e43a5292071b8ac4c2b99` |
+| `labels/second-files.tsv` | `acae275fd751fdcaa4fd1ea0df8c1ed4d8d4bcc286de6af64825180fd0804ce6` |
+| `labels/second-recall.tsv` | `ad69c74f3d8595f863e2d1f68c0f4a7d6d06a94ffda08a780115b3ada4693f17` |
+| `labels/changes.tsv` | `bdf1743b43cefe4d5539f96e362fd9060facd8cc1e2bfa8e8edfb7eae4b12e5c` |
 | The binary of `scans-0.1.0-rc.2`, `shorline 0.1.0-rc.2` | `8e334ac2fe8ca1c4e02dd7b5bfdb279c13519fbbf9e0e4f5982a8ba183f7348b` |
 | `scans-0.1.0-rc.2/keycloak.sarif` | `744f97ed3e39b8929afc2852dffde2d4bce2419588f3dd66fab0096db0a53793` |
 | `scans-0.1.0-rc.2/keycloak.cdx.json`, without its serial number and timestamp | `815d6efad07f1c861471bd517d4d558fffd196b4bbda9220e9745d3c49316fa6` |
@@ -515,3 +653,45 @@ The SHA-256 of every file these tables come from. The same files give the same t
 | `scans-0.2.0-rc.1/tomcat.cdx.json`, without its serial number and timestamp | `614d872447415710efeaf344df2f826f2936ec27708febe0557627949b6d066c` |
 | `scans-0.2.0-rc.1/cas.sarif` | `88d7135d58c4308c924bbc34df1b063009eebdb1f95cf3d214ff5b82a8cd1176` |
 | `scans-0.2.0-rc.1/cas.cdx.json`, without its serial number and timestamp | `ed0029daf00f0f344df72c13c72f7353c71a20653ad64b55e071008d889f33c7` |
+| The binary of `scans-0.2.0`, `shorline 0.2.0` | `4911d80c8ca4d81cd5c2a357145ea5af333993154e8dca2dd9177cf770de6f28` |
+| `scans-0.2.0/wxjava.sarif` | `189c1c111fa7d9b289864ebc1738440707e3951b31fe7fb6b990ae068294bd07` |
+| `scans-0.2.0/wxjava.cdx.json`, without its serial number and timestamp | `35ee1ec622b19d9b696cd68d81c5df17996118294756a0235db952a335dc4bd4` |
+| `scans-0.2.0/hutool.sarif` | `8043a09c18ced8bfdf2aea3d67bf78ad31b44816bc8da8d781434298124d0c85` |
+| `scans-0.2.0/hutool.cdx.json`, without its serial number and timestamp | `a390c8769f4c7501e9165de378928bfa8159ac0887728d25b0071504b25171db` |
+| `scans-0.2.0/shardingsphere.sarif` | `82c16fd8b95da923510709d103500cf612c11d4896debf7987ed429db5322fcc` |
+| `scans-0.2.0/shardingsphere.cdx.json`, without its serial number and timestamp | `15dc6486e20262211c3d0cc77bda5ed2f11fdb2f9bfb45b6047bf620dbcd1a25` |
+| The binary of `scans-0.3.0-rc.1`, `shorline 0.3.0-rc.1` | `b219ee76871dbc2b1befb11417b0e79ddeb01e7cdba45f6b4fd023a1eb7b51e1` |
+| `scans-0.3.0-rc.1/keycloak.sarif` | `87c070c9e3e35b11f1fd832102f168b055b866963bd8a857c74492b3ada079b7` |
+| `scans-0.3.0-rc.1/keycloak.cdx.json`, without its serial number and timestamp | `3db25ed8623157b2d403ec65f7fe2117ca3d6a6b1fb43cba54dc21bc4021ddbd` |
+| `scans-0.3.0-rc.1/web3j.sarif` | `35f080d75640708504c01ab4c457eb3daf707e5d7d48d4f7579e907f474beef0` |
+| `scans-0.3.0-rc.1/web3j.cdx.json`, without its serial number and timestamp | `2a47888030ed20ee9d462d7c8b7596f1f08b5f38ba641b4028715f6b0241599a` |
+| `scans-0.3.0-rc.1/jjwt.sarif` | `2f39dcf01863017b00c452ae0efcfe924c0080495b06afcd9efcfa9a22092ba1` |
+| `scans-0.3.0-rc.1/jjwt.cdx.json`, without its serial number and timestamp | `ec0cf37b4d1bac0bc2be8a065cbd55bcdd73ea9100b516e90994e5edb68bebb8` |
+| `scans-0.3.0-rc.1/spring-security.sarif` | `72b24c1be181a4ecc42fe73b4d073e10c06444a071bfe04322b9867a979c4f60` |
+| `scans-0.3.0-rc.1/spring-security.cdx.json`, without its serial number and timestamp | `e793e0ba779b4b901df2945179fb8799423d342228a5db099cd43b3b410770ca` |
+| `scans-0.3.0-rc.1/kafka.sarif` | `e1de17a9e5ca0b0625aa81d0a63b244622d5f17e111e9988e19b7e7bb5a3fe27` |
+| `scans-0.3.0-rc.1/kafka.cdx.json`, without its serial number and timestamp | `071a399bd0953400c7fcad02ab51dc373b38c46160518222eaa653dae609abc0` |
+| `scans-0.3.0-rc.1/mina-sshd.sarif` | `c9c29e73db369e5f6651aec5c4139b1c7535273d5aa16dd922927df6c9e62bb5` |
+| `scans-0.3.0-rc.1/mina-sshd.cdx.json`, without its serial number and timestamp | `4639903a50b5c52205d907204b3c721bd62ab8c7e12f02c48a5741b82ef58273` |
+| `scans-0.3.0-rc.1/cxf.sarif` | `9df6a9f1e56c1777f83082099d71eb85e69d68383860496c9abc64f516ece3e7` |
+| `scans-0.3.0-rc.1/cxf.cdx.json`, without its serial number and timestamp | `a7f8a4dabe803d08a0463e0ad3dc0049e40b732e82fe5bf4beae30480b30d92c` |
+| `scans-0.3.0-rc.1/pdfbox.sarif` | `29532b05c75731625ccf9c1d05af62ac728860d8cc995b3073651d9c06303a06` |
+| `scans-0.3.0-rc.1/pdfbox.cdx.json`, without its serial number and timestamp | `9d470b513fb07044e229e31f0f0f3f7d4fe590eba70fa2fe914572958c8b11f0` |
+| `scans-0.3.0-rc.1/wildfly-elytron.sarif` | `498acc0fcd58c8b56c5a336decd7002e8df6d8a62f83fd745a36d52aa674cde0` |
+| `scans-0.3.0-rc.1/wildfly-elytron.cdx.json`, without its serial number and timestamp | `55db362a2dc7c348592c01c72ced7bcf9ad3177d6a536d659bad7ba97df59cf8` |
+| `scans-0.3.0-rc.1/jenkins.sarif` | `de4198c2ff22e26dddead9c486f847af592536fb7532219bce3515e6b0a6e7c8` |
+| `scans-0.3.0-rc.1/jenkins.cdx.json`, without its serial number and timestamp | `760c45df4e1e18afc296e65d56e4e1288550d0a53bad94c81af22ac704020c29` |
+| `scans-0.3.0-rc.1/netty.sarif` | `b98e75b776bcca28371c4a187fc8cccb1d4493cd07beb5d052cf028fd8968c88` |
+| `scans-0.3.0-rc.1/netty.cdx.json`, without its serial number and timestamp | `c1c8f37fc019347c45188fa26868cb6a9824796199e0b3c05f76dca14a9a13c7` |
+| `scans-0.3.0-rc.1/nifi.sarif` | `52a24707a47d3683ab2df197cee42ad84348506af34c693988aaf3180715d558` |
+| `scans-0.3.0-rc.1/nifi.cdx.json`, without its serial number and timestamp | `0e019ff65c4ffb59347f69ecfc6cd4647e31bae780bfb01e8e5b4f281bee2a01` |
+| `scans-0.3.0-rc.1/tomcat.sarif` | `67e6ae5d9d1e2815d894b5ee0aab197584be08b45a53af65ae9596128d916247` |
+| `scans-0.3.0-rc.1/tomcat.cdx.json`, without its serial number and timestamp | `9caa7845a22df9e5bc83a0ddf73575921cd607c0531610d2b9c2b2a38cb06e16` |
+| `scans-0.3.0-rc.1/cas.sarif` | `6699d75cf9a6dd60a8a257d79fdc92fa4897febe07f74f5fc1fb0cb310d17f1b` |
+| `scans-0.3.0-rc.1/cas.cdx.json`, without its serial number and timestamp | `d46d0d5503d51d3e5d1c2b36457c5e62d2a8ba74b5caed59ebec88ddda737e6a` |
+| `scans-0.3.0-rc.1/wxjava.sarif` | `281dca4ae422ad7c76b252195f7ff705462b264f4e2a7d0dccf1cfc7b91189a2` |
+| `scans-0.3.0-rc.1/wxjava.cdx.json`, without its serial number and timestamp | `d73e0626fdb470b612e8a4ff071b136a27bae2cb1295e627a0d00d3a2378f849` |
+| `scans-0.3.0-rc.1/hutool.sarif` | `a08d30837d86d8711c4974fb6a1fe94539003b12ce494ff5cd333bc2753c81ad` |
+| `scans-0.3.0-rc.1/hutool.cdx.json`, without its serial number and timestamp | `7fa631851a285258b16e11854655916c2ea67acb05c5cb2d9e37eff2b4fac833` |
+| `scans-0.3.0-rc.1/shardingsphere.sarif` | `af767a4dfab97525c43cdd123eaaeef702e5f7470bc171a7ec5250ac1d0d3b56` |
+| `scans-0.3.0-rc.1/shardingsphere.cdx.json`, without its serial number and timestamp | `d2e3fe8c861c4a25effdbe34a1eb57243b97b92750089b8eb2a59f87324825b3` |

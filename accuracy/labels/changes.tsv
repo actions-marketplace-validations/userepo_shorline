@@ -1,1 +1,93 @@
 project	build	earlier	change	id	path	line	symbol	algorithm	sarif_rule
+keycloak	0.3.0-rc.1	0.2.0-rc.1	compared						
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	3a8c5ff1f7e2	saml-core/src/main/java/org/keycloak/saml/SignatureAlgorithm.java	87	Signature.getInstance	SHA1withRSA	weak-now/sha-1
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	69a4535b44b7	saml-core/src/main/java/org/keycloak/saml/SignatureAlgorithm.java	87	Signature.getInstance	SHA256withRSA	quantum-vulnerable/rsa
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	029c06044bdb	saml-core/src/main/java/org/keycloak/saml/SignatureAlgorithm.java	87	Signature.getInstance	SHA256withRSA-PSS	quantum-vulnerable/rsa
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	bef4109546cf	saml-core/src/main/java/org/keycloak/saml/SignatureAlgorithm.java	87	Signature.getInstance	SHA512withRSA	quantum-vulnerable/rsa
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	0e8359a525ae	saml-core/src/main/java/org/keycloak/saml/SignatureAlgorithm.java	87	Signature.getInstance	SHA512withRSA-PSS	quantum-vulnerable/rsa
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	821c878ffee9	saml-core/src/main/java/org/keycloak/saml/SignatureAlgorithm.java	87	Signature.getInstance	SHA1withDSA	weak-now/sha-1
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	76b1231ef696	saml-core/src/main/java/org/keycloak/saml/processing/core/saml/v2/util/SignatureUtil.java	208	Signature.getInstance	SHA1withDSA	weak-now/sha-1
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	d621ec1f399b	saml-core/src/main/java/org/keycloak/saml/processing/core/saml/v2/util/SignatureUtil.java	210	Signature.getInstance	SHA1withRSA	weak-now/sha-1
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	c50e237c796b	services/src/main/java/org/keycloak/keys/GeneratedMlDsaKeyProviderFactory.java	131	KeyPairGenerator.getInstance	ML-DSA-65	fine
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	0b52697554a0	core/src/main/java/org/keycloak/jose/jws/crypto/HashUtils.java	59	MessageDigest.getInstance	SHA-256	fine
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	b8e251bf500c	core/src/main/java/org/keycloak/jose/jws/crypto/HashUtils.java	59	MessageDigest.getInstance	SHA-384	fine
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	1c3e1f1d81af	model/jpa/src/main/java/org/keycloak/storage/jpa/JpaHashUtils.java	44	MessageDigest.getInstance	SHA-512	fine
+keycloak	0.3.0-rc.1	0.2.0-rc.1	lost		crypto/fips1402/src/test/java/org/keycloak/crypto/fips/test/BCFIPSEcdhEsAlgorithmProviderTest.java	131	NISTNamedCurves.getByName	EC	quantum-vulnerable
+keycloak	0.3.0-rc.1	0.2.0-rc.1	lost		crypto/fips1402/src/test/java/org/keycloak/crypto/fips/test/BCFIPSEcdhEsAlgorithmProviderTest.java	142	NISTNamedCurves.getByName	EC	quantum-vulnerable
+keycloak	0.3.0-rc.1	0.2.0-rc.1	lost		tests/base/src/test/java/org/keycloak/tests/oid4vc/presentation/OID4VPVerifierTestBase.java	136	new ECGenParameterSpec	EC	quantum-vulnerable
+web3j	0.3.0-rc.1	0.2.0-rc.1	compared						
+jjwt	0.3.0-rc.1	0.2.0-rc.1	compared						
+spring-security	0.3.0-rc.1	0.2.0-rc.1	compared						
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	f7e66c77dca5	web/src/main/java/org/springframework/security/web/authentication/rememberme/TokenBasedRememberMeServices.java	186	MessageDigest.getInstance	MD5	weak-now/md5
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	b6373cb44131	web/src/main/java/org/springframework/security/web/authentication/rememberme/TokenBasedRememberMeServices.java	202	MessageDigest.getInstance	MD5	weak-now/md5
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	cd6b925b2c54	crypto/src/main/java/org/springframework/security/crypto/password/Pbkdf2PasswordEncoder.java	174	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA1	fine
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	53914607794b	crypto/src/main/java/org/springframework/security/crypto/password/Pbkdf2PasswordEncoder.java	228	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA1	fine
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	0e3a40c2bb6e	crypto/src/main/java/org/springframework/security/crypto/password/Pbkdf2PasswordEncoder.java	174	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA256	fine
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	2b0bb8dfe58c	crypto/src/main/java/org/springframework/security/crypto/password/Pbkdf2PasswordEncoder.java	228	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA256	fine
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	f16423a26d4a	crypto/src/main/java/org/springframework/security/crypto/password/Pbkdf2PasswordEncoder.java	174	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA512	fine
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	e17127f1dc65	crypto/src/main/java/org/springframework/security/crypto/password/Pbkdf2PasswordEncoder.java	228	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA512	fine
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	b9ad938d517d	web/src/main/java/org/springframework/security/web/authentication/rememberme/TokenBasedRememberMeServices.java	186	MessageDigest.getInstance	SHA-256	fine
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	a0035c607b6e	web/src/main/java/org/springframework/security/web/authentication/rememberme/TokenBasedRememberMeServices.java	202	MessageDigest.getInstance	SHA-256	fine
+kafka	0.3.0-rc.1	0.2.0-rc.1	compared						
+kafka	0.3.0-rc.1	0.2.0-rc.1	new	1dd5ed2604b7	clients/src/main/java/org/apache/kafka/common/security/ssl/DefaultSslEngineFactory.java	462	KeyFactory.getInstance	RSA	quantum-vulnerable/rsa
+kafka	0.3.0-rc.1	0.2.0-rc.1	new	158e5edf6c0f	clients/src/main/java/org/apache/kafka/common/security/ssl/DefaultSslEngineFactory.java	462	KeyFactory.getInstance	DSA	quantum-vulnerable/dsa
+kafka	0.3.0-rc.1	0.2.0-rc.1	new	b9308d67cdbf	clients/src/main/java/org/apache/kafka/common/security/ssl/DefaultSslEngineFactory.java	462	KeyFactory.getInstance	EC	quantum-vulnerable/ec
+kafka	0.3.0-rc.1	0.2.0-rc.1	new	ac5f28b2c7f0	storage/src/main/java/org/apache/kafka/storage/internals/log/SkimpyOffsetMap.java	80	MessageDigest.getInstance	MD5	weak-now/md5
+mina-sshd	0.3.0-rc.1	0.2.0-rc.1	compared						
+cxf	0.3.0-rc.1	0.2.0-rc.1	compared						
+cxf	0.3.0-rc.1	0.2.0-rc.1	new	433409f2bbbc	core/src/main/java/org/apache/cxf/common/util/MessageDigestInputStream.java	34	MessageDigest.getInstance	SHA-256	fine
+pdfbox	0.3.0-rc.1	0.2.0-rc.1	compared						
+pdfbox	0.3.0-rc.1	0.2.0-rc.1	new	beeba6318c9a	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/StandardSecurityHandler.java	1225	MessageDigest.getInstance	SHA-256	fine
+pdfbox	0.3.0-rc.1	0.2.0-rc.1	new	e76e3f79ad3f	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/StandardSecurityHandler.java	1225	MessageDigest.getInstance	SHA-384	fine
+pdfbox	0.3.0-rc.1	0.2.0-rc.1	new	8c77580d6c02	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/StandardSecurityHandler.java	1225	MessageDigest.getInstance	SHA-512	fine
+wildfly-elytron	0.3.0-rc.1	0.2.0-rc.1	compared						
+wildfly-elytron	0.3.0-rc.1	0.2.0-rc.1	new	fd607b790032	http/digest/src/main/java/org/wildfly/security/http/digest/DigestAuthenticationMechanism.java	202	MessageDigest.getInstance	MD5	weak-now/md5
+wildfly-elytron	0.3.0-rc.1	0.2.0-rc.1	new	f832e14a7824	sasl/digest/src/main/java/org/wildfly/security/sasl/digest/AbstractDigestMechanism.java	140	MessageDigest.getInstance	MD5	weak-now/md5
+wildfly-elytron	0.3.0-rc.1	0.2.0-rc.1	new	c5418a6a4a96	sasl/entity/src/main/java/org/wildfly/security/sasl/entity/EntitySaslClientFactory.java	67	Signature.getInstance	SHA1withRSA	weak-now/sha-1
+wildfly-elytron	0.3.0-rc.1	0.2.0-rc.1	new	32a2ed033f2d	sasl/entity/src/main/java/org/wildfly/security/sasl/entity/EntitySaslClientFactory.java	79	Signature.getInstance	SHA1withDSA	weak-now/sha-1
+wildfly-elytron	0.3.0-rc.1	0.2.0-rc.1	new	da091680f717	sasl/entity/src/main/java/org/wildfly/security/sasl/entity/EntitySaslClientFactory.java	91	Signature.getInstance	SHA1withECDSA	weak-now/sha-1
+wildfly-elytron	0.3.0-rc.1	0.2.0-rc.1	new	3830a8e6225c	sasl/entity/src/main/java/org/wildfly/security/sasl/entity/EntitySaslServerFactory.java	57	Signature.getInstance	SHA1withRSA	weak-now/sha-1
+wildfly-elytron	0.3.0-rc.1	0.2.0-rc.1	new	8726054a8ccc	sasl/entity/src/main/java/org/wildfly/security/sasl/entity/EntitySaslServerFactory.java	68	Signature.getInstance	SHA1withDSA	weak-now/sha-1
+wildfly-elytron	0.3.0-rc.1	0.2.0-rc.1	new	8fa5571c553e	sasl/entity/src/main/java/org/wildfly/security/sasl/entity/EntitySaslServerFactory.java	79	Signature.getInstance	SHA1withECDSA	weak-now/sha-1
+wildfly-elytron	0.3.0-rc.1	0.2.0-rc.1	new	02d89d926462	sasl/digest/src/main/java/org/wildfly/security/sasl/digest/AbstractDigestMechanism.java	477	Mac.getInstance	HMAC-MD5	fine
+jenkins	0.3.0-rc.1	0.2.0-rc.1	compared						
+netty	0.3.0-rc.1	0.2.0-rc.1	compared						
+nifi	0.3.0-rc.1	0.2.0-rc.1	compared						
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	91d0b7b8658b	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/StandardPrivateKeyReader.java	151	KeyFactory.getInstance	RSA	quantum-vulnerable/rsa
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	ae4fa760869d	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/StandardPrivateKeyReader.java	151	KeyFactory.getInstance	RSA-PSS	quantum-vulnerable/rsa
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	f6345ba44a17	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/StandardPrivateKeyReader.java	151	KeyFactory.getInstance	EC	quantum-vulnerable/ec
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	7a271f936beb	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/StandardPrivateKeyReader.java	151	KeyFactory.getInstance	DSA	quantum-vulnerable/dsa
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	6b0b7bd87251	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/StandardPrivateKeyReader.java	151	KeyFactory.getInstance	X25519	quantum-vulnerable/xdh
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	d674c77993b8	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/StandardPrivateKeyReader.java	151	KeyFactory.getInstance	X448	quantum-vulnerable/xdh
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	5416e982f2e1	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/StandardPrivateKeyReader.java	151	KeyFactory.getInstance	EdDSA-Ed25519	quantum-vulnerable/eddsa
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	b1ffe8be8d26	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/StandardPrivateKeyReader.java	151	KeyFactory.getInstance	EdDSA-Ed448	quantum-vulnerable/eddsa
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	7cfee19f6269	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA224	fine
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	c17fcc23fae8	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA256	fine
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	9a112281b3c5	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA384	fine
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	92f9c15c35dd	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA512	fine
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	7b6ea92dda47	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA512/224	fine
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	652d9fb2e04e	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA512/256	fine
+tomcat	0.3.0-rc.1	0.2.0-rc.1	compared						
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	51ffe4f9af38	java/org/apache/tomcat/util/net/jsse/PEMFile.java	591	Cipher.getInstance	3DES-CBC-PKCS5	weak-now/3des
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	c43e7f0c8a38	java/org/apache/tomcat/util/net/jsse/PEMFile.java	630	KeyFactory.getInstance	RSA	quantum-vulnerable/rsa
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	14a6e86d34cf	java/org/apache/tomcat/util/net/jsse/PEMFile.java	630	KeyFactory.getInstance	DSA	quantum-vulnerable/dsa
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	2fa0ebc7446b	java/org/apache/tomcat/util/net/jsse/PEMFile.java	630	KeyFactory.getInstance	EC	quantum-vulnerable/ec
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	8fe12218d65e	java/org/apache/tomcat/util/security/ConcurrentMessageDigest.java	179	MessageDigest.getInstance	MD5	weak-now/md5
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	f20459285ec3	java/org/apache/tomcat/util/security/ConcurrentMessageDigest.java	179	MessageDigest.getInstance	SHA-1	weak-now/sha-1
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	d95c878f8606	java/org/apache/tomcat/websocket/DigestAuthenticator.java	188	MessageDigest.getInstance	MD5	weak-now/md5
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	0828014caae8	java/org/apache/tomcat/util/net/jsse/PEMFile.java	591	Cipher.getInstance	AES-CBC-PKCS5	fine
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	23f8ef02c550	java/org/apache/tomcat/util/net/jsse/PEMFile.java	630	KeyFactory.getInstance	ML-DSA	fine
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	8c6998abee0b	java/org/apache/catalina/realm/SecretKeyCredentialHandler.java	73	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA1	fine
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	2c991dc1ba1e	java/org/apache/tomcat/util/security/ConcurrentMessageDigest.java	179	MessageDigest.getInstance	SHA-256	fine
+cas	0.3.0-rc.1	0.2.0-rc.1	compared						
+wxjava	0.3.0-rc.1	0.2.0	compared						
+hutool	0.3.0-rc.1	0.2.0	compared						
+hutool	0.3.0-rc.1	0.2.0	new	2abff057ad3c	hutool-crypto/src/main/java/cn/hutool/crypto/KeyUtil.java	412	new ECGenParameterSpec	EC-sm2p256v1	quantum-vulnerable/ec
+hutool	0.3.0-rc.1	0.2.0	new	498c4ee427c2	hutool-crypto/src/main/java/cn/hutool/crypto/KeyUtil.java	561	KeyPairGenerator.getInstance	EC	quantum-vulnerable/ec
+hutool	0.3.0-rc.1	0.2.0	new	ee3395c0a669	hutool-crypto/src/main/java/cn/hutool/crypto/KeyUtil.java	562	KeyPairGenerator.getInstance	EC	quantum-vulnerable/ec
+hutool	0.3.0-rc.1	0.2.0	new	1d0e6fcf49b5	hutool-crypto/src/main/java/cn/hutool/crypto/KeyUtil.java	582	KeyFactory.getInstance	EC	quantum-vulnerable/ec
+hutool	0.3.0-rc.1	0.2.0	new	89de8434f522	hutool-crypto/src/main/java/cn/hutool/crypto/KeyUtil.java	582	KeyFactory.getInstance	RSA	quantum-vulnerable/rsa
+hutool	0.3.0-rc.1	0.2.0	new	5e156c053eb0	hutool-crypto/src/main/java/cn/hutool/crypto/KeyUtil.java	583	KeyFactory.getInstance	EC	quantum-vulnerable/ec
+hutool	0.3.0-rc.1	0.2.0	new	47126c1d776d	hutool-crypto/src/main/java/cn/hutool/crypto/KeyUtil.java	583	KeyFactory.getInstance	RSA	quantum-vulnerable/rsa
+hutool	0.3.0-rc.1	0.2.0	lost		hutool-crypto/src/main/java/cn/hutool/crypto/KeyUtil.java	412	new ECGenParameterSpec	EC	quantum-vulnerable
+shardingsphere	0.3.0-rc.1	0.2.0	compared						
