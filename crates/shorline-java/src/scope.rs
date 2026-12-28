@@ -25,6 +25,7 @@ mod shared;
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::iter;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -56,9 +57,10 @@ const MAX_SYMBOL_TYPES: usize = 8;
 /// against every later assignment for little gain.
 pub(crate) const MAX_DEFINITIONS: usize = 32;
 
-/// The most levels walked up from a node to find where it meets another.
-/// Real code nests far less; code nested deeper is not read.
-const MAX_ANCESTORS: usize = 512;
+/// The most levels from the root of the tree down to a read, and from where
+/// a value meets the read down to the value. Real code nests far less; code
+/// nested deeper is not read.
+pub(crate) const MAX_ANCESTORS: usize = 512;
 
 /// The most nodes looked through to tell whether code between two
 /// assignments can jump past the second. Past it, it is taken that it can,
@@ -2098,18 +2100,19 @@ impl<'tree> Resolved<'tree> {
     /// The member of the type `owner` that `used` is in directly, outside
     /// any class nested there and any lambda, which runs when it is called,
     /// most often once the object is set up.
-    fn member_around<'used>(&self, used: Node<'used>, owner: TypeIndex) -> Option<Node<'used>> {
-        let mut node = used;
-        loop {
-            let parent = node.parent()?;
-            if parent.kind() == "lambda_expression" {
-                return None;
+    fn member_around<'used>(&self, used: Node<'used>, owner: TypeIndex) -> Option<Node<'used>>
+    where
+        'tree: 'used,
+    {
+        let mut member = None;
+        for (around, below) in self.nodes_around(used) {
+            if around.kind() == "lambda_expression" {
+                member = None;
+            } else if is_type_body(around.kind()) || around.kind() == "enum_body_declarations" {
+                member = Some(below);
             }
-            if is_type_body(parent.kind()) || parent.kind() == "enum_body_declarations" {
-                return (self.names.member_of(node) == Some(owner)).then_some(node);
-            }
-            node = parent;
         }
+        member.filter(|member| self.names.member_of(*member) == Some(owner))
     }
 
     /// The values of a local or a parameter where `used` reads it: see
@@ -2175,13 +2178,71 @@ impl<'tree> Resolved<'tree> {
                 None => reading.is_open = true,
             }
         }
-        let around = Ancestors::of(used)?;
+        let path = self.path_to(used)?;
         for value in &reading.values {
-            if !around.reached_from(*value)? {
+            if !self.reaches(*value, &path)? {
                 return None;
             }
         }
         Some(reading)
+    }
+
+    /// The nodes from the root of the tree down to the read `used`, both
+    /// included; `None` when it is nested too deep to read.
+    fn path_to<'node>(&self, used: Node<'node>) -> Option<Vec<Node<'node>>>
+    where
+        'tree: 'node,
+    {
+        let around = self.nodes_around(used).map(|(node, _)| node);
+        let path: Vec<_> = around.chain([used]).take(MAX_ANCESTORS).collect();
+        (path.len() < MAX_ANCESTORS).then_some(path)
+    }
+
+    /// Whether a value given at `given` reaches the read at the end of
+    /// `path` other than by a loop: the innermost node around both is not an
+    /// `if` or a `switch`, whose branches the two would sit in. `None` when
+    /// `given` is nested too deep to tell.
+    fn reaches(&self, given: Node<'_>, path: &[Node<'_>]) -> Option<bool> {
+        let mut path = path.iter();
+        let mut meeting = None;
+        // The nodes around the value alone.
+        let mut apart = 0_usize;
+        for (node, _) in self.nodes_around(given) {
+            if path.next() == Some(&node) {
+                meeting = Some(node);
+            } else {
+                apart = apart.saturating_add(1);
+                if apart >= MAX_ANCESTORS {
+                    return None;
+                }
+            }
+        }
+        meeting.map(|node| !matches!(node.kind(), "if_statement" | "switch_block"))
+    }
+
+    /// The nodes around `node`, from the root of the tree inward, each with
+    /// the child of it that `node` is in, or is.
+    ///
+    /// A node does not know its parent: [`Node::parent`] looks for it from
+    /// the root down. Going up by it, one step at a time, would take time
+    /// that grows with the square of the depth.
+    pub(crate) fn nodes_around<'node>(
+        &self,
+        node: Node<'node>,
+    ) -> impl Iterator<Item = (Node<'node>, Node<'node>)>
+    where
+        'tree: 'node,
+    {
+        let step = move |around: Node<'node>| {
+            if around == node {
+                return None;
+            }
+            // Both are of this tree, so there always is such a child.
+            let below = around.child_with_descendant(node).unwrap_or(node);
+            Some((around, below))
+        };
+        let root: Option<Node<'node>> = self.names.root;
+        iter::successors(root.and_then(step), move |(_, below)| step(*below))
     }
 
     /// The method of this file that the call `call` runs, when that is
@@ -2537,43 +2598,6 @@ fn is_block_like(kind: &str) -> bool {
             | "annotation_type_body"
             | "program"
     )
-}
-
-/// The nodes around a read, by id, to find where a value given elsewhere
-/// meets it.
-struct Ancestors(HashSet<usize>);
-
-impl Ancestors {
-    /// The nodes around `used`, itself included; `None` when it is nested
-    /// too deep to read.
-    fn of(used: Node<'_>) -> Option<Self> {
-        let mut around = HashSet::new();
-        let mut current = Some(used);
-        for _ in 0..MAX_ANCESTORS {
-            let Some(node) = current else {
-                return Some(Self(around));
-            };
-            around.insert(node.id());
-            current = node.parent();
-        }
-        None
-    }
-
-    /// Whether a value given at `given` reaches the read other than by a
-    /// loop: the innermost node around both is not an `if` or a `switch`,
-    /// whose branches the two would sit in. `None` when `given` is nested
-    /// too deep to tell.
-    fn reached_from(&self, given: Node<'_>) -> Option<bool> {
-        let mut current = given.parent();
-        for _ in 0..MAX_ANCESTORS {
-            let node = current?;
-            if self.0.contains(&node.id()) {
-                return Some(!matches!(node.kind(), "if_statement" | "switch_block"));
-            }
-            current = node.parent();
-        }
-        None
-    }
 }
 
 /// Whether only this file can call the method or constructor declared by

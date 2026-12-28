@@ -16,6 +16,10 @@ else counts as missing. In the section of the version checked, text after a
 comment, on the line that closes it, fails: put it on a line of its own.
 -->
 
+## Unreleased
+
+- **Deeply nested code:** a Java file with hundreds of blocks nested in one another, each reading a name, could hold up a scan for many seconds. A file with 400 such blocks is now read in under a second, with the same results.
+
 ## 0.3.0
 
 - **Constants of other files:** a call given a constant that another scanned file declares, such as `Signature.getInstance(Algorithms.SEAL)`, was `unknown`. Shorline now reads the constant: a `static final String`, or a field of an interface, named with its class, through a static import, or inherited. The same goes for TLS versions, and for the names of keys and curves. A file that `--exclude` leaves out still gives its constants.
