@@ -542,8 +542,8 @@ The SHA-256 of every file these tables come from. The same files give the same t
 
 | File | SHA-256 |
 | --- | --- |
-| `score.py` | `b5c5f8269f727245956871c058cd8712c3ca72037e709e3a0cd652439f06140f` |
-| `projects.tsv` | `83cc1b1117210827c306e08a143e18b2e6c294e093ca545ad201cf5c4006c79a` |
+| `score.py` | `c7d8a9453eda1dffdc48163b762bb25e42c821731f907872207476412c72b219` |
+| `projects.tsv` | `3dfd9b04b449ff35ddfda572358032e511b3ba64e538b0cda3dc5aefe8376659` |
 | `labels/precision.tsv` | `3c9594c3565c39600008ad6cc7a3f7aac7ec0b74908582684fffd64e7000211c` |
 | `labels/files.tsv` | `e405cbe466e35b0b973a6344746afb727fe9fcfed483db6852d27b5479ca15a5` |
 | `labels/recall.tsv` | `a0095934ad7563c93ac28669a74ee64be8fe681cabd1484d27ccd2083d6a9399` |

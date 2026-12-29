@@ -4,7 +4,8 @@
 #   role    known: used while Shorline was written; first: new, scanned first;
 #           held-back: new, scanned after any fixes; reserve: new, kept back
 #           longest and scanned once the fixes are done; unseen and
-#           unseen-reserve: new, chosen for 0.3.0 by a rule (see README.md)
+#           unseen-reserve: new, chosen for 0.3.0 by a rule (see README.md);
+#           unseen-0.4.0: new, chosen for 0.4.0 by the same rule
 #   url     the repository
 #   commit  the commit scanned: the head of the default branch when this list
 #           was made, early on 11 Dec 2026 (UTC), or the commit already in
@@ -34,3 +35,6 @@ wxjava	unseen	https://github.com/binarywang/WxJava	6a76e26430310406cd278469a818d
 hutool	unseen	https://github.com/chinabugotech/hutool	87ec11862baae72914df703e25939eb44a8a843c	-
 shardingsphere	unseen	https://github.com/apache/shardingsphere	cdf9e0b2a1e80bd521b0e2cce1b8f733fb1d6ae7	test/ examples/
 spring-boot	unseen-reserve	https://github.com/spring-projects/spring-boot	4f153f065644f55e201867b43911c63b482cc8ea	smoke-test/ system-test/ integration-test/ test-support/ documentation/ core/spring-boot-test*/ module/*-test/ module/spring-boot-restdocs/ module/spring-boot-resttestclient/ module/spring-boot-webtestclient/ **/src/dockerTest/ **/src/intTest/ **/src/systemTest/
+telegram-android	unseen-0.4.0	https://github.com/TelegramMessenger/Telegram-Android	4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7	TMessagesProj_AppTests/
+ghidra	unseen-0.4.0	https://github.com/NationalSecurityAgency/ghidra	d5f0e68a7a38f6f969edbc6ed18218255dfd021c	Ghidra/Test/ Ghidra/Extensions/sample/ Ghidra/Extensions/SampleTablePlugin/ Ghidra/Extensions/bundle_examples/ Ghidra/Features/BSim/other/testscripts/ Ghidra/Features/PyGhidra/src/main/py/tests/ GhidraDocs/ **/src/screen/ **/src/main/java/generic/test/ **/src/main/java/ghidra/test/ **/src/main/java/ghidra/project/test/ **/src/main/java/docking/test/
+sa-token	unseen-0.4.0	https://github.com/dromara/Sa-Token	5310534e17133c1da4e9eb297e2240fdfcc8e537	sa-token-demo/ sa-token-testing/

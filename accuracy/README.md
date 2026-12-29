@@ -287,8 +287,9 @@ They also listed the same 49 calls in the 46 files, across all 17 projects, that
 | `first` | New. Scanned first; its results may lead to fixes |
 | `held-back` | New. Not scanned until any fixes are released, so the numbers after a fix come from code no fix was made for |
 | `reserve` | New. Kept back longest: scanned once the fixes are done, as a check on code that none of them was made for |
-| `unseen` | New, chosen for 0.3.0 by [a rule of its own](#the-unseen-projects). Not scanned until 0.3.0-rc.1 is released, so no change in 0.3.0-rc.1 is made from its code |
-| `unseen-reserve` | New, chosen the same way. Kept for one round, if the results of the `unseen` projects lead to a fix: it is then scanned with the fixed build and with the released 0.2.0 |
+| `unseen` | New, chosen for 0.3.0 by [a rule of its own](#the-unseen-projects). Not scanned until 0.3.0-rc.1 is released, so no change in 0.3.0-rc.1 is made from its code. Seen since then |
+| `unseen-0.4.0` | New, chosen for 0.4.0 by [carrying that rule on](#the-unseen-projects-of-040). Not scanned until 0.4.0-rc.1 is released |
+| `unseen-reserve` | New, chosen with the `unseen` ones. Kept for one round, if the results of unseen projects lead to a fix: it is then scanned with the fixed build and with the last release before it. Those of 0.3.0-rc.1 led to none, so it is kept for 0.4.0 |
 
 The headline is all new projects when the first results lead to no fixes. When they do, the headline is the held-back projects on the release with the fixes, with the earlier numbers beside it, and the first projects scanned again are marked as seen during the fixes. The reserve has a row of its own beside the headline.
 
@@ -297,13 +298,13 @@ The headline is all new projects when the first results lead to no fixes. When t
 **A project scanned again with a later build** keeps its commit and the files drawn for recall:
 
 - **The draw is made again** over the new scan. A call's key leaves out the build, so a call keeps its place in the order. A new call can push an earlier one out of a group that has a limit.
-- **The draw also takes every finding that an earlier build lacks,** and every alert that it marks otherwise as a default, as the group `new`: see [Precision](#precision-1). It records each of them in `changes.tsv`, whatever group took it, with each named finding of the earlier build that the later one lacks, in test code too. For 0.3.0 and its release candidates the earlier build is 0.2.0-rc.1, the last one measured before it.
+- **The draw also takes every finding that an earlier build lacks,** and every alert that it marks otherwise as a default, as the group `new`: see [Precision](#precision-1). It records each of them in `changes.tsv`, whatever group took it, with each named finding of the earlier build that the later one lacks, in test code too. For 0.3.0 and its release candidates the earlier build is 0.2.0-rc.1, the last one measured before it. For 0.4.0 and its release candidates it is 0.3.0-rc.1.
 - **A first label is copied from the last build labeled only when nothing about the call changed:** its group, path, line, rule, symbol and algorithm, the SARIF results on its line, its mark as a default, and its occurrence in the CBOM, apart from rules that other calls add to a component it shares. Every other call is labeled anew.
 - **The second labeler's tenth is drawn again** for the new build, so it can take calls whose first label was copied.
 - **Each call listed for recall gets a row for the new build,** with `found`, `named` and `covered` set from the new scan and the new build's README.
 - **The known projects are scanned again too.** Their row stays apart and is never the headline.
 
-Each commit is the head of the project's default branch when the list was made, early on 11 Dec 2026 (UTC), or, for the known projects, the commit already in use. The unseen projects are at the head of their default branch on the day their list was made.
+Each commit is the head of the project's default branch when the list was made, early on 11 Dec 2026 (UTC), or, for the known projects, the commit already in use. The unseen projects, those of 0.4.0 too, are at the head of their default branch on the day their list was made, 22 Dec 2026 (UTC).
 
 ### The unseen projects
 
@@ -330,6 +331,27 @@ Each commit is the head of the project's default branch when the list was made, 
 - **Recall is given at both builds,** over the same files and calls, so the difference is the number of calls that gain a name. With three projects that number is rough.
 - **If their results lead to a fix,** of any size, the three are marked as seen, and the fourth gets its one round: it is scanned on one day with the fixed build and with the released 0.2.0, and measured the same way.
 
+### The unseen projects of 0.4.0
+
+**Why new ones are needed.** 0.4.0 adds rules for calls that 0.3.0 does not find. Most were picked from the calls that 0.3.0-rc.1 missed in the 17 projects scanned so far, those with the role `unseen` among them. The others close limits that Shorline's README lists. So figures from any of the 17 flatter it.
+
+**How they are chosen.** The rule above is carried on, over the same list and in the same order. This was written before any of these projects was cloned:
+
+1. **The next in the order are taken,** from the 15th on, by steps 4 and 5: each is cloned at its commit in [unseen.tsv](unseen.tsv), its own test directories are listed, and its lines are counted.
+2. **The first three with 15 lines or more are pinned** in `projects.tsv` as `unseen-0.4.0`.
+3. **If fewer than three pass before the 100 run out,** those that passed are used. The next 100 of that day's list were not saved, so they cannot follow.
+
+The 15th to the 25th in the order were taken, and the 25th was the third to pass. They are Telegram-Android, with 40 lines, Ghidra, with 19, and Sa-Token, with 16. The same three pass when only the directories that every project shares are left out, with 40, 19 and 17. Those counts were made first, so they were known when each project's own directories were listed, from their names alone.
+
+`unseen-reserve` keeps its project, which has not been scanned.
+
+**How they are measured:** as [the unseen projects](#the-unseen-projects) of 0.3.0 were, with 0.4.0-rc.1 in the place of 0.3.0-rc.1, and the released 0.3.0 in the place of 0.2.0.
+
+- **Both scans of a project are made on one day,** once 0.4.0-rc.1 is released, and neither earlier.
+- **Recall at both builds** gives the number of calls that 0.4.0-rc.1 finds and 0.3.0 does not. With three projects that number is rough.
+- **A call that 0.4.0-rc.1 still misses is no reason for a fix.** It is counted, and a later version may add a rule for it.
+- **If their results lead to a fix,** of any size, the three are marked as seen, and `unseen-reserve` gets its one round.
+
 ## What 0.3.0 has to meet
 
 These conditions were written before any scan of 0.3.0, except for what the first one says of new TLS contexts and keys. That was added on 26 Dec 2026, before the release of 0.3.0-rc.1: see [Changes after the first scan](#changes-after-the-first-scan).
@@ -344,6 +366,17 @@ These conditions were written before any scan of 0.3.0, except for what the firs
 
   Any other is a name that a call lost, and has to be the exception above.
 - **A fix that comes from the unseen projects** sends the fixed build to the `unseen-reserve` project, for its one round. That project has to meet the first three conditions by itself, not pooled with the others. If it does not, the change in 0.3.0 at fault is taken out, since no unseen project is left to test another fix. If no change in 0.3.0 is at fault, the release waits.
+
+## What 0.4.0 has to meet
+
+These conditions were written before any rule of 0.4.0 was added and before any of its unseen projects was cloned, except for what the third one says of engines and modes. That was added once the projects were chosen, before any scan of them or look at their code. Most of these rules had been tried on the 17 projects by then, so most of what they add there was known.
+
+- **No new finding is wrong,** in any project. This is the first condition of [0.3.0](#what-030-has-to-meet), with its rules for marks as a default, for `marks.tsv` and for a call that cannot be settled.
+- **The unseen projects of 0.4.0 meet the aim:** at least 90% of the alerts checked in their group `alert` are `correct`, pooled. That is the row `unseen-0.4.0 projects` in the table of calls that alert, outside test code, in `results.md`. With fewer than 20 alerts there, at most one may be wrong. Below that, the cause is fixed.
+- **No call loses a name that 0.3.0-rc.1 gives it,** or that 0.3.0 gives it in an unseen project of 0.4.0. There is no exception this time. What counts as no loss is what counted for 0.3.0, and two cases more:
+  - a name that gains its parameter set: `ML-KEM` that becomes `ML-KEM-1024`, or `XDH` that becomes `X25519`;
+  - the name of an engine that becomes part of the name of the mode it is built in, also where the two are on different lines: `DES` that becomes `DES-CFB`.
+- **A fix that comes from the unseen projects of 0.4.0** sends the fixed build to the `unseen-reserve` project, for its one round. That project has to meet the first three conditions by itself, not pooled with the others. If it does not, the change in 0.4.0 at fault is taken out. If no change in 0.4.0 is at fault, the release waits.
 
 ## Test code
 
@@ -515,6 +548,7 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
 | 26 Dec 2026 | The names of new keys, and of new TLS contexts that do not alert, are checked in `marks.tsv` | No new finding may be wrong, but the draw leaves these out, so no labeler would have read them. One that cannot be settled counts as wrong, as in `precision.tsv`. In the projects already scanned, a build made before the release of 0.3.0-rc.1 gives 22 of them among 86 new findings outside test code. That count was seen before this was written. No unseen project had been scanned |
 | 27 Dec 2026 | In the unseen projects, 31 of the 76 files, which hold 73 of the 97 calls, were listed for recall after Shorline's output for their drawn calls had been seen, and 42 were read in full only after its output for all their calls had been seen | The calls drawn for precision were labeled before the files were read, and 42 files were at first read only in part, or searched for crypto keywords. This departs from step 3 of recall. The list of calls was finished before the rest of the output was opened, and reading the 42 files in full added no call to it |
 | 27 Dec 2026 | The notes of 30 calls get the key size that the code shows, and two notes on plain digests are corrected, at every build that lists them | The third rule on verdicts asks for these sizes. The second labeler's notes at 0.3.0-rc.1 gave some that the first labels left out, and a search of the file behind every RSA, DSA and DH call without a size found the rest. The other two notes are on PDFBox: `CertInformationHelper` line 55 hashes a signature, not a certificate, and `OcspHelper` line 640 hashes the issuer's name as well as its key. No label changed, and none of the 30 calls is shown to use a key under 2048 bits, so no figure moves |
+| 28 Dec 2026 | The role `unseen-0.4.0`, the rule that chooses its projects, and the conditions 0.4.0 has to meet | Most rules that 0.4.0 adds were picked from calls missed in the 17 projects, so those cannot show how it does on other code. All of this was written before any of these rules was added. Most of them had been tried on the 17 projects, and none on any other |
 
 ## Running it
 
