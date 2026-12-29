@@ -2739,7 +2739,9 @@ impl<'tree> File<'_, 'tree> {
                         .returned_type(current, self.source, self.search)
                 }
                 "field_access" if self.is_on_other_type(current, expected) => continue,
-                "field_access" if is_on_this(current) => this_field_type(current, self.source),
+                "field_access" if is_on_this(current) => {
+                    this_field_type(current, self.resolved, self.source)
+                }
                 _ => self
                     .variable_named(current)
                     .and_then(|variable| self.resolved.declared(variable))
@@ -3187,15 +3189,19 @@ pub(crate) fn declared_type(name: Node<'_>) -> Option<Node<'_>> {
 /// The type the field in `access`, `this.<field>`, is declared with, when
 /// the class `this` stands for declares it. A field it inherits is not
 /// found.
-fn this_field_type<'tree>(access: Node<'tree>, source: &[u8]) -> Option<Node<'tree>> {
+fn this_field_type<'name, 'tree: 'name>(
+    access: Node<'name>,
+    resolved: &Resolved<'tree>,
+    source: &[u8],
+) -> Option<Node<'name>> {
     let field = access.child_by_field_name("field")?;
     let field = text(field, source);
     // The innermost class body: `this` in an anonymous class is that
     // class, and in a lambda the class around it.
-    let mut body = access.parent()?;
-    while !matches!(body.kind(), "class_body" | "enum_body_declarations") {
-        body = body.parent()?;
-    }
+    let around = resolved.nodes_around(access).map(|(node, _)| node);
+    let body = around
+        .filter(|node| matches!(node.kind(), "class_body" | "enum_body_declarations"))
+        .last()?;
     let mut members = body.walk();
     let declaration = body
         .named_children(&mut members)
@@ -3960,7 +3966,7 @@ mod tests {
     use shorline_core::{Policy, Verdict};
 
     use super::*;
-    use crate::scope::{MAX_DEFINITIONS, MAX_PATH_TYPES};
+    use crate::scope::{MAX_ANCESTORS, MAX_DEFINITIONS, MAX_PATH_TYPES};
 
     fn scan(source: &str) -> Scan {
         Analyzer::new()
@@ -5375,6 +5381,117 @@ class A {
         ));
         assert_eq!(names_seen(&direct), ["AES", "DES"]);
         assert_eq!(names_seen(&through), ["unknown"]);
+    }
+
+    #[test]
+    fn a_read_in_deeply_nested_code_takes_the_value_of_its_own_block() {
+        let depth = 160;
+        let either = |level: usize| {
+            if level.is_multiple_of(2) {
+                "AES"
+            } else {
+                "DES"
+            }
+        };
+        let expected: Vec<&str> = (0..depth).map(either).chain(["unknown", "RC4"]).collect();
+        // How each block starts, with `#` for its level.
+        for open in [
+            "for (int i# = 0; i# < k; i#++) {",
+            "if (k > #) {",
+            "while (k > #) {",
+            "switch (k) { case #:",
+        ] {
+            let reads: Vec<String> = (0..depth)
+                .map(|level| {
+                    let name = either(level);
+                    format!("{open} String name# = \"{name}\"; Cipher.getInstance(name#);\n")
+                        .replace('#', &level.to_string())
+                })
+                .collect();
+            // One branch of the innermost `if` does not see what the other
+            // gives, and the code after it does.
+            let source = format!(
+                "import javax.crypto.Cipher;\n\
+                 class A {{ void a(int k) throws Exception {{ String last;\n\
+                 {}if (k == 0) {{ last = \"RC4\"; }} else {{ Cipher.getInstance(last); }}\n\
+                 Cipher.getInstance(last);\n\
+                 {} }} }}\n",
+                reads.concat(),
+                "}".repeat(depth)
+            );
+            assert!(!scan(&source).syntax_errors, "{open}");
+            assert_eq!(names_seen(&source), expected, "{open}");
+        }
+    }
+
+    #[test]
+    fn a_local_is_read_up_to_each_limit_of_nesting_and_not_past_it() {
+        let nested = |blocks: usize, code: &str| {
+            format!("{}{code}{}", "{ ".repeat(blocks), " }".repeat(blocks))
+        };
+        let method = |body: &str| {
+            format!(
+                "import javax.crypto.Cipher;\n\
+                 class A {{ void a() throws Exception {{ {body} }} }}\n"
+            )
+        };
+
+        // From the root to the name read, itself included: the file, the
+        // class and its body, the method and its body, then the blocks, the
+        // statement, the call and its arguments.
+        let read = |blocks: usize| {
+            let read = nested(blocks, "Cipher.getInstance(name);");
+            names_seen(&method(&format!("String name = \"AES\"; {read}")))
+        };
+        let most = MAX_ANCESTORS - 1 - 9;
+        assert_eq!(read(most), ["AES"]);
+        assert_eq!(read(most + 1), ["unknown"]);
+
+        // From the body of the method to the value: the blocks, the
+        // statement, the assignment and the value itself.
+        let given = |blocks: usize| {
+            let given = nested(blocks, "name = \"AES\";");
+            names_seen(&method(&format!(
+                "String name; {given} Cipher.getInstance(name);"
+            )))
+        };
+        let most = MAX_ANCESTORS - 3;
+        assert_eq!(given(most), ["AES"]);
+        assert_eq!(given(most + 1), ["unknown"]);
+    }
+
+    #[test]
+    fn a_field_is_read_at_any_depth_of_nesting() {
+        let depth = MAX_ANCESTORS * 2;
+        let nested = |code: &str| format!("{}{code}{}", "{ ".repeat(depth), " }".repeat(depth));
+        // In the constructor, the first read comes before the assignment.
+        // The code of a lambda runs later, and so does the constructor of
+        // another class.
+        let read = "Cipher.getInstance(name);";
+        let source = format!(
+            "import javax.crypto.Cipher;\n\
+             import org.bouncycastle.crypto.engines.SM2Engine;\n\
+             class A {{\n\
+             private String name = \"AES\";\n\
+             private SM2Engine.Mode order;\n\
+             A(int k) throws Exception {{\n\
+             {}\n\
+             {}\n\
+             name = \"DES\";\n\
+             {}\n\
+             {}\n\
+             }}\n\
+             class Inner {{ Inner() throws Exception {{ {} }} }} }}\n",
+            nested(read),
+            nested(&format!("Runnable later = () -> {{ {read} }};")),
+            nested(read),
+            nested("new SM2Engine(this.order);"),
+            nested(read),
+        );
+        assert_eq!(
+            names_seen(&source),
+            ["AES", "DES", "DES", "DES", "SM2withSM3", "DES"]
+        );
     }
 
     /// The name and confidence of each finding.
