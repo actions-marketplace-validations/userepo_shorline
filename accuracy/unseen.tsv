@@ -1,5 +1,5 @@
 rank	repository	stars	left_out	commit	lines
-1	NationalSecurityAgency/ghidra	103668	-	d5f0e68a7a38f6f969edbc6ed18218255dfd021c	-
+1	NationalSecurityAgency/ghidra	103668	-	d5f0e68a7a38f6f969edbc6ed18218255dfd021c	19
 2	iluwatar/java-design-patterns	94994	no software project: examples of design patterns	4cabb204f240240bea319605a5ffa46ded728001	-
 3	macrozheng/mall	85116	-	dcaa93b3150352e5044708d7211b5bed0af4509f	0
 4	spring-projects/spring-boot	82029	-	4f153f065644f55e201867b43911c63b482cc8ea	23
@@ -14,7 +14,7 @@ rank	repository	stars	left_out	commit	lines
 13	skylot/jadx	52419	-	63356dd4742b4703e991d12e261ce2eb35bd5a77	-
 14	google/guava	51933	-	832ebe347da49dea6603b9034fe7556336122bee	-
 15	jeecgboot/JeecgBoot	48856	no Maven or Gradle build at the top	909c80430912d03b9ebd090b64919a3e187cf183	-
-16	ReactiveX/RxJava	48128	-	7dac81ba55b56ed1c49e9850099cc44ced4e5c95	-
+16	ReactiveX/RxJava	48128	-	7dac81ba55b56ed1c49e9850099cc44ced4e5c95	0
 17	ashishps1/awesome-system-design-resources	44031	no Maven or Gradle build at the top	a2b05176b75e3baa90cc975d3c993b353a8f96f9	-
 18	lysine-dev/retrofit	43938	-	15c73375c1bd118fcb8ddab24b77c95585b13269	0
 19	apache/dubbo	41570	-	20a725c0e8a65f23b8b9914d2d5cb8adb9f150f3	-
@@ -35,12 +35,12 @@ rank	repository	stars	left_out	commit	lines
 34	zxing/zxing	34411	-	2a59436247e911de1a0e768f41d2147a629b0358	-
 35	xkcoding/spring-boot-demo	33997	no software project: tutorial with examples	87a142f9604c1a5365b4d24d22c2c11c26a9d5ab	-
 36	alibaba/nacos	33591	-	972100bfcc30d5c7ac9904c9be262c8a88eb894d	-
-37	Blankj/AndroidUtilCode	33576	-	7b4caf9e5440046b3fefb63b6b6e2ead7ebaf809	-
+37	Blankj/AndroidUtilCode	33576	-	7b4caf9e5440046b3fefb63b6b6e2ead7ebaf809	9
 38	alibaba/easyexcel	33483	archived	aae9c61ab603c04331333782eedd2896d7bc5386	-
 39	binarywang/WxJava	33243	-	6a76e26430310406cd278469a818d53909489274	44
 40	floci-io/floci	32655	-	17e2af9a945d642dbd8c99a4166b19b6b606ea1b	-
 41	conductor-oss/conductor	32604	-	2c1efd15087552403bc8081e5fe59b24e9cb5c87	-
-42	TelegramMessenger/Telegram-Android	30766	-	4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7	-
+42	TelegramMessenger/Telegram-Android	30766	-	4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7	40
 43	opendataloader-project/opendataloader-pdf	30745	no Maven or Gradle build at the top	3b64084804dd111275d4acc94f3f44b0daad983a	-
 44	xuxueli/xxl-job	30719	-	693d27640be76d02ed7214ede57ce75f7f9ebb71	-
 45	kestra-io/kestra	30559	-	ffa3283251a170acdbece8199e30ea074346ae9f	-
@@ -67,13 +67,13 @@ rank	repository	stars	left_out	commit	lines
 66	alibaba/fastjson	25532	archived	c942c83443117b73af5ad278cc780270998ba3e1	-
 67	JakeWharton/butterknife	25287	-	fcdebedf3276096db2f51bf6372b849b5a9c75ed	-
 68	hollischuang/toBeTopJavaer	25246	no Maven or Gradle build at the top	4173f8a806c130d2ae6c71b678a06bb63c9213bb	-
-69	scwang90/SmartRefreshLayout	25067	-	224db48f8af897a930b810a6b6fc55af8cef0d57	-
+69	scwang90/SmartRefreshLayout	25067	-	224db48f8af897a930b810a6b6fc55af8cef0d57	0
 70	apache/skywalking	25050	-	7039396d712fbd345db18c102d480b69aa8e3967	-
 71	dataease/dataease	24798	-	1b297d20696924b1854bf4e26a2da92caabd07db	-
 72	greenrobot/EventBus	24658	-	0194926b3bcf70cc0d7bfd3c5da16708dd5ab876	-
 73	proxyee-down-org/proxyee-down	24556	archived	a8f1709f1603ef0c92e4818261842cb4eb804f79	-
-74	Netflix/Hystrix	24474	-	5ce3bc58c38e7ca60ef2fe0e516e390e294ad941	-
-75	redisson/redisson	24446	-	79031f991780fb264fc150029111b328a1bf2f4d	-
+74	Netflix/Hystrix	24474	-	5ce3bc58c38e7ca60ef2fe0e516e390e294ad941	0
+75	redisson/redisson	24446	-	79031f991780fb264fc150029111b328a1bf2f4d	3
 76	kunal-kushwaha/DSA-Bootcamp-Java	24307	no Maven or Gradle build at the top	6bc4d8bf8ac5e434ac9083e1c01210e42f2a762c	-
 77	google/gson	24247	-	e44a74aa314719656369f5f6773fe0d358f8a8cd	0
 78	EnterpriseQualityCoding/FizzBuzzEnterpriseEdition	23974	no software project: example, as its page says	4922c077c07a3744ae67ee8a932786f15bf57411	-
@@ -86,16 +86,16 @@ rank	repository	stars	left_out	commit	lines
 85	google/ExoPlayer	21924	-	dd430f7053a1a3958deea3ead6a0565150c06bfc	5
 86	elunez/eladmin	21874	no Maven or Gradle build at the top	3930839e728e82092f83def937ce54855b7928a7	-
 87	oracle/graal	21776	no Maven or Gradle build at the top	702311ed3e40ac19f975f70407a9d6535e6aa216	-
-88	CarGuo/GSYVideoPlayer	21526	-	5312cb8f0c8a8717c01acf22da90e3d46a199ee5	-
+88	CarGuo/GSYVideoPlayer	21526	-	5312cb8f0c8a8717c01acf22da90e3d46a199ee5	1
 89	brettwooldridge/HikariCP	21264	-	a4d93f4f85517f90e632b795486d7102e933d7ff	0
 90	apache/shardingsphere	20850	-	cdf9e0b2a1e80bd521b0e2cce1b8f733fb1d6ae7	16
 91	mybatis/mybatis-3	20429	-	b5f9844693e53d45f1add2e4be961acbca0d8458	-
 92	linlinjava/litemall	20426	-	a1ef964a718b7277925b19ea26afe78ea3a1d325	-
 93	didi/DoKit	20402	no Maven or Gradle build at the top	626827cddb2feb2f3aee87a52a064b4e5ca2bed4	-
 94	yudaocode/SpringBoot-Labs	20100	no software project: tutorials with examples	6c12efaed06d12907a0f40dd2ad1f7020aec8798	-
-95	YunaiV/yudao-cloud	19933	-	b6da427e9c890a7f1b988b02041cace52d5b6ab9	-
+95	YunaiV/yudao-cloud	19933	-	b6da427e9c890a7f1b988b02041cace52d5b6ab9	5
 96	ReactiveX/RxAndroid	19872	-	35cc1292b86a95a3f16ffcdb93e002b04790bd80	-
-97	dromara/Sa-Token	19138	-	5310534e17133c1da4e9eb297e2240fdfcc8e537	-
+97	dromara/Sa-Token	19138	-	5310534e17133c1da4e9eb297e2240fdfcc8e537	16
 98	antlr/antlr4	19066	-	f78555a0a2325036d14bb8c36ad4e78c262b1840	-
 99	williamfiset/algorithms	18926	no Maven or Gradle build at the top	da35c189bf2e5c4cc1586871f15b9a8013c45fe1	-
-100	dianping/cat	18911	-	e815e74d4c2dd74edac831241f1253fcc7d25381	-
+100	dianping/cat	18911	-	e815e74d4c2dd74edac831241f1253fcc7d25381	0

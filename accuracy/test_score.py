@@ -716,14 +716,28 @@ class NewFindingsTest(Fixture):
             self.assertEqual([one["key"] for one in found], expected, (before, now))
 
     def test_an_unseen_project_is_compared_at_its_first_draw_and_pooled_apart(self):
-        text = self.projects.read_text(encoding="utf-8").replace("\tfirst\t", "\tunseen\t")
-        self.projects.write_text(text, encoding="utf-8", newline="\n")
-        code, _, err = self.draw()
-        self.assertEqual(code, 1)
-        self.assertIn("harbor has an earlier scan to compare with", err)
+        text = self.projects.read_text(encoding="utf-8")
+        for role in score.UNSEEN_ROLES:
+            with self.subTest(role=role):
+                self.projects.write_text(
+                    text.replace("\tfirst\t", f"\t{role}\t"), encoding="utf-8", newline="\n")
+                code, _, err = self.draw()
+                self.assertEqual(code, 1)
+                self.assertIn("harbor has an earlier scan to compare with", err)
+                named = score.read_projects(self.projects)
+                self.assertEqual(score.pools(named), [(f"{role} projects", ["harbor"]), ("all new projects", [])])
         self.draw_later()
-        named = score.read_projects(self.projects)
-        self.assertEqual(score.pools(named), [("unseen projects", ["harbor"]), ("all new projects", [])])
+
+    def test_the_unseen_projects_of_two_releases_are_not_pooled_together(self):
+        with self.projects.open("a", encoding="utf-8", newline="\n") as file:
+            for name, role in (("quay", "unseen"), ("mole", "unseen-0.4.0")):
+                file.write(f"{name}\t{role}\thttps://example.invalid/{name}\t{'1' * 40}\t-\n")
+        self.assertEqual(score.pools(score.read_projects(self.projects)), [
+            ("first projects", ["harbor"]),
+            ("unseen projects", ["quay"]),
+            ("unseen-0.4.0 projects", ["mole"]),
+            ("all new projects", ["harbor"]),
+        ])
 
 
 class LikelyTest(Fixture):
@@ -1222,10 +1236,11 @@ class ResultsTest(unittest.TestCase):
 
 
 class UnseenTest(unittest.TestCase):
-    def test_the_unseen_projects_are_the_first_four_of_the_list_that_pass(self):
+    def test_the_unseen_projects_are_the_first_seven_of_the_list_that_pass(self):
         """unseen.tsv and projects.tsv follow the rule in README.md: the
         repositories not left out are taken in the order of their hash,
-        until four have 15 lines or more."""
+        until seven have 15 lines or more: four for 0.3.0, then three for
+        0.4.0."""
         here = pathlib.Path(score.__file__).resolve().parent
         columns = ("rank", "repository", "stars", "left_out", "commit", "lines")
         rows = score.read_tsv(here / "unseen.tsv", columns)
@@ -1237,12 +1252,12 @@ class UnseenTest(unittest.TestCase):
         self.assertEqual(taken, order[:len(taken)])
         self.assertEqual({row["lines"] for row in rows if row["left_out"] != "-"}, {"-"})
         passed = [row for row in taken if int(row["lines"]) >= 15]
-        self.assertEqual(len(passed), 4)
+        self.assertEqual(len(passed), 7)
         self.assertEqual(taken[-1], passed[-1])
         projects = score.read_projects(here / "projects.tsv").values()
         pinned = [(project["role"], project["url"], project["commit"])
                   for project in projects if project["role"] in score.UNSEEN_ROLES]
-        roles = ["unseen"] * 3 + ["unseen-reserve"]
+        roles = ["unseen"] * 3 + ["unseen-reserve"] + ["unseen-0.4.0"] * 3
         self.assertEqual(pinned, [(role, f"https://github.com/{row['repository']}", row["commit"])
                                   for role, row in zip(roles, passed)])
 
