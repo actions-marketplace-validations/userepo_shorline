@@ -743,7 +743,10 @@ fn crypto_properties(
         asset_type: CryptoAssetType::Algorithm,
         algorithm_properties: Some(AlgorithmProperties {
             primitive: Some(primitive),
-            parameter_set_identifier: parameters.length(),
+            parameter_set_identifier: parameters
+                .parameter_set
+                .clone()
+                .or_else(|| parameters.length()),
             curve: parameters.curve.clone(),
             // Under integrated encryption the mode is its block cipher's,
             // which only the name records, not the scheme's own.
@@ -845,7 +848,7 @@ fn padding(padding: &Padding) -> CryptoPadding {
 ///
 /// 0 means a quantum computer breaks the algorithm outright. 1 to 5 are the
 /// categories NIST defines against AES and SHA-2 at their standard sizes,
-/// and assigns to each ML-KEM and ML-DSA parameter set.
+/// and assigns to each ML-KEM, ML-DSA and SLH-DSA parameter set.
 /// `None` means this writer makes no claim: the size is unknown or
 /// non-standard, the family has no category this model can derive, or the
 /// key comes from a password, which can be weaker than any key size.
@@ -894,6 +897,13 @@ fn nist_quantum_security_level(
             44 => Some(2),
             65 => Some(3),
             87 => Some(5),
+            _ => None,
+        },
+        // The sets of FIPS 205, small and fast, over SHA-2 and SHAKE.
+        Algorithm::SlhDsa => match parameters.parameter_set.as_deref()? {
+            "SHA2-128s" | "SHA2-128f" | "SHAKE-128s" | "SHAKE-128f" => Some(1),
+            "SHA2-192s" | "SHA2-192f" | "SHAKE-192s" | "SHAKE-192f" => Some(3),
+            "SHA2-256s" | "SHA2-256f" | "SHAKE-256s" | "SHAKE-256f" => Some(5),
             _ => None,
         },
         _ => None,
@@ -978,6 +988,12 @@ mod tests {
         assert_eq!(level(Algorithm::MlKem, &bits(768)), Some(3));
         assert_eq!(level(Algorithm::MlDsa, &bits(87)), Some(5));
         assert_eq!(level(Algorithm::MlDsa, &Parameters::default()), None);
+        let set = |name| Parameters::default().with_parameter_set(name);
+        assert_eq!(level(Algorithm::SlhDsa, &set("SHA2-128s")), Some(1));
+        assert_eq!(level(Algorithm::SlhDsa, &set("SHAKE-192f")), Some(3));
+        assert_eq!(level(Algorithm::SlhDsa, &set("SHAKE-256s")), Some(5));
+        assert_eq!(level(Algorithm::SlhDsa, &set("SHA2-512s")), None);
+        assert_eq!(level(Algorithm::SlhDsa, &Parameters::default()), None);
         assert_eq!(nist_quantum_security_level(None, &bits(256)), None);
     }
 

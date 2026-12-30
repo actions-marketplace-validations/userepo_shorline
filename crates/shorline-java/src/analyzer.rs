@@ -413,6 +413,7 @@ enum Setting {
     Known {
         key_size: Option<u32>,
         curve: Option<String>,
+        parameter_set: Option<String>,
         /// The matched constructor that carried it, which folds into the
         /// generator's finding.
         from: Option<MatchIndex>,
@@ -1520,7 +1521,10 @@ impl<'tree> File<'_, 'tree> {
                 .map(|call| self.setting(call, &generator, by_match, several, findings))
                 .collect();
             let Some(Setting::Known {
-                key_size, curve, ..
+                key_size,
+                curve,
+                parameter_set,
+                ..
             }) = settings.first()
             else {
                 continue;
@@ -1533,7 +1537,7 @@ impl<'tree> File<'_, 'tree> {
             if !agree {
                 continue;
             }
-            let (key_size, curve) = (*key_size, curve.clone());
+            let (key_size, curve, set) = (*key_size, curve.clone(), parameter_set.clone());
             if let Some(Some((_, finding))) = findings.get_mut(index.0) {
                 let parameters = &mut finding.parameters;
                 // What the name fixes stays. A curve it fixes says the
@@ -1544,6 +1548,9 @@ impl<'tree> File<'_, 'tree> {
                 }
                 if parameters.curve.is_none() {
                     parameters.curve = curve;
+                }
+                if parameters.parameter_set.is_none() {
+                    parameters.parameter_set = set;
                 }
                 // A size that picks the curve says the curve, as a name
                 // that fixes one does.
@@ -1594,6 +1601,7 @@ impl<'tree> File<'_, 'tree> {
             return Setting::Known {
                 key_size: Some(bits),
                 curve: None,
+                parameter_set: None,
                 from: None,
             };
         }
@@ -1625,14 +1633,18 @@ impl<'tree> File<'_, 'tree> {
             .as_ref()
             .is_some_and(|algorithm| same_key_family(generator, algorithm));
         let Parameters {
-            key_size, curve, ..
+            key_size,
+            curve,
+            parameter_set,
+            ..
         } = &inner.parameters;
-        if !fits || (key_size.is_none() && curve.is_none()) {
+        if !fits || (key_size.is_none() && curve.is_none() && parameter_set.is_none()) {
             return Setting::Unknown;
         }
         Setting::Known {
             key_size: *key_size,
             curve: curve.clone(),
+            parameter_set: parameter_set.clone(),
             from: Some(index),
         }
     }
@@ -2922,14 +2934,16 @@ fn same_setting(left: &Setting, right: &Setting) -> bool {
             Setting::Known {
                 key_size: left_size,
                 curve: left_curve,
+                parameter_set: left_set,
                 ..
             },
             Setting::Known {
                 key_size: right_size,
                 curve: right_curve,
+                parameter_set: right_set,
                 ..
             },
-        ) => left_size == right_size && left_curve == right_curve,
+        ) => left_size == right_size && left_curve == right_curve && left_set == right_set,
         _ => false,
     }
 }
@@ -4810,7 +4824,7 @@ mod tests {
         let ids: Vec<&str> = analyzer.rule_ids().map(RuleId::as_str).collect();
         // The calls of both tables, then the constructors of both.
         assert_eq!(
-            ids.get(..20),
+            ids.get(..28),
             Some(
                 &[
                     "java/jca/cipher",
@@ -4832,6 +4846,14 @@ mod tests {
                     "java/bc/nist-named-curves",
                     "java/bc/ec-named-curve-table",
                     "java/bc/jce-ec-named-curve-table",
+                    "java/bc/jce-ec-gost-named-curve-table",
+                    "java/bc/x962-named-curves",
+                    "java/bc/teletrust-named-curves",
+                    "java/bc/anssi-named-curves",
+                    "java/bc/gm-named-curves",
+                    "java/bc/gost-named-curves",
+                    "java/bc/gost-named-curves-by-name",
+                    "java/bc/ec-util-named-curve",
                     "java/bc/ed25519-sign",
                 ][..]
             )
@@ -4853,7 +4875,7 @@ mod tests {
             ids.get(ids.len().saturating_sub(2)..),
             Some(&["java/bc/blake2s-digest", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 189);
+        assert_eq!(ids.len(), 204);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.
@@ -7305,6 +7327,99 @@ class A {
                 ("ML-KEM".to_owned(), Confidence::High),
                 ("ML-KEM-768".to_owned(), Confidence::Default),
             ]
+        );
+    }
+
+    #[test]
+    fn a_parameter_set_that_is_text_joins_a_generator_as_a_number_does() {
+        let source = r#"import java.security.KeyPairGenerator;
+import java.security.spec.NamedParameterSpec;
+class A {
+    void known() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("SLH-DSA");
+        g.initialize(new NamedParameterSpec("SLH-DSA-SHA2-128s"));
+    }
+    void fixedByTheName() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("SLH-DSA-SHAKE-256F");
+        g.initialize(new NamedParameterSpec("SLH-DSA-SHAKE-256F"));
+    }
+    void either(boolean small) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("SLH-DSA");
+        if (small) g.initialize(new NamedParameterSpec("SLH-DSA-SHA2-192s"));
+        else g.initialize(new NamedParameterSpec("SLH-DSA-SHA2-192f"));
+    }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            [
+                "SLH-DSA-SHA2-128s",
+                "SLH-DSA-SHAKE-256f",
+                "SLH-DSA",
+                "SLH-DSA-SHA2-192s",
+                "SLH-DSA-SHA2-192f",
+            ]
+        );
+    }
+
+    #[test]
+    fn sm4_names_the_mode_it_runs_in_and_has_no_verdict() {
+        let source = r"import org.bouncycastle.crypto.engines.SM4Engine;
+import org.bouncycastle.crypto.macs.CMac;
+import org.bouncycastle.crypto.modes.*;
+class A {
+    void a() {
+        new CBCBlockCipher(new SM4Engine());
+        GCMBlockCipher.newInstance(new SM4Engine());
+        new CFBBlockCipher(new SM4Engine(), 128);
+        new CMac(new SM4Engine());
+    }
+}
+";
+        assert_eq!(
+            names_seen(source),
+            ["SM4-CBC", "SM4-GCM", "SM4-CFB", "SM4-CMAC"]
+        );
+    }
+
+    #[test]
+    fn an_sm3_digest_passed_inline_is_reported_beside_the_class() {
+        let source = r"import org.bouncycastle.crypto.digests.SM3Digest;
+import org.bouncycastle.crypto.macs.HMac;
+import org.bouncycastle.crypto.signers.SM2Signer;
+class A {
+    void a() {
+        new HMac(new SM3Digest());
+        new SM2Signer(new SM3Digest());
+    }
+}
+";
+        assert_eq!(names_seen(source), ["HMAC", "SM3", "SM2", "SM3"]);
+    }
+
+    #[test]
+    fn a_feedback_mode_takes_its_engine_and_is_dropped_without_one() {
+        let source = r"import org.bouncycastle.crypto.BlockCipher;
+import org.bouncycastle.crypto.engines.*;
+import org.bouncycastle.crypto.modes.*;
+class A {
+    void inline() {
+        new CFBBlockCipher(new DESEngine(), 8);
+        new OFBBlockCipher(new DESedeEngine(), 64);
+    }
+    void builtElsewhere() {
+        BlockCipher engine = new AESEngine();
+        new CFBBlockCipher(engine, 128);
+        new OFBBlockCipher(engine, 128);
+    }
+    void noRuleForTheEngine() {
+        new CFBBlockCipher(new TwofishEngine(), 128);
+    }
+}
+";
+        assert_eq!(
+            names_seen(source),
+            ["DES-CFB", "3DES-OFB", "AES", "unknown"]
         );
     }
 

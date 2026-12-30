@@ -48,6 +48,7 @@ struct RawName {
     family: String,
     key_size: Option<u32>,
     truncated_from: Option<u32>,
+    parameter_set: Option<String>,
     curve: Option<String>,
     mode: Option<String>,
     padding: Option<String>,
@@ -784,6 +785,7 @@ fn read_entry(raw: &RawName) -> Result<Named, String> {
     let mut parameters = Parameters::default();
     parameters.key_size = raw.key_size;
     parameters.truncated_from = raw.truncated_from;
+    parameters.parameter_set.clone_from(&raw.parameter_set);
     parameters.curve.clone_from(&raw.curve);
     parameters.mode = mode;
     parameters.padding = padding;
@@ -2531,6 +2533,34 @@ mod tests {
             reported(NameSyntax::Signature, "DSAwithSHA1"),
             "SHA1withDSA"
         );
+    }
+
+    #[test]
+    fn a_slh_dsa_name_gives_its_parameter_set() {
+        let table = table();
+        for hash in ["SHA2", "SHAKE"] {
+            for size in ["128s", "128f", "192s", "192f", "256s", "256f"] {
+                let set = format!("{hash}-{size}");
+                let written = format!("SLH-DSA-{set}");
+                // BouncyCastle writes the last letter in upper case.
+                for spelling in [written.clone(), written.to_ascii_uppercase()] {
+                    let named = table.resolve(NameSyntax::Plain, &spelling);
+                    assert_eq!(named.algorithm, Algorithm::SlhDsa, "{spelling}");
+                    assert_eq!(
+                        named.parameters.parameter_set.as_deref(),
+                        Some(set.as_str())
+                    );
+                    assert_eq!(named.algorithm.variant_name(&named.parameters), written);
+                }
+            }
+        }
+        // The forms that hash the message first have no entry.
+        for written in ["HASH-SLH-DSA", "SLH-DSA-SHA2-128S-WITH-SHA256"] {
+            assert_eq!(
+                table.resolve(NameSyntax::Plain, written),
+                Named::other(written)
+            );
+        }
     }
 
     #[test]

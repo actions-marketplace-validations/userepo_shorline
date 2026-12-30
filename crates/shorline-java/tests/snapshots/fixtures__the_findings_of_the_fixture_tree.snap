@@ -43,6 +43,22 @@ rules/java/bc/aes-light-engine/Match.java
     9  java/bc/aes-light-engine  AES  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        new AESLightEngine: new AESLightEngine()
 rules/java/bc/aes-light-engine/NoMatch.java
+rules/java/bc/aes-wrap-engine/Match.java
+    9  java/bc/aes-wrap-engine  AES-KW  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new AESWrapEngine: new AESWrapEngine()
+   13  java/bc/aes-wrap-engine  AES-KW  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new AESWrapEngine: new AESWrapEngine(true)
+rules/java/bc/aes-wrap-engine/NoMatch.java
+rules/java/bc/aes-wrap-pad-engine/Match.java
+    9  java/bc/aes-wrap-pad-engine  AES-KWP  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new AESWrapPadEngine: new AESWrapPadEngine()
+rules/java/bc/aes-wrap-pad-engine/NoMatch.java
+rules/java/bc/anssi-named-curves/Match.java
+    9  java/bc/anssi-named-curves  EC-FRP256v1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       ANSSINamedCurves.getByName: ANSSINamedCurves.getByName("FRP256v1")
+   13  java/bc/anssi-named-curves  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       ANSSINamedCurves.getByName: ANSSINamedCurves.getByName(name)
+rules/java/bc/anssi-named-curves/NoMatch.java
 rules/java/bc/argon2-bytes-generator/Match.java
     8  java/bc/argon2-bytes-generator  Argon2  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
        new Argon2BytesGenerator: new Argon2BytesGenerator()
@@ -83,6 +99,12 @@ rules/java/bc/ccm-block-cipher/Match.java
     9  java/bc/ccm-block-cipher  AES-CCM  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        CCMBlockCipher.newInstance: CCMBlockCipher.newInstance(new AESLightEngine())
 rules/java/bc/ccm-block-cipher/NoMatch.java
+rules/java/bc/cfb-block-cipher/Match.java
+    9  java/bc/cfb-block-cipher  AES-CFB  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new CFBBlockCipher: new CFBBlockCipher(new AESEngine(), 128)
+   13  java/bc/cfb-block-cipher  AES-CFB  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       CFBBlockCipher.newInstance: CFBBlockCipher.newInstance(AESEngine.newInstance(), 8)
+rules/java/bc/cfb-block-cipher/NoMatch.java
 rules/java/bc/chacha20-poly1305/Match.java
     9  java/bc/chacha20-poly1305  ChaCha20-Poly1305  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        new ChaCha20Poly1305: new ChaCha20Poly1305()
@@ -235,6 +257,12 @@ rules/java/bc/ec-named-curve-table/Match.java
     9  java/bc/ec-named-curve-table  EC-secp256r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        ECNamedCurveTable.getByName: ECNamedCurveTable.getByName("P-256")
 rules/java/bc/ec-named-curve-table/NoMatch.java
+rules/java/bc/ec-util-named-curve/Match.java
+    9  java/bc/ec-util-named-curve  EC-secp256k1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       ECUtil.getNamedCurveByName: ECUtil.getNamedCurveByName("secp256k1")
+   13  java/bc/ec-util-named-curve  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       ECUtil.getNamedCurveByName: ECUtil.getNamedCurveByName(name)
+rules/java/bc/ec-util-named-curve/NoMatch.java
 rules/java/bc/ecdh-basic-agreement/Match.java
     8  java/bc/ecdh-basic-agreement  ECDH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new ECDHBasicAgreement: new ECDHBasicAgreement()
@@ -377,6 +405,10 @@ rules/java/bc/elgamal-engine/Match.java
     9  java/bc/elgamal-engine  ElGamal  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        new ElGamalEngine: new ElGamalEngine()
 rules/java/bc/elgamal-engine/NoMatch.java
+rules/java/bc/elgamal-key-pair-generator/Match.java
+   10  java/bc/elgamal-key-pair-generator  ElGamal  primitive=pke  functions=[keygen]  verdict=quantum-vulnerable  confidence=high
+       new ElGamalKeyPairGenerator: new ElGamalKeyPairGenerator()
+rules/java/bc/elgamal-key-pair-generator/NoMatch.java
 rules/java/bc/ethereum-ies-engine/Match.java
    12  java/bc/ethereum-ies-engine  ECIES  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        new EthereumIESEngine: new EthereumIESEngine(new ECDHBasicAgreement(), kdf, mac, new byte[0])
@@ -395,10 +427,28 @@ rules/java/bc/gcm-siv-block-cipher/Match.java
    13  java/bc/gcm-siv-block-cipher  AES-GCM-SIV  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        new GCMSIVBlockCipher: new GCMSIVBlockCipher(new AESEngine())
 rules/java/bc/gcm-siv-block-cipher/NoMatch.java
+rules/java/bc/gm-named-curves/Match.java
+    9  java/bc/gm-named-curves  EC-sm2p256v1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       GMNamedCurves.getByName: GMNamedCurves.getByName("sm2p256v1")
+   13  java/bc/gm-named-curves  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       GMNamedCurves.getByName: GMNamedCurves.getByName(name)
+rules/java/bc/gm-named-curves/NoMatch.java
 rules/java/bc/gmac/Match.java
    10  java/bc/gmac  AES-GMAC  primitive=mac  functions=[tag]  verdict=fine  confidence=high
        new GMac: new GMac(GCMBlockCipher.newInstance(AESEngine.newInstance()))
 rules/java/bc/gmac/NoMatch.java
+rules/java/bc/gost-named-curves/Match.java
+    9  java/bc/gost-named-curves  EC-GostR3410-2001-CryptoPro-A  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       ECGOST3410NamedCurves.getByNameX9: ECGOST3410NamedCurves.getByNameX9("GostR3410-2001-CryptoPro-A")
+   13  java/bc/gost-named-curves  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       ECGOST3410NamedCurves.getByNameX9: ECGOST3410NamedCurves.getByNameX9(name)
+rules/java/bc/gost-named-curves/NoMatch.java
+rules/java/bc/gost-named-curves-by-name/Match.java
+    9  java/bc/gost-named-curves-by-name  EC-GostR3410-2001-CryptoPro-B  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       ECGOST3410NamedCurves.getByName: ECGOST3410NamedCurves.getByName("GostR3410-2001-CryptoPro-B")
+   13  java/bc/gost-named-curves-by-name  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       ECGOST3410NamedCurves.getByName: ECGOST3410NamedCurves.getByName(name)
+rules/java/bc/gost-named-curves-by-name/NoMatch.java
 rules/java/bc/hash-ml-dsa-signer/Match.java
     8  java/bc/hash-ml-dsa-signer  ML-DSA  primitive=signature  functions=[sign,verify]  verdict=fine  confidence=high
        new HashMLDSASigner: new HashMLDSASigner()
@@ -469,6 +519,12 @@ rules/java/bc/jca-content-signer-builder/Match.java
    29  java/bc/jca-content-signer-builder  unknown  primitive=signature  functions=[sign]  verdict=unknown  confidence=medium
        new JcaContentSignerBuilder: new JcaContentSignerBuilder(key.getAlgorithm())
 rules/java/bc/jca-content-signer-builder/NoMatch.java
+rules/java/bc/jce-ec-gost-named-curve-table/Match.java
+    9  java/bc/jce-ec-gost-named-curve-table  EC-Tc26-Gost-3410-12-512-paramSetA  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       ECGOST3410NamedCurveTable.getParameterSpec: ECGOST3410NamedCurveTable.getParameterSpec("Tc26-Gost-3410-12-512-paramSetA")
+   13  java/bc/jce-ec-gost-named-curve-table  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       ECGOST3410NamedCurveTable.getParameterSpec: ECGOST3410NamedCurveTable.getParameterSpec(name)
+rules/java/bc/jce-ec-gost-named-curve-table/NoMatch.java
 rules/java/bc/jce-ec-named-curve-table/Match.java
     9  java/bc/jce-ec-named-curve-table  EC-secp521r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        ECNamedCurveTable.getParameterSpec: ECNamedCurveTable.getParameterSpec("secp521r1")
@@ -557,6 +613,10 @@ rules/java/bc/ocb-block-cipher/Match.java
     9  java/bc/ocb-block-cipher  AES-OCB  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        new OCBBlockCipher: new OCBBlockCipher(new AESEngine(), new AESEngine())
 rules/java/bc/ocb-block-cipher/NoMatch.java
+rules/java/bc/ofb-block-cipher/Match.java
+    9  java/bc/ofb-block-cipher  AES-OFB  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new OFBBlockCipher: new OFBBlockCipher(new AESEngine(), 128)
+rules/java/bc/ofb-block-cipher/NoMatch.java
 rules/java/bc/old-ies-engine/Match.java
    12  java/bc/old-ies-engine  ECIES  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        new OldIESEngine: new OldIESEngine(new ECDHBasicAgreement(), kdf, mac)
@@ -765,6 +825,16 @@ rules/java/bc/sm2-signer/Match.java
     8  java/bc/sm2-signer  SM2  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
        new SM2Signer: new SM2Signer()
 rules/java/bc/sm2-signer/NoMatch.java
+rules/java/bc/sm3-digest/Match.java
+    9  java/bc/sm3-digest  SM3  primitive=hash  functions=[digest]  verdict=unknown  confidence=high
+       new SM3Digest: new SM3Digest()
+   13  java/bc/sm3-digest  SM3  primitive=hash  functions=[digest]  verdict=unknown  confidence=high
+       new SM3Digest: new SM3Digest(earlier)
+rules/java/bc/sm3-digest/NoMatch.java
+rules/java/bc/sm4-engine/Match.java
+    8  java/bc/sm4-engine  SM4  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=unknown  confidence=high
+       new SM4Engine: new SM4Engine()
+rules/java/bc/sm4-engine/NoMatch.java
 rules/java/bc/sntruprime-kem-extractor/Match.java
     9  java/bc/sntruprime-kem-extractor  SNTRUPRIME  primitive=kem  functions=[decapsulate]  verdict=unknown  confidence=high
        new SNTRUPrimeKEMExtractor: new SNTRUPrimeKEMExtractor(key)
@@ -783,6 +853,12 @@ rules/java/bc/tea-engine/Match.java
     9  java/bc/tea-engine  TEA  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=weak-now  confidence=high
        new TEAEngine: new TEAEngine()
 rules/java/bc/tea-engine/NoMatch.java
+rules/java/bc/teletrust-named-curves/Match.java
+    9  java/bc/teletrust-named-curves  EC-brainpoolP384r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       TeleTrusTNamedCurves.getByName: TeleTrusTNamedCurves.getByName("brainpoolP384r1")
+   13  java/bc/teletrust-named-curves  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       TeleTrusTNamedCurves.getByName: TeleTrusTNamedCurves.getByName(name)
+rules/java/bc/teletrust-named-curves/NoMatch.java
 rules/java/bc/x25519-agreement/Match.java
     8  java/bc/x25519-agreement  X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new X25519Agreement: new X25519Agreement()
@@ -845,6 +921,12 @@ rules/java/bc/x931-signer/Match.java
    16  java/bc/x931-signer  SHA1withRSA-X9.31  primitive=signature  functions=[sign,verify]  verdict=weak-now  confidence=high
        new X931Signer: new X931Signer(new RSABlindedEngine(), new SHA1Digest(), true)
 rules/java/bc/x931-signer/NoMatch.java
+rules/java/bc/x962-named-curves/Match.java
+    9  java/bc/x962-named-curves  EC-secp256r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       X962NamedCurves.getByName: X962NamedCurves.getByName("prime256v1")
+   13  java/bc/x962-named-curves  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       X962NamedCurves.getByName: X962NamedCurves.getByName(name)
+rules/java/bc/x962-named-curves/NoMatch.java
 rules/java/bc/xdh-basic-agreement/Match.java
     8  java/bc/xdh-basic-agreement  XDH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new XDHBasicAgreement: new XDHBasicAgreement()

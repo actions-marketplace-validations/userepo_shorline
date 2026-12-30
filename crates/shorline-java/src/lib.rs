@@ -20,11 +20,12 @@
 //! `KeyFactory`, `SecretKeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator`,
 //! `KEM`, `KDF`, `AlgorithmParameters` and `AlgorithmParameterGenerator`, and
 //! the `ECGenParameterSpec` and `NamedParameterSpec` constructors. They also
-//! cover BouncyCastle's own API: its engines, integrated encryption, modes,
-//! paddings, signers, agreements, key encapsulation, key pair generators,
-//! key derivation, MACs, digests and curve lookups, built with `new` or with
-//! a static `newInstance()`, the static methods of its password hashes and
-//! of `DigestFactory`, and the `JcaContentSignerBuilder` of its PKIX library.
+//! cover BouncyCastle's own API: its engines, key wraps, integrated
+//! encryption, modes, paddings, signers, agreements, key encapsulation, key
+//! pair generators, key derivation, MACs, digests and curve lookups, built
+//! with `new` or with a static `newInstance()`, the static methods of its
+//! password hashes and of `DigestFactory`, and the `JcaContentSignerBuilder`
+//! of its PKIX library.
 //!
 //! An argument is read when it is a string literal, or a constant, local,
 //! parameter or field the file declares, with the values it can hold

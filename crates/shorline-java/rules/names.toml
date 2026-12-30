@@ -6,6 +6,8 @@
 #   family          the family, by the name Shorline reports it under
 #   key_size        the key size, digest length or parameter set the name fixes
 #   truncated_from  512, for SHA-512 cut down to `key_size` bits
+#   parameter_set   the parameter set the name fixes, when it is more than a
+#                   number
 #   curve           the curve the name fixes
 #   mode            the mode the name fixes
 #   padding         the padding the name fixes
@@ -209,6 +211,66 @@ key_size = 87
 [[algorithm]]
 names = ["SLH-DSA"]
 family = "SLH-DSA"
+
+[[algorithm]]
+names = ["SLH-DSA-SHA2-128s"]
+family = "SLH-DSA"
+parameter_set = "SHA2-128s"
+
+[[algorithm]]
+names = ["SLH-DSA-SHA2-128f"]
+family = "SLH-DSA"
+parameter_set = "SHA2-128f"
+
+[[algorithm]]
+names = ["SLH-DSA-SHA2-192s"]
+family = "SLH-DSA"
+parameter_set = "SHA2-192s"
+
+[[algorithm]]
+names = ["SLH-DSA-SHA2-192f"]
+family = "SLH-DSA"
+parameter_set = "SHA2-192f"
+
+[[algorithm]]
+names = ["SLH-DSA-SHA2-256s"]
+family = "SLH-DSA"
+parameter_set = "SHA2-256s"
+
+[[algorithm]]
+names = ["SLH-DSA-SHA2-256f"]
+family = "SLH-DSA"
+parameter_set = "SHA2-256f"
+
+[[algorithm]]
+names = ["SLH-DSA-SHAKE-128s"]
+family = "SLH-DSA"
+parameter_set = "SHAKE-128s"
+
+[[algorithm]]
+names = ["SLH-DSA-SHAKE-128f"]
+family = "SLH-DSA"
+parameter_set = "SHAKE-128f"
+
+[[algorithm]]
+names = ["SLH-DSA-SHAKE-192s"]
+family = "SLH-DSA"
+parameter_set = "SHAKE-192s"
+
+[[algorithm]]
+names = ["SLH-DSA-SHAKE-192f"]
+family = "SLH-DSA"
+parameter_set = "SHAKE-192f"
+
+[[algorithm]]
+names = ["SLH-DSA-SHAKE-256s"]
+family = "SLH-DSA"
+parameter_set = "SHAKE-256s"
+
+[[algorithm]]
+names = ["SLH-DSA-SHAKE-256f"]
+family = "SLH-DSA"
+parameter_set = "SHAKE-256f"
 
 # Hashes.
 
