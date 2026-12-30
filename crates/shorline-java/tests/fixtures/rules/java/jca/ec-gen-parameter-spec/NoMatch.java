@@ -1,11 +1,11 @@
 package org.harborline.identity;
 
-import java.security.spec.NamedParameterSpec;
+import java.security.spec.EdDSAParameterSpec;
 
 /** Parameter specs that are not the JCA's ECGenParameterSpec. */
 final class OtherSpecs {
-    NamedParameterSpec edwards() {
-        return new NamedParameterSpec("Ed25519");
+    EdDSAParameterSpec edwards() {
+        return new EdDSAParameterSpec(true);
     }
 
     Object sameName() {

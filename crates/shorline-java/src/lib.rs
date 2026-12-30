@@ -18,8 +18,9 @@
 //! The rules cover the factory methods of the Java Cryptography
 //! Architecture: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`,
 //! `KeyFactory`, `SecretKeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator`,
-//! `KEM` and `KDF`, and the `ECGenParameterSpec` constructor. They also cover
-//! BouncyCastle's own API: its engines, integrated encryption, modes,
+//! `KEM`, `KDF`, `AlgorithmParameters` and `AlgorithmParameterGenerator`, and
+//! the `ECGenParameterSpec` and `NamedParameterSpec` constructors. They also
+//! cover BouncyCastle's own API: its engines, integrated encryption, modes,
 //! paddings, signers, agreements, key encapsulation, key pair generators,
 //! key derivation, MACs, digests and curve lookups, built with `new` or with
 //! a static `newInstance()`, the static methods of its password hashes and

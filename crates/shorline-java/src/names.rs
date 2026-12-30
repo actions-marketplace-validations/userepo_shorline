@@ -678,7 +678,8 @@ impl NameTable {
     /// `/<padding>`, then an optional `in<format>`.
     ///
     /// Two older forms read the same: `SHA1/DSA` and `DSAwithSHA1`. SM2
-    /// written first is encryption, not a signature: `SM2withSHA256`.
+    /// written first is encryption, not a signature: `SM2withSHA256`. OAEP
+    /// is encryption either way round.
     fn digest_with_algorithm(&self, lower: &str, hashes: Hashes) -> Option<Named> {
         let (first, second) = lower.split_once("with").or_else(|| lower.split_once('/'))?;
         let reversed = self.digest(second).is_some();
@@ -716,6 +717,7 @@ impl NameTable {
         // `NONEwithEdDSA`, data the algorithm hashes itself.
         let is_hashed = digest != "none";
         match named.algorithm {
+            Algorithm::Rsa if named.parameters.padding == Some(Padding::Oaep) => return None,
             Algorithm::Rsa => {}
             Algorithm::Sm2 if reversed => return None,
             Algorithm::Dsa | Algorithm::Ecdsa | Algorithm::Ecnr | Algorithm::Sm2
@@ -2528,6 +2530,29 @@ mod tests {
         assert_eq!(
             reported(NameSyntax::Signature, "DSAwithSHA1"),
             "SHA1withDSA"
+        );
+    }
+
+    #[test]
+    fn oaep_with_a_hash_is_not_a_signature() {
+        let table = table();
+        for written in [
+            "OAEPwithSHA1",
+            "OAEPwithMD5",
+            "SHA256withOAEP",
+            "SHA-256/OAEP",
+            "OAEP/SHA-256",
+        ] {
+            assert_eq!(table.resolve_any(written), Named::other(written));
+            assert_eq!(
+                table.resolve(NameSyntax::Signature, written),
+                Named::other(written)
+            );
+        }
+        // PSS is one, and reads either way round.
+        assert_eq!(
+            reported(NameSyntax::Signature, "PSSwithSHA256"),
+            "SHA256withRSA-PSS"
         );
     }
 

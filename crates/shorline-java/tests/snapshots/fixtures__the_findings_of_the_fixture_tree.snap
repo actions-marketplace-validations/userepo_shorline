@@ -859,6 +859,28 @@ rules/java/bc/xtea-engine/Match.java
     9  java/bc/xtea-engine  XTEA  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=weak-now  confidence=high
        new XTEAEngine: new XTEAEngine()
 rules/java/bc/xtea-engine/NoMatch.java
+rules/java/jca/algorithm-parameter-generator/Match.java
+   11  java/jca/algorithm-parameter-generator  DH-2048  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       AlgorithmParameterGenerator.getInstance: AlgorithmParameterGenerator.getInstance("DH")
+   18  java/jca/algorithm-parameter-generator  DH-1024  primitive=key-agree  functions=[]  verdict=weak-now  confidence=high
+       AlgorithmParameterGenerator.getInstance: AlgorithmParameterGenerator.getInstance("DiffieHellman")
+   24  java/jca/algorithm-parameter-generator  DSA  primitive=signature  functions=[]  verdict=quantum-vulnerable  confidence=high
+       AlgorithmParameterGenerator.getInstance: java.security.AlgorithmParameterGenerator.getInstance("DSA")
+rules/java/jca/algorithm-parameter-generator/NoMatch.java
+rules/java/jca/algorithm-parameters/Match.java
+   10  java/jca/algorithm-parameters  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+       AlgorithmParameters.getInstance: AlgorithmParameters.getInstance("EC")
+   16  java/jca/algorithm-parameters  RSA-OAEP  primitive=pke  functions=[]  verdict=quantum-vulnerable  confidence=high
+       AlgorithmParameters.getInstance: AlgorithmParameters.getInstance("OAEP")
+   20  java/jca/algorithm-parameters  AES  primitive=block-cipher  functions=[]  verdict=fine  confidence=high
+       AlgorithmParameters.getInstance: AlgorithmParameters.getInstance("AES", provider)
+   24  java/jca/algorithm-parameters  PBEWithMD5AndDES  primitive=block-cipher  functions=[]  verdict=weak-now  confidence=high
+       AlgorithmParameters.getInstance: java.security.AlgorithmParameters.getInstance("PBEWithMD5AndDES")
+   29  java/jca/algorithm-parameters  GCM  primitive=unknown  functions=[]  verdict=unknown  confidence=high
+       AlgorithmParameters.getInstance: AlgorithmParameters.getInstance("GCM")
+   33  java/jca/algorithm-parameters  unknown  primitive=unknown  functions=[]  verdict=unknown  confidence=medium
+       AlgorithmParameters.getInstance: AlgorithmParameters.getInstance(algorithm)
+rules/java/jca/algorithm-parameters/NoMatch.java
 rules/java/jca/cipher/Match.java
     9  java/jca/cipher  AES-GCM  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        Cipher.getInstance: Cipher.getInstance("AES/GCM/NoPadding")
@@ -900,13 +922,13 @@ rules/java/jca/cipher/Match.java
        Cipher.getInstance: Cipher.getInstance(transformation)
 rules/java/jca/cipher/NoMatch.java
 rules/java/jca/ec-gen-parameter-spec/Match.java
-   12  java/jca/ec-gen-parameter-spec  EC-secp256r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+   10  java/jca/ec-gen-parameter-spec  EC-secp256r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        new ECGenParameterSpec: new ECGenParameterSpec("secp256r1")
-   16  java/jca/ec-gen-parameter-spec  EC-secp521r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+   14  java/jca/ec-gen-parameter-spec  EC-secp521r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        new ECGenParameterSpec: new ECGenParameterSpec("NIST P-521")
-   20  java/jca/ec-gen-parameter-spec  EC-secp384r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+   18  java/jca/ec-gen-parameter-spec  EC-secp384r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        new ECGenParameterSpec: new ECGenParameterSpec(LEGACY_CURVE)
-   25  java/jca/ec-gen-parameter-spec  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
+   22  java/jca/ec-gen-parameter-spec  EC  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        new ECGenParameterSpec: new java.security.spec.ECGenParameterSpec(curve)
 rules/java/jca/ec-gen-parameter-spec/NoMatch.java
 rules/java/jca/kdf/Match.java
@@ -1011,6 +1033,16 @@ rules/java/jca/message-digest/Match.java
    37  java/jca/message-digest  RIPEMD160  primitive=hash  functions=[digest]  verdict=unknown  confidence=high
        MessageDigest.getInstance: MessageDigest.getInstance("RIPEMD160")
 rules/java/jca/message-digest/NoMatch.java
+rules/java/jca/named-parameter-spec/Match.java
+   10  java/jca/named-parameter-spec  X25519  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new NamedParameterSpec: new NamedParameterSpec("X25519")
+   14  java/jca/named-parameter-spec  EdDSA-Ed448  primitive=signature  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new NamedParameterSpec: new NamedParameterSpec("Ed448")
+   18  java/jca/named-parameter-spec  ML-KEM-768  primitive=kem  functions=[]  verdict=fine  confidence=high
+       new NamedParameterSpec: new NamedParameterSpec(SEALING)
+   22  java/jca/named-parameter-spec  unknown  primitive=unknown  functions=[]  verdict=unknown  confidence=medium
+       new NamedParameterSpec: new java.security.spec.NamedParameterSpec(name)
+rules/java/jca/named-parameter-spec/NoMatch.java
 rules/java/jca/secret-key-factory/Match.java
     9  java/jca/secret-key-factory  3DES  primitive=block-cipher  functions=[]  verdict=weak-now  confidence=high
        SecretKeyFactory.getInstance: SecretKeyFactory.getInstance("DESede")

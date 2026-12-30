@@ -19,6 +19,9 @@ comment, on the line that closes it, fails: put it on a line of its own.
 ## Unreleased
 
 - **Deeply nested code:** a Java file with hundreds of blocks nested in one another, each reading a name, could hold up a scan for many seconds. A file with 400 such blocks is now read in under a second, with the same results.
+- **Algorithm parameters:** `AlgorithmParameters.getInstance(name)` and `AlgorithmParameterGenerator.getInstance(name)` were not reported. Shorline now finds both, with the size a generator is given: `init(1024)` after `getInstance("DH")` is `DH-1024`, which is `weak-now`. The name `OAEP` means RSA there, and is `quantum-vulnerable`.
+- **Named parameter sets:** `new NamedParameterSpec(name)` was not reported. It is now a finding of its own, or it names what the generator it is given to makes: `XDH` becomes `X25519`, and `ML-KEM` becomes `ML-KEM-1024`. The constants, such as `NamedParameterSpec.X25519`, are still not read.
+- **Gates and baselines:** the new alerts can fail a build with `--fail-on` that passed before. To a baseline from 0.3 they are new uses, and so is a generator that gains a name, such as `X25519`. Look at what the gate reports, then write the baseline again.
 
 ## 0.3.0
 

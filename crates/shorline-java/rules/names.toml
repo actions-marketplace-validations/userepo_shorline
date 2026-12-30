@@ -53,6 +53,13 @@ padding = "PSS"
 primitive = "signature"
 ambiguous = ["PSS"]
 
+# The name of OAEP's parameters. Only RSA uses that padding.
+[[algorithm]]
+names = ["OAEP"]
+family = "RSA"
+padding = "OAEP"
+ambiguous = ["OAEP"]
+
 # RSA-KEM with a key wrap, which BouncyCastle offers as a Cipher.
 [[algorithm]]
 names = ["RSA-KTS-KEM-KWS"]

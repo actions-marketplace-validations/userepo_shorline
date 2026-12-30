@@ -766,7 +766,7 @@ impl Analyzer {
             .enumerate()
             .map(|(index, found)| (found.candidate.node.id(), MatchIndex(index)))
             .collect();
-        // A generator whose name is a default may run another algorithm.
+        // Code whose name is a default may run another algorithm.
         let several: HashSet<MatchIndex> = others
             .iter()
             .zip(&findings)
@@ -1461,9 +1461,11 @@ impl<'tree> File<'_, 'tree> {
     /// A generator is followed through a local given that one value, in
     /// the same file. Its initializer calls must all set the same thing:
     /// where two disagree, or one passes something that cannot be read,
-    /// nothing is added. A generator in `several`, whose name can be one
-    /// of several or is a default, takes nothing: a size that fits one of
-    /// its algorithms may not fit another.
+    /// nothing is added. `several` holds the matches whose name can be one
+    /// of several or is a default. A generator among them takes nothing: a
+    /// size that fits one of its algorithms may not fit another. A
+    /// constructor among them gives nothing: the generator would keep one
+    /// of its names and drop the others, or the mark of a default.
     fn initialize(
         &self,
         matches: &[Match<'tree>],
@@ -1515,7 +1517,7 @@ impl<'tree> File<'_, 'tree> {
             let settings: Vec<Setting> = calls
                 .iter()
                 .filter(|call| is_text(call.method, initializer, self.source))
-                .map(|call| self.setting(call, &generator, by_match, findings))
+                .map(|call| self.setting(call, &generator, by_match, several, findings))
                 .collect();
             let Some(Setting::Known {
                 key_size, curve, ..
@@ -1582,6 +1584,7 @@ impl<'tree> File<'_, 'tree> {
         call: &Initialization<'tree>,
         generator: &Algorithm,
         by_match: &HashMap<usize, MatchIndex>,
+        several: &HashSet<MatchIndex>,
         findings: &[Option<(usize, Finding)>],
     ) -> Setting {
         let Some(given) = argument(call.arguments, 0) else {
@@ -1611,6 +1614,9 @@ impl<'tree> File<'_, 'tree> {
         let Some(index) = made.and_then(|made| by_match.get(&made.id()).copied()) else {
             return Setting::Unknown;
         };
+        if several.contains(&index) {
+            return Setting::Unknown;
+        }
         let Some(Some((_, inner))) = findings.get(index.0) else {
             return Setting::Unknown;
         };
@@ -4804,7 +4810,7 @@ mod tests {
         let ids: Vec<&str> = analyzer.rule_ids().map(RuleId::as_str).collect();
         // The calls of both tables, then the constructors of both.
         assert_eq!(
-            ids.get(..18),
+            ids.get(..20),
             Some(
                 &[
                     "java/jca/cipher",
@@ -4818,6 +4824,8 @@ mod tests {
                     "java/jca/key-generator",
                     "java/jca/kem",
                     "java/jca/kdf",
+                    "java/jca/algorithm-parameters",
+                    "java/jca/algorithm-parameter-generator",
                     "java/jsse/ssl-context",
                     "java/bc/custom-named-curves",
                     "java/bc/sec-named-curves",
@@ -4830,11 +4838,12 @@ mod tests {
         );
         let last_call = ids.iter().position(|id| id.ends_with("shake256")).unwrap();
         assert_eq!(
-            ids.get(last_call..last_call + 4),
+            ids.get(last_call..last_call + 5),
             Some(
                 &[
                     "java/bc/digest-factory-shake256",
                     "java/jca/ec-gen-parameter-spec",
+                    "java/jca/named-parameter-spec",
                     "java/jca/secret-key-spec",
                     "java/bc/rsa-engine",
                 ][..]
@@ -4844,7 +4853,7 @@ mod tests {
             ids.get(ids.len().saturating_sub(2)..),
             Some(&["java/bc/blake2s-digest", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 186);
+        assert_eq!(ids.len(), 189);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.
@@ -7206,6 +7215,149 @@ class A {
                 "EC-secp256r1",
             ]
         );
+    }
+
+    #[test]
+    fn a_named_parameter_spec_names_what_its_generator_makes() {
+        let source = r#"import java.security.KeyPairGenerator;
+import java.security.spec.NamedParameterSpec;
+class A {
+    void agreement() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("XDH");
+        g.initialize(new NamedParameterSpec("X25519"));
+    }
+    void signing() throws Exception {
+        NamedParameterSpec spec = new NamedParameterSpec("Ed448");
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EdDSA");
+        g.initialize(spec);
+    }
+    void sealing() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("ML-KEM");
+        g.initialize(new NamedParameterSpec("ML-KEM-1024"));
+    }
+}
+"#;
+        assert_eq!(names_seen(source), ["X25519", "EdDSA-Ed448", "ML-KEM-1024"]);
+    }
+
+    #[test]
+    fn a_named_parameter_spec_that_cannot_join_a_generator_is_its_own_finding() {
+        let source = r#"import java.security.KeyPairGenerator;
+import java.security.spec.NamedParameterSpec;
+class A {
+    void alone() {
+        new NamedParameterSpec("X448");
+    }
+    void unknownSet(String name) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("XDH");
+        g.initialize(new NamedParameterSpec(name));
+    }
+    void otherFamily() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(new NamedParameterSpec("X25519"));
+    }
+    void constant() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("XDH");
+        g.initialize(NamedParameterSpec.X25519);
+    }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            ["X448", "XDH", "unknown", "RSA", "X25519", "XDH"]
+        );
+    }
+
+    #[test]
+    fn a_named_parameter_spec_with_several_names_or_a_default_keeps_them_all() {
+        let source = r#"import java.security.KeyPairGenerator;
+import java.security.spec.NamedParameterSpec;
+class A {
+    void inline(boolean b) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("XDH");
+        g.initialize(new NamedParameterSpec(b ? "X25519" : "X448"));
+    }
+    void throughALocal(boolean b) throws Exception {
+        NamedParameterSpec spec = new NamedParameterSpec(b ? "Ed25519" : "Ed448");
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EdDSA");
+        g.initialize(spec);
+    }
+    void fallback(String name) throws Exception {
+        if (name == null) name = "ML-KEM-768";
+        KeyPairGenerator g = KeyPairGenerator.getInstance("ML-KEM");
+        g.initialize(new NamedParameterSpec(name));
+    }
+}
+"#;
+        let named: Vec<(String, Confidence)> = found(source)
+            .into_iter()
+            .map(|(name, confidence, _)| (name, confidence))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("XDH".to_owned(), Confidence::High),
+                ("X25519".to_owned(), Confidence::High),
+                ("X448".to_owned(), Confidence::High),
+                ("EdDSA-Ed25519".to_owned(), Confidence::High),
+                ("EdDSA-Ed448".to_owned(), Confidence::High),
+                ("EdDSA".to_owned(), Confidence::High),
+                ("ML-KEM".to_owned(), Confidence::High),
+                ("ML-KEM-768".to_owned(), Confidence::Default),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_curve_spec_given_to_parameters_stays_its_own_finding() {
+        let source = r#"import java.security.AlgorithmParameters;
+import java.security.spec.ECGenParameterSpec;
+class A {
+    void known() throws Exception {
+        AlgorithmParameters p = AlgorithmParameters.getInstance("EC");
+        p.init(new ECGenParameterSpec("secp256r1"));
+    }
+    void unknown(String curve) throws Exception {
+        AlgorithmParameters p = AlgorithmParameters.getInstance("EC");
+        p.init(new ECGenParameterSpec(curve));
+    }
+}
+"#;
+        assert_eq!(names_seen(source), ["EC", "EC-secp256r1", "EC", "EC"]);
+    }
+
+    #[test]
+    fn a_parameter_generator_takes_the_size_it_is_given() {
+        let source = r#"import java.security.*;
+class A {
+    void weak() throws Exception {
+        AlgorithmParameterGenerator g = AlgorithmParameterGenerator.getInstance("DH");
+        g.init(512);
+    }
+    void withRandom() throws Exception {
+        AlgorithmParameterGenerator g = AlgorithmParameterGenerator.getInstance("DSA");
+        g.init(2048, new SecureRandom());
+    }
+    void fromTheCaller(int bits) throws Exception {
+        AlgorithmParameterGenerator g = AlgorithmParameterGenerator.getInstance("DH");
+        g.init(bits);
+    }
+}
+"#;
+        assert_eq!(names_seen(source), ["DH-512", "DSA-2048", "DH"]);
+    }
+
+    #[test]
+    fn oaep_names_rsa_in_a_call_and_nothing_in_a_constant() {
+        let source = r#"import java.security.AlgorithmParameters;
+class A {
+    static final String PADDING = "OAEP";
+    static final String UNUSED = "OAEP";
+    void literal() throws Exception { AlgorithmParameters.getInstance("OAEP"); }
+    void constant() throws Exception { AlgorithmParameters.getInstance(PADDING); }
+}
+"#;
+        assert_eq!(names_seen(source), ["RSA-OAEP", "RSA-OAEP"]);
     }
 
     #[test]
