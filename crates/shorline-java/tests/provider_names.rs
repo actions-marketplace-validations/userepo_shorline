@@ -1,6 +1,6 @@
 //! Names that JDK 25 and BouncyCastle 1.85 offer for public-key families,
-//! weak ciphers, KEMs and secret key factories, each run through a scan in
-//! the call that takes it.
+//! weak ciphers, KEMs, secret key factories and algorithm parameters, each
+//! run through a scan in the call that takes it.
 
 #![allow(clippy::unwrap_used, reason = "test crate")]
 
@@ -12,7 +12,7 @@ use shorline_java::{Analyzer, ClassFiles};
 
 /// The API, the name as the provider registers it, the name a report
 /// gives it, and its verdict.
-const NAMES: [(&str, &str, &str, &str); 218] = [
+static NAMES: [(&str, &str, &str, &str); 260] = [
     (
         "KeyAgreement",
         "DHUWITHSHA1CKDF",
@@ -1041,6 +1041,200 @@ const NAMES: [(&str, &str, &str, &str); 218] = [
     ("KDF", "HKDF-SHA256", "HKDF-SHA256", "fine"),
     ("KDF", "HKDF-SHA384", "HKDF-SHA384", "fine"),
     ("KDF", "HKDF-SHA512", "HKDF-SHA512", "fine"),
+    // The names JDK 25 registers for the parameters of an algorithm. GCM runs
+    // over any block cipher and PBES2 over any cipher, so neither names one.
+    ("AlgorithmParameters", "AES", "AES", "fine"),
+    ("AlgorithmParameters", "Blowfish", "Blowfish", "weak-now"),
+    (
+        "AlgorithmParameters",
+        "ChaCha20-Poly1305",
+        "ChaCha20-Poly1305",
+        "fine",
+    ),
+    ("AlgorithmParameters", "DES", "DES", "weak-now"),
+    ("AlgorithmParameters", "DESede", "3DES", "weak-now"),
+    ("AlgorithmParameters", "TripleDES", "3DES", "weak-now"),
+    ("AlgorithmParameters", "RC2", "RC2", "weak-now"),
+    ("AlgorithmParameters", "DH", "DH", "quantum-vulnerable"),
+    (
+        "AlgorithmParameters",
+        "DiffieHellman",
+        "DH",
+        "quantum-vulnerable",
+    ),
+    ("AlgorithmParameters", "DSA", "DSA", "quantum-vulnerable"),
+    ("AlgorithmParameters", "EC", "EC", "quantum-vulnerable"),
+    (
+        "AlgorithmParameters",
+        "EllipticCurve",
+        "EC",
+        "quantum-vulnerable",
+    ),
+    (
+        "AlgorithmParameters",
+        "OAEP",
+        "RSA-OAEP",
+        "quantum-vulnerable",
+    ),
+    (
+        "AlgorithmParameters",
+        "PSS",
+        "RSA-PSS",
+        "quantum-vulnerable",
+    ),
+    (
+        "AlgorithmParameters",
+        "RSASSA-PSS",
+        "RSA-PSS",
+        "quantum-vulnerable",
+    ),
+    ("AlgorithmParameters", "GCM", "GCM", "unknown"),
+    ("AlgorithmParameters", "PBE", "PBE", "unknown"),
+    ("AlgorithmParameters", "PBES2", "PBES2", "unknown"),
+    (
+        "AlgorithmParameters",
+        "PBEWithMD5AndDES",
+        "PBEWithMD5AndDES",
+        "weak-now",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithMD5AndTripleDES",
+        "PBEWithMD5AndTripleDES",
+        "weak-now",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithSHA1AndDESede",
+        "PBEWithSHA1AndDESede",
+        "weak-now",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithSHA1AndRC2_128",
+        "PBEWithSHA1AndRC2_128",
+        "weak-now",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithSHA1AndRC2_40",
+        "PBEWithSHA1AndRC2_40",
+        "weak-now",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithSHA1AndRC4_128",
+        "PBEWithSHA1AndRC4_128",
+        "weak-now",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithSHA1AndRC4_40",
+        "PBEWithSHA1AndRC4_40",
+        "weak-now",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithHmacSHA1AndAES_128",
+        "PBEWithHmacSHA1AndAES_128",
+        "fine",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithHmacSHA1AndAES_256",
+        "PBEWithHmacSHA1AndAES_256",
+        "fine",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithHmacSHA224AndAES_128",
+        "PBEWithHmacSHA224AndAES_128",
+        "fine",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithHmacSHA224AndAES_256",
+        "PBEWithHmacSHA224AndAES_256",
+        "fine",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithHmacSHA256AndAES_128",
+        "PBEWithHmacSHA256AndAES_128",
+        "fine",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithHmacSHA256AndAES_256",
+        "PBEWithHmacSHA256AndAES_256",
+        "fine",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithHmacSHA384AndAES_128",
+        "PBEWithHmacSHA384AndAES_128",
+        "fine",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithHmacSHA384AndAES_256",
+        "PBEWithHmacSHA384AndAES_256",
+        "fine",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithHmacSHA512AndAES_128",
+        "PBEWithHmacSHA512AndAES_128",
+        "fine",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithHmacSHA512AndAES_256",
+        "PBEWithHmacSHA512AndAES_256",
+        "fine",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithHmacSHA512/224AndAES_128",
+        "PBEWithHmacSHA512/224AndAES_128",
+        "fine",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithHmacSHA512/224AndAES_256",
+        "PBEWithHmacSHA512/224AndAES_256",
+        "fine",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithHmacSHA512/256AndAES_128",
+        "PBEWithHmacSHA512/256AndAES_128",
+        "fine",
+    ),
+    (
+        "AlgorithmParameters",
+        "PBEWithHmacSHA512/256AndAES_256",
+        "PBEWithHmacSHA512/256AndAES_256",
+        "fine",
+    ),
+    (
+        "AlgorithmParameterGenerator",
+        "DH",
+        "DH",
+        "quantum-vulnerable",
+    ),
+    (
+        "AlgorithmParameterGenerator",
+        "DiffieHellman",
+        "DH",
+        "quantum-vulnerable",
+    ),
+    (
+        "AlgorithmParameterGenerator",
+        "DSA",
+        "DSA",
+        "quantum-vulnerable",
+    ),
 ];
 
 #[test]
@@ -1048,6 +1242,8 @@ fn each_provider_name_gets_its_name_and_verdict_in_a_call() {
     let mut source = String::from(
         "package org.harborline.names;
 
+         import java.security.AlgorithmParameterGenerator;
+         import java.security.AlgorithmParameters;
          import java.security.KeyFactory;
          import java.security.KeyPairGenerator;
          import java.security.Signature;

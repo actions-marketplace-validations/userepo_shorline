@@ -1,7 +1,5 @@
 package org.harborline.identity;
 
-import java.security.AlgorithmParameters;
-import java.security.GeneralSecurityException;
 import java.security.spec.ECGenParameterSpec;
 
 /** Curve parameters handed to code elsewhere. */
@@ -20,9 +18,7 @@ final class CurveChoices {
         return new ECGenParameterSpec(LEGACY_CURVE);
     }
 
-    AlgorithmParameters forParameters(String curve) throws GeneralSecurityException {
-        AlgorithmParameters parameters = AlgorithmParameters.getInstance("EC");
-        parameters.init(new java.security.spec.ECGenParameterSpec(curve));
-        return parameters;
+    ECGenParameterSpec configured(String curve) {
+        return new java.security.spec.ECGenParameterSpec(curve);
     }
 }

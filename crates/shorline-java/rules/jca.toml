@@ -168,6 +168,26 @@ names = "plain"
 primitive = "kdf"
 functions = ["keyderive"]
 
+# The parameters of an algorithm, such as a curve, an IV or a password's
+# salt. There is no `initializer`: a curve spec given to `init` stays a
+# finding of its own, on its own line, and the parameters are `EC`.
+[[call]]
+id = "java/jca/algorithm-parameters"
+classes = ["java.security.AlgorithmParameters"]
+method = "getInstance"
+algorithm_argument = 0
+names = "plain"
+
+# Makes the group that DH or DSA keys are generated in, of the size given to
+# `init`.
+[[call]]
+id = "java/jca/algorithm-parameter-generator"
+classes = ["java.security.AlgorithmParameterGenerator"]
+method = "getInstance"
+algorithm_argument = 0
+names = "plain"
+initializer = "init"
+
 # The version of TLS a connection may run. It names no algorithm: those are
 # agreed when the connection opens.
 [[call]]
@@ -185,6 +205,15 @@ id = "java/jca/ec-gen-parameter-spec"
 classes = ["java.security.spec.ECGenParameterSpec"]
 algorithm = "EC"
 curve_argument = 0
+
+# The parameter set of a key pair, by its name: X25519, Ed448, ML-KEM-768.
+# Given to a generator, it names what the generator makes.
+
+[[new]]
+id = "java/jca/named-parameter-spec"
+classes = ["java.security.spec.NamedParameterSpec"]
+algorithm_argument = 0
+names = "plain"
 
 # A key built from bytes and the name of its algorithm. The name is the
 # last argument in both forms: (bytes, name) and (bytes, offset, length,

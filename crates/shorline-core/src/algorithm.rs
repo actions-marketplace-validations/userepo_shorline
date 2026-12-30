@@ -228,9 +228,9 @@ impl Algorithm {
     ///
     /// Parameters that differ give names that differ, with three exceptions:
     ///
-    /// - Free-form text, a curve or a hash, mode or padding this model has
-    ///   no value for, is shown as it is spelled, and can spell what
-    ///   another value also shows.
+    /// - Free-form text, a curve, a parameter set or a hash, mode or padding
+    ///   this model has no value for, is shown as it is spelled, and can
+    ///   spell what another value also shows.
     /// - A password-based name leaves the derivation out, as Java's names
     ///   do. Each Java name implies one derivation, so the same digest and
     ///   cipher under another derivation get the same name.
@@ -297,6 +297,9 @@ impl Algorithm {
         };
         if let Some(curve) = curve {
             push(curve);
+        }
+        if let Some(set) = &parameters.parameter_set {
+            push(set);
         }
         // A password-based name holds the key size already.
         if let Some(length) = &length
@@ -736,6 +739,9 @@ pub struct Parameters {
     /// For a hash cut down from a longer one, the length it was cut from:
     /// 512 for SHA-512/256, whose `key_size` is 256.
     pub truncated_from: Option<u32>,
+    /// The parameter set, where its name is more than a number: `SHA2-128s`
+    /// for SLH-DSA. A set that is a number is in `key_size`.
+    pub parameter_set: Option<String>,
     /// The named curve, such as `secp256r1` or `X25519`.
     pub curve: Option<String>,
     /// The chaining mode of a block cipher.
@@ -778,6 +784,14 @@ impl Parameters {
     #[must_use]
     pub fn with_truncated_from(mut self, bits: u32) -> Self {
         self.truncated_from = Some(bits);
+        self
+    }
+
+    /// The same parameters with a parameter set whose name is more than a
+    /// number.
+    #[must_use]
+    pub fn with_parameter_set(mut self, set: impl Into<String>) -> Self {
+        self.parameter_set = Some(set.into());
         self
     }
 
@@ -1019,6 +1033,14 @@ mod tests {
 
         let cipher = bits(256).with_mode(Mode::Cbc).with_padding(Padding::Pkcs5);
         assert_eq!(Algorithm::Aes.variant_name(&cipher), "AES-256-CBC-PKCS5");
+    }
+
+    #[test]
+    fn a_parameter_set_that_is_text_ends_the_name() {
+        let small = Parameters::default().with_parameter_set("SHA2-128s");
+        assert_eq!(Algorithm::SlhDsa.variant_name(&small), "SLH-DSA-SHA2-128s");
+        // It is no length: nothing rates it by its size.
+        assert_eq!(small.length(), None);
     }
 
     #[test]

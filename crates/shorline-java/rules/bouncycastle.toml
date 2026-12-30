@@ -47,6 +47,69 @@ method = "getParameterSpec"
 algorithm = "EC"
 curve_argument = 0
 
+[[call]]
+id = "java/bc/jce-ec-gost-named-curve-table"
+classes = ["org.bouncycastle.jce.ECGOST3410NamedCurveTable"]
+method = "getParameterSpec"
+algorithm = "EC"
+curve_argument = 0
+
+# These four hold the curves of one standard each: X9.62, Brainpool,
+# France's ANSSI, and China's, SM2's among them.
+
+[[call]]
+id = "java/bc/x962-named-curves"
+classes = ["org.bouncycastle.asn1.x9.X962NamedCurves"]
+method = "getByName"
+algorithm = "EC"
+curve_argument = 0
+
+[[call]]
+id = "java/bc/teletrust-named-curves"
+classes = ["org.bouncycastle.asn1.teletrust.TeleTrusTNamedCurves"]
+method = "getByName"
+algorithm = "EC"
+curve_argument = 0
+
+[[call]]
+id = "java/bc/anssi-named-curves"
+classes = ["org.bouncycastle.asn1.anssi.ANSSINamedCurves"]
+method = "getByName"
+algorithm = "EC"
+curve_argument = 0
+
+[[call]]
+id = "java/bc/gm-named-curves"
+classes = ["org.bouncycastle.asn1.gm.GMNamedCurves"]
+method = "getByName"
+algorithm = "EC"
+curve_argument = 0
+
+# Russia's GOST curves. Older releases look them up with `getByName`, which
+# 1.71 dropped for `getByNameX9`.
+
+[[call]]
+id = "java/bc/gost-named-curves"
+classes = ["org.bouncycastle.asn1.cryptopro.ECGOST3410NamedCurves"]
+method = "getByNameX9"
+algorithm = "EC"
+curve_argument = 0
+
+[[call]]
+id = "java/bc/gost-named-curves-by-name"
+classes = ["org.bouncycastle.asn1.cryptopro.ECGOST3410NamedCurves"]
+method = "getByName"
+algorithm = "EC"
+curve_argument = 0
+
+# Looks a name up across the tables.
+[[call]]
+id = "java/bc/ec-util-named-curve"
+classes = ["org.bouncycastle.jcajce.provider.asymmetric.util.ECUtil"]
+method = "getNamedCurveByName"
+algorithm = "EC"
+curve_argument = 0
+
 # Engines: the raw ciphers that modes, paddings and signers wrap.
 
 [[new]]
@@ -161,6 +224,15 @@ classes = ["org.bouncycastle.crypto.engines.RC532Engine"]
 algorithm = "RC5"
 functions = ["encrypt", "decrypt"]
 
+# SM4 has no family in names.toml, so it has no verdict, as the JCA name
+# `SM4` has none.
+[[new]]
+id = "java/bc/sm4-engine"
+classes = ["org.bouncycastle.crypto.engines.SM4Engine"]
+unrated = "SM4"
+primitive = "block-cipher"
+functions = ["encrypt", "decrypt"]
+
 # SM2 encryption hashes with SM3 unless argument 0 is another digest. It
 # may also be an `SM2Engine.Mode`, the order of the parts of the output.
 [[new]]
@@ -184,6 +256,20 @@ functions = ["encrypt", "decrypt"]
 id = "java/bc/rc2-wrap-engine"
 classes = ["org.bouncycastle.crypto.engines.RC2WrapEngine"]
 algorithm = "RC2Wrap"
+functions = ["encrypt", "decrypt"]
+
+# AES key wrap, plain and with padding. Each builds its own AES engine.
+
+[[new]]
+id = "java/bc/aes-wrap-engine"
+classes = ["org.bouncycastle.crypto.engines.AESWrapEngine"]
+algorithm = "AESWrap"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/aes-wrap-pad-engine"
+classes = ["org.bouncycastle.crypto.engines.AESWrapPadEngine"]
+algorithm = "AESWrapPad"
 functions = ["encrypt", "decrypt"]
 
 # Integrated encryption. Argument 0 is the key agreement it runs: over ECDH
@@ -254,6 +340,23 @@ id = "java/bc/sic-block-cipher"
 classes = ["org.bouncycastle.crypto.modes.SICBlockCipher"]
 engine_argument = 0
 mode = "CTR"
+functions = ["encrypt", "decrypt"]
+
+# Argument 1 of these two is how many bits each step feeds back, which the
+# name leaves out, as it does for `AES/CFB8/NoPadding`.
+
+[[new]]
+id = "java/bc/cfb-block-cipher"
+classes = ["org.bouncycastle.crypto.modes.CFBBlockCipher"]
+engine_argument = 0
+mode = "CFB"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/ofb-block-cipher"
+classes = ["org.bouncycastle.crypto.modes.OFBBlockCipher"]
+engine_argument = 0
+mode = "OFB"
 functions = ["encrypt", "decrypt"]
 
 [[new]]
@@ -891,6 +994,13 @@ initializer = "init"
 functions = ["keygen"]
 
 [[new]]
+id = "java/bc/elgamal-key-pair-generator"
+classes = ["org.bouncycastle.crypto.generators.ElGamalKeyPairGenerator"]
+algorithm = "ElGamal"
+initializer = "init"
+functions = ["keygen"]
+
+[[new]]
 id = "java/bc/ed25519-key-pair-generator"
 classes = ["org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator"]
 algorithm = "Ed25519"
@@ -1242,6 +1352,14 @@ functions = ["digest"]
 id = "java/bc/ripemd160-digest"
 classes = ["org.bouncycastle.crypto.digests.RIPEMD160Digest"]
 unrated = "RIPEMD160"
+primitive = "hash"
+functions = ["digest"]
+
+# SM3 has no family either.
+[[new]]
+id = "java/bc/sm3-digest"
+classes = ["org.bouncycastle.crypto.digests.SM3Digest"]
+unrated = "SM3"
 primitive = "hash"
 functions = ["digest"]
 

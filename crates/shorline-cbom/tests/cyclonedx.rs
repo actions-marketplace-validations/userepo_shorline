@@ -506,6 +506,18 @@ fn each_truncated_sha2_is_its_own_asset_with_its_own_parameter_set() {
 }
 
 #[test]
+fn a_parameter_set_that_is_text_is_the_identifier() {
+    let component = component(&[finding("r", "A.java", 1, Some(Algorithm::SlhDsa))
+        .with_parameters(Parameters::default().with_parameter_set("SHAKE-192f"))]);
+
+    assert_eq!(component["name"], "SLH-DSA-SHAKE-192f");
+    assert_eq!(component["bom-ref"], "crypto/algorithm/slh-dsa-shake-192f");
+    let properties = &component["cryptoProperties"]["algorithmProperties"];
+    assert_eq!(properties["parameterSetIdentifier"], "SHAKE-192f");
+    assert_eq!(properties["nistQuantumSecurityLevel"], 3);
+}
+
+#[test]
 fn the_same_algorithm_put_to_two_uses_is_two_assets() {
     let findings = [
         finding(
